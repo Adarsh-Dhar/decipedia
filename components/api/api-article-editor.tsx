@@ -14,10 +14,20 @@ async function fetchArticle(slug: string) {
   return (await response.json() as { article: ApiArticle }).article
 }
 
+type ApiHealth = { configured: boolean; reachable: boolean; healthy: boolean; status: string }
+
+async function fetchApiHealth(): Promise<ApiHealth> {
+  const response = await fetch('/api/content/status', { cache: 'no-store' })
+  const body = await response.json().catch(() => null)
+  if (!response.ok) throw new Error(body?.error?.message || 'The content API health check failed.')
+  return body as ApiHealth
+}
+
 export function ApiArticleEditor({ slug }: { slug?: string }) {
   const searchParams = useSearchParams()
   const requestedDraft = searchParams.get('draft')
   const [draftId] = useState(() => requestedDraft || crypto.randomUUID())
+  const apiHealth = useSWR<ApiHealth>('/api/content/status', fetchApiHealth)
   const [title, setTitle] = useState('')
   const [summary, setSummary] = useState('')
   const [topic, setTopic] = useState('')
@@ -29,10 +39,22 @@ export function ApiArticleEditor({ slug }: { slug?: string }) {
   const [notice, setNotice] = useState('')
   const [prepared, setPrepared] = useState<unknown>(null)
   const [busy, setBusy] = useState(false)
+  const idempotencyKey = useMemo(() => crypto.randomUUID(), [title, summary, topic, tags, references, content, revisionSummary])
   const currentUser = useSWR('api-editor-current-user', getCurrentUser)
   const drafts = useSWR(currentUser.data ? ['api-editor-drafts', currentUser.data.id] : null, listUserDrafts)
   const article = useSWR(slug ? ['api-editor-article', slug] : null, () => fetchArticle(slug!))
-  const draft = useMemo(() => drafts.data?.find((item) => requestedDraft ? item.id === requestedDraft : item.article_slug === (slug || null)), [drafts.data, requestedDraft, slug])
+  const draft = useMemo(() => {
+    if (!drafts.data) return undefined
+    if (requestedDraft) return drafts.data.find((item) => item.id === requestedDraft)
+    if (slug) return drafts.data.find((item) => item.article_slug === slug)
+    return undefined
+  }, [drafts.data, requestedDraft, slug])
+
+  const updateArticleField = (setter: (value: string) => void, value: string) => {
+    setter(value)
+    setPrepared(null)
+    setNotice('')
+  }
 
   useEffect(() => {
     const source = draft || article.data
@@ -64,6 +86,10 @@ export function ApiArticleEditor({ slug }: { slug?: string }) {
     finally { setBusy(false) }
   }
   const preparePublication = async () => {
+    if (apiHealth.error || !apiHealth.data?.healthy) {
+      setNotice('Publication preparation is unavailable while the content API is unhealthy. Your draft can still be saved.')
+      return
+    }
     const parsed = articleWriteInputSchema.safeParse(values)
     if (!parsed.success) { setNotice(parsed.error.issues[0]?.message || 'Complete the required fields before preparing publication.'); return }
     if (slug && !revisionSummary.trim()) { setNotice('Add a revision summary before preparing this change.'); return }
@@ -78,7 +104,7 @@ export function ApiArticleEditor({ slug }: { slug?: string }) {
         body: JSON.stringify({
           kind: slug ? 'article-revision' : 'article-create',
           ...(slug ? { articleSlug: slug, revisionSummary: revisionSummary.trim() } : {}),
-          idempotencyKey: crypto.randomUUID(),
+          idempotencyKey,
           article: parsed.data,
         }),
       })
@@ -93,9 +119,10 @@ export function ApiArticleEditor({ slug }: { slug?: string }) {
   const publication = prepared as { publicationId: string; contentHash: string; transaction: { chainId: string; realmPath: string; txLink: string }; expiresAt: string } | null
   return <section className="article-editor"><div className="page-intro"><div className="page-heading"><span className="eyebrow">{slug ? 'PROPOSE A REVISION' : 'CONTRIBUTE'}</span><h1>{slug ? 'Edit article' : 'Create an article'}</h1><p>{slug ? 'Your changes remain a private draft until the publication flow is confirmed.' : 'Write a new contribution and save it privately before publication.'}</p></div></div>
     {notice && <p role="status" className="api-mode-notice">{notice}</p>}
-    <div className="explore-controls"><label>Title<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={160}/></label><label>Summary<input value={summary} onChange={(event) => setSummary(event.target.value)} maxLength={320}/></label><label>Topic<input value={topic} onChange={(event) => setTopic(event.target.value)}/></label><label>Tags<input value={tags} onChange={(event) => setTags(event.target.value)} placeholder="comma, separated, tags"/></label><label>References<textarea value={references} onChange={(event) => setReferences(event.target.value)} placeholder="One URL per line" rows={3}/></label>{slug && <label>Revision summary<input value={revisionSummary} onChange={(event) => setRevisionSummary(event.target.value)} maxLength={500} required/></label>}</div>
-    <div className="history-header"><button className="button button-outline" type="button" onClick={() => setPreview((current) => !current)}>{preview ? 'Edit markdown' : 'Preview'}</button><button className="button button-outline" type="button" disabled={busy} onClick={() => void saveDraft()}>{busy ? 'Saving…' : 'Save draft'}</button><button className="button button-dark" type="button" disabled={busy} onClick={() => void preparePublication()}>{busy ? 'Preparing…' : 'Prepare publication'}</button></div>
-    {preview ? <article className="article-body"><h2>{title || 'Untitled article'}</h2><p>{summary}</p><pre>{content || 'Markdown preview will appear here.'}</pre></article> : <label>Markdown content<textarea value={content} onChange={(event) => setContent(event.target.value)} rows={18} placeholder="Write your article in Markdown…"/></label>}
+    {(!apiHealth.data?.healthy || apiHealth.error) && <section className="api-mode-notice" role="status"><h2>Publication preparation unavailable</h2><p>{apiHealth.error?.message || (apiHealth.isLoading ? 'Checking content API health…' : 'The backend is not healthy. You can still save drafts.')}</p><button className="button button-outline" type="button" onClick={() => void apiHealth.mutate()}>Retry health check</button></section>}
+    <div className="explore-controls"><label>Title<input value={title} onChange={(event) => updateArticleField(setTitle, event.target.value)} maxLength={160}/></label><label>Summary<input value={summary} onChange={(event) => updateArticleField(setSummary, event.target.value)} maxLength={320}/></label><label>Topic<input value={topic} onChange={(event) => updateArticleField(setTopic, event.target.value)}/></label><label>Tags<input value={tags} onChange={(event) => updateArticleField(setTags, event.target.value)} placeholder="comma, separated, tags"/></label><label>References<textarea value={references} onChange={(event) => updateArticleField(setReferences, event.target.value)} placeholder="One URL per line" rows={3}/></label>{slug && <label>Revision summary<input value={revisionSummary} onChange={(event) => updateArticleField(setRevisionSummary, event.target.value)} maxLength={500} required/></label>}</div>
+    <div className="history-header"><button className="button button-outline" type="button" onClick={() => setPreview((current) => !current)}>{preview ? 'Edit markdown' : 'Preview'}</button><button className="button button-outline" type="button" disabled={busy} onClick={() => void saveDraft()}>{busy ? 'Saving…' : 'Save draft'}</button><button className="button button-dark" type="button" disabled={busy || apiHealth.isLoading || !apiHealth.data?.healthy || Boolean(apiHealth.error)} onClick={() => void preparePublication()}>{busy ? 'Preparing…' : 'Prepare publication'}</button></div>
+    {preview ? <article className="article-body"><h2>{title || 'Untitled article'}</h2><p>{summary}</p><pre>{content || 'Markdown preview will appear here.'}</pre></article> : <label>Markdown content<textarea value={content} onChange={(event) => updateArticleField(setContent, event.target.value)} rows={18} placeholder="Write your article in Markdown…"/></label>}
     {publication && <section className="api-mode-notice" aria-labelledby="publication-review-title"><span className="eyebrow">AWAITING WALLET</span><h2 id="publication-review-title">Review publication details</h2><p>Content hash: <code>{publication.contentHash}</code></p><p>Required chain: <code>{publication.transaction.chainId}</code></p><p>Realm: <code>{publication.transaction.realmPath}</code></p><p>Expires: {new Date(publication.expiresAt).toLocaleString()}</p><a className="button button-outline" href={publication.transaction.txLink} target="_blank" rel="noreferrer">View transaction details</a><p>Wallet signing is unavailable. No transaction was submitted and this content is not published.</p></section>}
   </section>
 }

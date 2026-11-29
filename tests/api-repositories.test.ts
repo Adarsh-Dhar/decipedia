@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiClientError } from '../lib/api-client'
 import { createApiRepositories } from '../lib/api-repositories'
 
+vi.mock('../lib/app-config', () => ({ appConfig: { transactionDomains: ['wallet.example'] } }))
+
 const baseUrl = 'https://api.decipedia.test/v1/'
 const articleSummary = {
   id: 'article-1',

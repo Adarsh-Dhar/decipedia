@@ -1,7 +1,20 @@
 import { z } from 'zod'
+import { appConfig } from '@/lib/app-config'
 
+const httpUrl = z.string().url().refine((value) => {
+  const protocol = new URL(value).protocol
+  return protocol === 'http:' || protocol === 'https:'
+}, 'URL must use HTTP or HTTPS.')
 const nullableString = z.string().nullable().optional()
-const nullableUrl = z.string().url().nullable().optional()
+const nullableUrl = httpUrl.nullable().optional()
+const allowedTransactionUrl = httpUrl.refine((value) => {
+  const url = new URL(value)
+  return url.protocol === 'https:' && appConfig.transactionDomains.some((domain) => {
+    const normalized = domain.toLowerCase().replace(/^\\.+|\\.+$/g, '')
+    const host = url.hostname.toLowerCase()
+    return host === normalized || host.endsWith(`.${normalized}`)
+  })
+}, 'Transaction URL must use HTTPS on a configured transaction domain.')
 const pageFields = {
   nextCursor: nullableString,
   total: z.number().int().nonnegative().nullable().optional(),
@@ -35,7 +48,7 @@ export const articleSchema = z.object({
   ...articleSummarySchema.shape,
   createdAt: z.string().datetime({ offset: true }).nullable().optional(),
   content: z.string(),
-  references: z.array(z.string().url()),
+  references: z.array(httpUrl),
   transactionHash: nullableString,
 }).strict()
 
@@ -112,7 +125,7 @@ export const currentUserSchema = z.object({ id: z.string(), username: nullableSt
 export const currentUserResponseSchema = z.object({ user: currentUserSchema }).strict()
 export const contributionSchema = z.object({ id: z.string(), type: z.enum(['article-created', 'article-updated', 'revision-published']), articleSlug: z.string(), createdAt: z.string().datetime({ offset: true }), summary: z.string(), revisionId: nullableString }).strict()
 export const contributionPageSchema = z.object({ items: z.array(contributionSchema), ...pageFields }).strict()
-export const notificationSchema = z.object({ id: z.string(), title: z.string(), body: z.string(), createdAt: z.string().datetime({ offset: true }), readAt: z.string().datetime({ offset: true }).nullable().optional(), targetUrl: z.string().nullable().optional() }).strict()
+export const notificationSchema = z.object({ id: z.string(), title: z.string(), body: z.string(), createdAt: z.string().datetime({ offset: true }), readAt: z.string().datetime({ offset: true }).nullable().optional(), targetUrl: nullableUrl }).strict()
 export const notificationPageSchema = z.object({ items: z.array(notificationSchema), ...pageFields }).strict()
 export const notificationResponseSchema = z.object({ notification: notificationSchema }).strict()
 
@@ -122,7 +135,7 @@ export const articleWriteInputSchema = z.object({
   topic: z.string().trim().min(1),
   tags: z.array(z.string().trim().min(1).max(80)).max(30),
   content: z.string().trim().min(1),
-  references: z.array(z.string().url()),
+  references: z.array(httpUrl),
 }).strict()
 export const preparePublicationRequestSchema = z.object({
   kind: z.enum(['article-create', 'article-revision']),
@@ -139,7 +152,7 @@ export const preparedPublicationSchema = z.object({
   publicationId: z.string(),
   status: z.literal('awaiting-wallet'),
   contentHash: z.string(),
-  transaction: z.object({ chainId: z.string(), realmPath: z.string(), txLink: z.string().url() }).strict(),
+  transaction: z.object({ chainId: z.string(), realmPath: z.string(), txLink: allowedTransactionUrl }).strict(),
   expiresAt: z.string().datetime({ offset: true }),
 }).strict()
 export const submitPublicationRequestSchema = z.object({ transactionHash: z.string().min(1), chainId: z.string().min(1) }).strict()
@@ -152,7 +165,7 @@ export const publicationStatusResponseSchema = z.object({
   articleSlug: nullableString,
   revisionId: nullableString,
   verificationStatus: verificationStatusSchema.optional(),
-  explorerUrl: nullableUrl,
+  explorerUrl: allowedTransactionUrl.nullable().optional(),
   failureCode: nullableString,
   failureMessage: nullableString,
   updatedAt: z.string().datetime({ offset: true }),

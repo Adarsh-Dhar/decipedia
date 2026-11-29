@@ -50,6 +50,23 @@ describe('loadAppConfig', () => {
     expect(config.transactionDomains).toEqual(['gno.land', 'gnoscan.io'])
   })
 
+  it('requires configured Supabase accounts for API content mode', () => {
+    expect(() => loadAppConfig({ NEXT_PUBLIC_CONTENT_MODE: 'api' }, 'development'))
+      .toThrow('API content mode requires configured Supabase account mode.')
+    expect(() => loadAppConfig({
+      NEXT_PUBLIC_CONTENT_MODE: 'api',
+      NEXT_PUBLIC_ACCOUNT_MODE: 'local',
+      NEXT_PUBLIC_SUPABASE_URL: 'https://project.supabase.co',
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'publishable-key',
+    }, 'development')).toThrow('API content mode requires configured Supabase account mode.')
+    expect(loadAppConfig({
+      NEXT_PUBLIC_CONTENT_MODE: 'api',
+      NEXT_PUBLIC_ACCOUNT_MODE: 'supabase',
+      NEXT_PUBLIC_SUPABASE_URL: 'https://project.supabase.co',
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'publishable-key',
+    }, 'development').contentMode).toBe('api')
+  })
+
   it('rejects malformed URLs', () => {
     expect(() => loadAppConfig({ BACKEND_API_URL: 'not-a-url' }, 'development'))
       .toThrow('Invalid Decipedia configuration: backendApiUrl.')

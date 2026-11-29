@@ -51,6 +51,13 @@ export function loadAppConfig(
   }
 
   const config = result.data
+  if (
+    config.contentMode === 'api' &&
+    (config.accountMode !== 'supabase' || !config.supabaseUrl || !config.supabasePublishableKey)
+  ) {
+    throw new Error('API content mode requires configured Supabase account mode.')
+  }
+
   return {
     name: 'Decipedia',
     contentMode: config.contentMode,

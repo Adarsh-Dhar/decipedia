@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { usePathname, useSearchParams } from 'next/navigation'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useState } from 'react'
 import useSWR from 'swr'
 import { ApiArticleEditor } from '@/components/api/api-article-editor'
@@ -45,9 +45,17 @@ function queryUrl(path: string, values: Record<string, string | undefined>) {
 
 function CursorPagination({ nextCursor }: { nextCursor?: string | null }) {
   const pathname = usePathname()
+  const router = useRouter()
   const searchParams = useSearchParams()
   const cursorHistory = (() => {
-    try { return JSON.parse(searchParams.get('cursorHistory') || '[]') as string[] } catch { return [] }
+    try {
+      const parsed: unknown = JSON.parse(searchParams.get('cursorHistory') || '[]')
+      return Array.isArray(parsed) && parsed.every((item) => typeof item === 'string')
+        ? parsed as string[]
+        : []
+    } catch {
+      return []
+    }
   })()
   const currentCursor = searchParams.get('cursor') || ''
   const navigate = (cursor: string | undefined, history: string[]) => {
@@ -56,7 +64,7 @@ function CursorPagination({ nextCursor }: { nextCursor?: string | null }) {
     else params.delete('cursor')
     if (history.length) params.set('cursorHistory', JSON.stringify(history))
     else params.delete('cursorHistory')
-    window.location.assign(`${pathname}?${params.toString()}`)
+    router.push(`${pathname}?${params.toString()}`)
   }
   if (!nextCursor && cursorHistory.length === 0) return null
   return <nav className="explore-controls" aria-label="Pagination"><button className="button button-outline" disabled={!cursorHistory.length} onClick={() => { const previous = [...cursorHistory]; const cursor = previous.pop() || undefined; navigate(cursor, previous) }}>Previous</button>{nextCursor && <button className="button button-outline" onClick={() => navigate(nextCursor, [...cursorHistory, currentCursor])}>Next</button>}</nav>
@@ -118,7 +126,15 @@ function SearchResults({ items }: { items: ApiSearchHit[] }) {
 
 export function ApiModeContent() {
   const pathname = usePathname()
+  const router = useRouter()
   const searchParams = useSearchParams()
+  const [bookmarkError, setBookmarkError] = useState('')
+  const [notificationError, setNotificationError] = useState('')
+  const [notificationNotice, setNotificationNotice] = useState('')
+  const [pendingNotificationId, setPendingNotificationId] = useState<string | null>(null)
+  const [markingAll, setMarkingAll] = useState(false)
+  const [compareFrom, setCompareFrom] = useState(searchParams.get('fromRevisionId') || '')
+  const [compareTo, setCompareTo] = useState(searchParams.get('toRevisionId') || '')
   const query = searchParams.get('q')?.trim() || ''
   const topicFilter = searchParams.get('topic') || ''
   const { page, slug, historySlug, articleSlug } = resolveApiContentRoute(pathname)
@@ -130,13 +146,19 @@ export function ApiModeContent() {
   const savedSlugs = useSWR<string[]>(page === 'saved' || page === 'dashboard' || page === 'article' ? (currentUser.data ? ['api-saved-slugs', currentUser.data.id] : null) : null, getSavedArticleSlugs)
   const userDrafts = useSWR(page === 'dashboard' || page === 'contributions' ? (currentUser.data ? ['api-user-drafts', currentUser.data.id] : null) : null, listUserDrafts)
   const dashboardNotifications = useSWR<ApiPage<Notification>>(page === 'dashboard' ? '/api/content/me/notifications?limit=5' : null, fetchApiJson<ApiPage<Notification>>)
-  const savedArticles = useSWR<PromiseSettledResult<ApiArticle>[]>(page === 'saved' && savedSlugs.data?.length ? ['api-saved-articles', savedSlugs.data.join(',')] : null, async () => {
+  const savedArticles = useSWR<Array<{ status: 'available'; article: ApiArticle } | { status: 'missing'; slug: string }>>(page === 'saved' && savedSlugs.data?.length ? ['api-saved-articles', savedSlugs.data.join(',')] : null, async () => {
     const slugs = savedSlugs.data || []
-    const results = await Promise.allSettled(slugs.map(async (savedSlug) => {
-      const article = await fetchApiJson<{ article: ApiArticle }>(`/api/content/articles/${encodeURIComponent(savedSlug)}`)
-      return article.article
+    return Promise.all(slugs.map(async (savedSlug) => {
+      try {
+        const result = await fetchApiJson<{ article: ApiArticle }>(`/api/content/articles/${encodeURIComponent(savedSlug)}`)
+        return { status: 'available' as const, article: result.article }
+      } catch (error) {
+        if (error instanceof ApiUiError && error.status === 404) {
+          return { status: 'missing' as const, slug: savedSlug }
+        }
+        throw error
+      }
     }))
-    return results
   })
   let primaryUrl: string | null = null
   let secondaryUrl: string | null = null
@@ -152,7 +174,15 @@ export function ApiModeContent() {
   if (page === 'history' && historySlug) primaryUrl = searchParams.get('revisionId')
     ? `/api/content/articles/${encodeURIComponent(historySlug)}/revisions/${encodeURIComponent(searchParams.get('revisionId') || '')}`
     : `/api/content/articles/${encodeURIComponent(historySlug)}/revisions?limit=50`
-  if (page === 'history-compare' && historySlug) primaryUrl = queryUrl(`/api/content/articles/${encodeURIComponent(historySlug)}/revisions/compare`, { fromRevisionId: searchParams.get('fromRevisionId') || undefined, toRevisionId: searchParams.get('toRevisionId') || undefined })
+  const fromRevisionId = searchParams.get('fromRevisionId') || ''
+  const toRevisionId = searchParams.get('toRevisionId') || ''
+  const canCompare = Boolean(fromRevisionId && toRevisionId && fromRevisionId !== toRevisionId)
+  if (page === 'history-compare' && historySlug) {
+    primaryUrl = canCompare
+      ? queryUrl(`/api/content/articles/${encodeURIComponent(historySlug)}/revisions/compare`, { fromRevisionId, toRevisionId })
+      : null
+    if (!canCompare) secondaryUrl = `/api/content/articles/${encodeURIComponent(historySlug)}/revisions?limit=50`
+  }
   if (page === 'dashboard' || page === 'contributions') { primaryUrl = '/api/content/me'; secondaryUrl = '/api/content/me/contributions?limit=50' }
   if (page === 'notifications') primaryUrl = '/api/content/me/notifications?limit=50'
 
@@ -160,8 +190,8 @@ export function ApiModeContent() {
   const primary = useSWR<ApiPayload>(apiEnabled ? primaryUrl : null, fetchApiJson<ApiPayload>)
   const secondary = useSWR<ApiPayload>(apiEnabled ? secondaryUrl : null, fetchApiJson<ApiPayload>)
 
-  if (page === 'article-new') return <ApiArticleEditor />
-  if (page === 'article-edit') return <ApiArticleEditor slug={slug} />
+  if (page === 'article-new') return <ApiArticleEditor key={`new:${searchParams.get('draft') || 'fresh'}`} />
+  if (page === 'article-edit') return <ApiArticleEditor key={`edit:${slug}:${searchParams.get('draft') || 'article'}`} slug={slug} />
   if (status.isLoading) return <p className="page-loading" role="status">Checking API configuration…</p>
   if (status.error) return <section className="api-mode-notice" role="alert"><span className="eyebrow">CONTENT API</span><h2>Backend is unreachable</h2><p>{status.error.message}</p><button className="button button-outline" onClick={() => void status.mutate()}>Retry health check</button></section>
   if (!status.data?.configured) return <section className="api-mode-notice" role="status"><span className="eyebrow">API MODE</span><h2>Backend URL not configured</h2><p>Set the server-only <code>BACKEND_API_URL</code> to the approved API base URL. This page will not fall back to demo fixtures.</p></section>
@@ -169,20 +199,22 @@ export function ApiModeContent() {
 
   const data = primary.data
   const isPrivatePage = page === 'saved' || page === 'dashboard' || page === 'contributions'
+  const isArticlePage = page === 'article'
+  const accountError = (isPrivatePage || isArticlePage) ? currentUser.error || savedSlugs.error : null
   const loading = primary.isLoading || homeTopics.isLoading || homeContributors.isLoading || (secondaryUrl !== null && secondary.isLoading) || (isPrivatePage && (currentUser.isLoading || Boolean(currentUser.data && (userDrafts.isLoading || (page === 'saved' && (savedSlugs.isLoading || savedArticles.isLoading)) || (page === 'dashboard' && (savedSlugs.isLoading || dashboardNotifications.isLoading))))))
   const error = primary.error || secondary.error || homeTopics.error || homeContributors.error || dashboardNotifications.error || (isPrivatePage && (currentUser.error || userDrafts.error || (page === 'saved' && (savedSlugs.error || savedArticles.error)) || (page === 'dashboard' && savedSlugs.error)))
   if (error) {
     const failed = error as Error & { status?: number }
     if (failed.status === 401) return <section className="api-mode-notice" role="alert"><span className="eyebrow">SIGN IN REQUIRED</span><h2>Your account is not connected</h2><p>Sign in to access private account data.</p><Link className="button button-dark" href={`/auth/login?next=${encodeURIComponent(pathname)}`}>Sign in</Link></section>
-    return <RequestState loading={false} error={failed} onRetry={() => { void primary.mutate(); void secondary.mutate(); void savedSlugs.mutate(); void savedArticles.mutate(); void currentUser.mutate(); void userDrafts.mutate() }} />
+    return <RequestState loading={false} error={failed} onRetry={() => { void primary.mutate(); void secondary.mutate(); void homeTopics.mutate(); void homeContributors.mutate(); void savedSlugs.mutate(); void savedArticles.mutate(); void currentUser.mutate(); void userDrafts.mutate(); void dashboardNotifications.mutate() }} />
   }
   if (loading) return <RequestState loading onRetry={() => undefined} />
 
   if (page === 'saved') {
     if (currentUser.data === null) return <section className="api-mode-notice" role="status"><span className="eyebrow">SIGN IN REQUIRED</span><h2>Your reading list is private</h2><p>Sign in to see saved articles synced to your account.</p><Link className="button button-dark" href={`/auth/login?next=${encodeURIComponent(pathname)}`}>Sign in</Link></section>
     const results = savedArticles.data || []
-    const articles = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
-    const missingCount = results.filter((result) => result.status === 'rejected').length
+    const articles = results.flatMap((result) => result.status === 'available' ? [result.article] : [])
+    const missingCount = results.filter((result) => result.status === 'missing').length
     const savedQuery = searchParams.get('q')?.toLowerCase() || ''
     const savedSort = searchParams.get('sort') || 'updated'
     const visibleArticles = articles.filter((article) => `${article.title} ${article.summary} ${article.tags.join(' ')}`.toLowerCase().includes(savedQuery)).sort((a, b) => savedSort === 'title' ? a.title.localeCompare(b.title) : new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
@@ -190,7 +222,12 @@ export function ApiModeContent() {
   }
   if (page === 'history-compare') {
     const comparison = data as Extract<ApiPayload, { before: { id: string } }> | undefined
-    if (!comparison?.before || !comparison.after) return <><PageHeading eyebrow="REVISION COMPARISON" title="Choose two revisions" description="Select two revision IDs from the article history to compare actual backend snapshots."/><Link className="button button-outline" href={`/articles/${historySlug}/history`}>Open revision history</Link></>
+    if (!comparison?.before || !comparison.after) {
+      const revisions = ((secondary.data as ApiPage<{ id: string; number: number; author: string }> | undefined)?.items || [])
+        .slice()
+        .sort((left, right) => right.number - left.number)
+      return <><PageHeading eyebrow="REVISION COMPARISON" title="Choose two revisions" description="Select two different revision IDs from the article history to compare actual backend snapshots."/><form className="explore-controls" action={`/articles/${encodeURIComponent(historySlug || '')}/history/compare`}><label>Older revision<select name="fromRevisionId" value={compareFrom || revisions.at(-1)?.id || ''} onChange={(event) => setCompareFrom(event.target.value)}>{revisions.map((revision) => <option key={revision.id} value={revision.id}>Revision {revision.number} · {revision.author}</option>)}</select></label><label>Newer revision<select name="toRevisionId" value={compareTo || revisions[0]?.id || ''} onChange={(event) => setCompareTo(event.target.value)}>{revisions.map((revision) => <option key={revision.id} value={revision.id}>Revision {revision.number} · {revision.author}</option>)}</select></label>{compareFrom && compareTo && compareFrom === compareTo && <p role="alert">Choose two different revisions to compare.</p>}<button className="button button-dark" type="submit" disabled={revisions.length < 2 || !compareFrom || !compareTo || compareFrom === compareTo}>Compare changes</button></form><Link className="button button-outline" href={`/articles/${historySlug}/history`}>Open revision history</Link></>
+    }
     const diff = diffLines(comparison.before.snapshot.content, comparison.after.snapshot.content)
     return <><PageHeading eyebrow="REVISION COMPARISON" title="Compare revisions" description={`Revision ${comparison.before.number} to revision ${comparison.after.number}`}/><p>{comparison.before.author} · {dateLabel(comparison.before.createdAt)} → {comparison.after.author} · {dateLabel(comparison.after.createdAt)}</p><pre className="article-body">{diff.map((line, index) => <span key={`${index}-${line.kind}`} className={line.kind === 'added' ? 'diff-added' : line.kind === 'removed' ? 'diff-removed' : ''}>{line.kind === 'added' ? '+ ' : line.kind === 'removed' ? '− ' : '  '}{line.value}{'\n'}</span>)}</pre></>
   }
@@ -208,9 +245,9 @@ export function ApiModeContent() {
     const topic = (data as { topic?: ApiTopic; relatedTopics?: ApiTopic[] } | undefined)?.topic
     const articles = (secondary.data as ApiPage<ApiArticleSummary> | undefined)?.items || []
     if (!topic) return <PageHeading eyebrow="NOT FOUND" title="Topic not found" description="This topic is not available in the API."/>
-    return <><PageHeading eyebrow="TOPIC" title={topic.name} description={topic.description}/><span className="topic-count">{topic.articleCount} articles</span><label>Sort articles<select aria-label="Sort topic articles" value={searchParams.get('sort') || 'updated'} onChange={(event) => { const params = new URLSearchParams(searchParams.toString()); params.set('sort', event.target.value); params.delete('cursor'); window.location.assign(`${pathname}?${params}`) }}><option value="updated">Recently updated</option><option value="reading">Reading time</option><option value="revisions">Most revised</option></select></label><ArticleCards items={articles}/><CursorPagination nextCursor={(secondary.data as ApiPage<ApiArticleSummary> | undefined)?.nextCursor}/>{(data as { relatedTopics?: ApiTopic[] }).relatedTopics?.length ? <><PageHeading eyebrow="KEEP EXPLORING" title="Related topics" description="More areas connected to this subject."/><TopicGrid items={(data as { relatedTopics: ApiTopic[] }).relatedTopics}/></> : null}</>
+    return <><PageHeading eyebrow="TOPIC" title={topic.name} description={topic.description}/><span className="topic-count">{topic.articleCount} articles</span><label>Sort articles<select aria-label="Sort topic articles" value={searchParams.get('sort') || 'updated'} onChange={(event) => { const params = new URLSearchParams(searchParams.toString()); params.set('sort', event.target.value); params.delete('cursor'); router.push(`${pathname}?${params}`) }}><option value="updated">Recently updated</option><option value="reading">Reading time</option><option value="revisions">Most revised</option></select></label><ArticleCards items={articles}/><CursorPagination nextCursor={(secondary.data as ApiPage<ApiArticleSummary> | undefined)?.nextCursor}/>{(data as { relatedTopics?: ApiTopic[] }).relatedTopics?.length ? <><PageHeading eyebrow="KEEP EXPLORING" title="Related topics" description="More areas connected to this subject."/><TopicGrid items={(data as { relatedTopics: ApiTopic[] }).relatedTopics}/></> : null}</>
   }
-  if (page === 'contributors') return <><PageHeading eyebrow="THE PEOPLE BEHIND THE PAGES" title="Contributors" description="Meet public contributors indexed by the content API."/><SearchForm initialQuery={query} action="/contributors"/><label>Sort contributors<select aria-label="Sort contributors" value={searchParams.get('sort') || 'recent'} onChange={(event) => { const params = new URLSearchParams(searchParams.toString()); params.set('sort', event.target.value); params.delete('cursor'); window.location.assign(`${pathname}?${params}`) }}><option value="recent">Recently active</option><option value="articles">Most articles</option><option value="revisions">Most revisions</option></select></label><ContributorList items={(data as ApiPage<ApiContributor> | undefined)?.items || []}/><CursorPagination nextCursor={(data as ApiPage<ApiContributor> | undefined)?.nextCursor}/></>
+  if (page === 'contributors') return <><PageHeading eyebrow="THE PEOPLE BEHIND THE PAGES" title="Contributors" description="Meet public contributors indexed by the content API."/><SearchForm initialQuery={query} action="/contributors"/><label>Sort contributors<select aria-label="Sort contributors" value={searchParams.get('sort') || 'recent'} onChange={(event) => { const params = new URLSearchParams(searchParams.toString()); params.set('sort', event.target.value); params.delete('cursor'); router.push(`${pathname}?${params}`) }}><option value="recent">Recently active</option><option value="articles">Most articles</option><option value="revisions">Most revisions</option></select></label><ContributorList items={(data as ApiPage<ApiContributor> | undefined)?.items || []}/><CursorPagination nextCursor={(data as ApiPage<ApiContributor> | undefined)?.nextCursor}/></>
   if (page === 'contributor') {
     const profile = data as { contributor?: ApiContributor; recentArticles?: ApiArticleSummary[] } | undefined
     if (!profile?.contributor) return <PageHeading eyebrow="NOT FOUND" title="Contributor not found" description="This public contributor is not available in the API."/>
@@ -221,12 +258,14 @@ export function ApiModeContent() {
   if (page === 'article') {
     const article = (data as { article?: ApiArticle } | undefined)?.article
     if (!article) return <PageHeading eyebrow="NOT FOUND" title="Article not found" description="This article is not available in the API."/>
-    return <article className="article-reader"><div className="breadcrumbs"><Link href="/">Home</Link><span>/</span><Link href={`/topics/${article.topicSlug || article.topic.toLowerCase().replaceAll(' ', '-')}`}>{article.topic}</Link></div><span className="article-topic-pill">{article.topic}</span><span className="demo-note">{article.verificationStatus}</span><h1>{article.title}</h1><p className="article-deck">{article.summary}</p><div className="article-byline"><span>{article.author}</span><span>Updated {dateLabel(article.updatedAt)}</span><span className="read-time">{article.readingTime} min read</span><Link className="button button-outline" href={`/articles/${article.slug}/edit`}>Edit</Link><Link className="button button-outline" href={`/articles/${article.slug}/history`}>History</Link><button className="button button-outline" type="button" disabled={currentUser.isLoading || Boolean(currentUser.data && savedSlugs.isLoading)} aria-pressed={Boolean(savedSlugs.data?.includes(article.slug))} onClick={async () => { if (!currentUser.data) { window.location.assign(`/auth/login?next=${encodeURIComponent(pathname)}`); return } const isSaved = savedSlugs.data?.includes(article.slug) || false; try { await toggleSavedArticle(article.slug, isSaved); await savedSlugs.mutate((items = []) => isSaved ? items.filter((item) => item !== article.slug) : [...items, article.slug], { revalidate: false }) } catch { window.alert('Your reading list could not be updated. Please try again.') } }}>{savedSlugs.data?.includes(article.slug) ? 'Saved' : 'Save article'}</button></div><div className="article-body"><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>{article.content}</ReactMarkdown></div><div className="article-tags">{article.tags.map((tag) => <Link key={tag} href={`/search?q=${encodeURIComponent(tag)}`}>{tag}</Link>)}</div>{article.references.length > 0 && <section className="article-references"><h2>References</h2><ol>{article.references.map((reference) => <li key={reference}><a href={reference} target="_blank" rel="noreferrer">{reference}</a></li>)}</ol></section>}</article>
+    return <article className="article-reader"><div className="breadcrumbs"><Link href="/">Home</Link><span>/</span><Link href={`/topics/${article.topicSlug || article.topic.toLowerCase().replaceAll(' ', '-')}`}>{article.topic}</Link></div><span className="article-topic-pill">{article.topic}</span><span className="demo-note">{article.verificationStatus}</span><h1>{article.title}</h1><p className="article-deck">{article.summary}</p><div className="article-byline"><span>{article.author}</span><span>Updated {dateLabel(article.updatedAt)}</span><span className="read-time">{article.readingTime} min read</span><Link className="button button-outline" href={`/articles/${article.slug}/edit`}>Edit</Link><Link className="button button-outline" href={`/articles/${article.slug}/history`}>History</Link><button className="button button-outline" type="button" disabled={currentUser.isLoading || Boolean(accountError) || Boolean(currentUser.data && savedSlugs.isLoading)} aria-pressed={Boolean(savedSlugs.data?.includes(article.slug))} onClick={async () => { setBookmarkError(''); if (currentUser.error || savedSlugs.error) { setBookmarkError('Your reading list could not be verified. Try again later.'); return } if (currentUser.data === null) { window.location.assign(`/auth/login?next=${encodeURIComponent(pathname)}`); return } if (!currentUser.data) return; const isSaved = savedSlugs.data?.includes(article.slug) || false; try { await toggleSavedArticle(article.slug, isSaved); await savedSlugs.mutate((items = []) => isSaved ? items.filter((item) => item !== article.slug) : [...items, article.slug], { revalidate: false }) } catch { setBookmarkError('Your reading list could not be updated. Please try again.') } }}>{savedSlugs.data?.includes(article.slug) ? 'Saved' : 'Save article'}</button>{(accountError || bookmarkError) && <p className="api-mode-notice" role="alert">{bookmarkError || 'Your reading list is temporarily unavailable. Article content is still available.'}</p>}</div><div className="article-body"><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>{article.content}</ReactMarkdown></div><div className="article-tags">{article.tags.map((tag) => <Link key={tag} href={`/search?q=${encodeURIComponent(tag)}`}>{tag}</Link>)}</div>{article.references.length > 0 && <section className="article-references"><h2>References</h2><ol>{article.references.map((reference) => <li key={reference}><a href={reference} target="_blank" rel="noreferrer">{reference}</a></li>)}</ol></section>}</article>
   }
   if (page === 'history') {
     const revisionDetail = (data as { revision?: ApiRevisionDetail } | undefined)?.revision
     if (revisionDetail) return <article className="article-reader"><PageHeading eyebrow={`REVISION ${revisionDetail.number}`} title={revisionDetail.snapshot.title} description={revisionDetail.summary}/><p>{revisionDetail.author} · {dateLabel(revisionDetail.createdAt)} · {revisionDetail.verificationStatus}</p><p>Content hash: <code>{revisionDetail.contentHash}</code></p>{revisionDetail.transactionHash && <p>Transaction: <code>{revisionDetail.transactionHash}</code></p>}<div className="article-body"><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>{revisionDetail.snapshot.content}</ReactMarkdown></div><Link className="button button-outline" href={`/articles/${encodeURIComponent(historySlug || '')}/history`}>Back to revision history</Link></article>
-    const revisions = (data as ApiPage<{ id: string; number: number; author: string; createdAt: string; summary: string; verificationStatus: string; transactionHash?: string | null }> | undefined)?.items || []
+    const revisions = ((data as ApiPage<{ id: string; number: number; author: string; createdAt: string; summary: string; verificationStatus: string; transactionHash?: string | null }> | undefined)?.items || [])
+      .slice()
+      .sort((left, right) => right.number - left.number)
     const fromId = searchParams.get('fromRevisionId') || revisions.at(-1)?.id || ''
     const toId = searchParams.get('toRevisionId') || revisions[0]?.id || ''
     return <><PageHeading eyebrow="ARTICLE HISTORY" title="Revision history" description="Published revision records from the API index."/><form className="explore-controls" action={`/articles/${encodeURIComponent(historySlug || '')}/history/compare`}><label>Older revision<select name="fromRevisionId" defaultValue={fromId}>{revisions.map((revision) => <option key={revision.id} value={revision.id}>Revision {revision.number} · {revision.author}</option>)}</select></label><label>Newer revision<select name="toRevisionId" defaultValue={toId}>{revisions.map((revision) => <option key={revision.id} value={revision.id}>Revision {revision.number} · {revision.author}</option>)}</select></label><button className="button button-dark" type="submit" disabled={revisions.length < 2}>Compare changes</button></form><div className="recent-list">{revisions.map((revision) => <article className="article-row" key={revision.id}><span className="row-main"><b>Revision {revision.number}: {revision.summary}</b><span>{revision.author} · {dateLabel(revision.createdAt)}{revision.transactionHash ? ` · ${revision.transactionHash}` : ''}</span></span><Link className="row-topic" href={`/articles/${encodeURIComponent(historySlug || '')}/history?revisionId=${encodeURIComponent(revision.id)}`}>View revision</Link><span className="row-topic">{revision.verificationStatus}</span></article>)}</div></>
@@ -244,20 +283,46 @@ export function ApiModeContent() {
     const notifications = (data as { items?: Notification[] } | undefined)?.items || []
     const unread = notifications.filter((item) => !item.readAt)
     const markNotification = async (id: string) => {
-      await primary.mutate(async (current) => {
-        const response = await fetch(`/api/content/me/notifications/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ read: true }) })
-        if (!response.ok) throw new Error('Could not update this notification.')
-        return current as { items?: Notification[] } | undefined
-      }, { optimisticData: { items: notifications.map((item) => item.id === id ? { ...item, readAt: new Date().toISOString() } : item) }, rollbackOnError: true, revalidate: true })
+      setNotificationError('')
+      setNotificationNotice('')
+      setPendingNotificationId(id)
+      try {
+        await primary.mutate(async (current) => {
+          const response = await fetch(`/api/content/me/notifications/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ read: true }) })
+          if (!response.ok) throw new Error('Could not update this notification.')
+          const result = await response.json() as { notification?: Notification }
+          const currentData = current as { items?: Notification[] } | undefined
+          const items = currentData?.items || []
+          return { ...currentData, items: items.map((item) => item.id === id ? result.notification || { ...item, readAt: new Date().toISOString() } : item) }
+        }, { optimisticData: { items: notifications.map((item) => item.id === id ? { ...item, readAt: new Date().toISOString() } : item) }, rollbackOnError: true, revalidate: true })
+        setNotificationNotice('Notification marked as read.')
+      } catch {
+        setNotificationError('Notification could not be updated. Please retry.')
+      } finally {
+        setPendingNotificationId(null)
+      }
     }
     const markAll = async () => {
-      await primary.mutate(async (current) => {
-        const response = await fetch('/api/content/me/notifications/read-all', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-        if (!response.ok) throw new Error('Could not mark notifications as read.')
-        return current as { items?: Notification[] } | undefined
-      }, { optimisticData: { items: notifications.map((item) => ({ ...item, readAt: item.readAt || new Date().toISOString() })) }, rollbackOnError: true, revalidate: true })
+      setNotificationError('')
+      setNotificationNotice('')
+      setMarkingAll(true)
+      try {
+        await primary.mutate(async (current) => {
+          const response = await fetch('/api/content/me/notifications/read-all', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+          if (!response.ok) throw new Error('Could not mark notifications as read.')
+          await response.json().catch(() => null)
+          const timestamp = new Date().toISOString()
+          const currentData = current as { items?: Notification[] } | undefined
+          return { ...currentData, items: (currentData?.items || []).map((item) => ({ ...item, readAt: item.readAt || timestamp })) }
+        }, { optimisticData: { items: notifications.map((item) => ({ ...item, readAt: item.readAt || new Date().toISOString() })) }, rollbackOnError: true, revalidate: true })
+        setNotificationNotice('All notifications marked as read.')
+      } catch {
+        setNotificationError('Notifications could not be updated. Please retry.')
+      } finally {
+        setMarkingAll(false)
+      }
     }
-    return <><PageHeading eyebrow="YOUR INBOX" title="Notifications" description={`${unread.length} unread notification${unread.length === 1 ? '' : 's'} from the content API.`}/>{unread.length > 0 && <button className="button button-outline" onClick={() => void markAll().catch(() => window.alert('Notifications could not be updated. Please retry.'))}>Mark all as read</button>}<div className="recent-list">{notifications.map((item) => <article className="article-row" key={item.id}><span className="row-main"><b>{item.title}</b><span>{item.body} · {dateLabel(item.createdAt)}</span></span>{item.targetUrl && <Link className="row-topic" href={item.targetUrl}>Open</Link>}{!item.readAt && <button className="button button-outline" onClick={() => void markNotification(item.id).catch(() => window.alert('Notification could not be updated. Please retry.'))}>Mark as read</button>}{item.readAt && <span className="row-topic">Read</span>}</article>)}</div></>
+    return <><PageHeading eyebrow="YOUR INBOX" title="Notifications" description={`${unread.length} unread notification${unread.length === 1 ? '' : 's'} from the content API.`}/>{notificationError && <p className="api-mode-notice" role="alert">{notificationError}</p>}{notificationNotice && <p className="api-mode-notice" role="status">{notificationNotice}</p>}{unread.length > 0 && <button className="button button-outline" disabled={markingAll || pendingNotificationId !== null} onClick={() => void markAll()}>{markingAll ? 'Updating…' : 'Mark all as read'}</button>}<div className="recent-list">{notifications.map((item) => <article className="article-row" key={item.id}><span className="row-main"><b>{item.title}</b><span>{item.body} · {dateLabel(item.createdAt)}</span></span>{item.targetUrl && <Link className="row-topic" href={item.targetUrl}>Open</Link>}{!item.readAt && <button className="button button-outline" disabled={markingAll || pendingNotificationId !== null} onClick={() => void markNotification(item.id)}>{pendingNotificationId === item.id ? 'Updating…' : 'Mark as read'}</button>}{item.readAt && <span className="row-topic">Read</span>}</article>)}</div></>
   }
   return null
 }
