@@ -1,0 +1,165 @@
+import { z } from 'zod'
+
+const nullableString = z.string().nullable().optional()
+const nullableUrl = z.string().url().nullable().optional()
+const pageFields = {
+  nextCursor: nullableString,
+  total: z.number().int().nonnegative().nullable().optional(),
+}
+
+export const verificationStatusSchema = z.enum(['unverified', 'pending', 'verified', 'failed'])
+
+export const articleSummarySchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  title: z.string(),
+  summary: z.string(),
+  topic: z.string(),
+  topicSlug: nullableString,
+  tags: z.array(z.string()),
+  author: z.string(),
+  authorUsername: nullableString,
+  updatedAt: z.string().datetime({ offset: true }),
+  readingTime: z.number().int().positive(),
+  revisions: z.number().int().positive(),
+  verificationStatus: verificationStatusSchema,
+  contentHash: nullableString,
+}).strict()
+
+export const articleSchema = z.object({
+  ...articleSummarySchema.shape,
+  createdAt: z.string().datetime({ offset: true }).nullable().optional(),
+  content: z.string(),
+  references: z.array(z.string().url()),
+  transactionHash: nullableString,
+}).strict()
+
+export const articlePageSchema = z.object({ items: z.array(articleSummarySchema), ...pageFields }).strict()
+export const articleDetailSchema = z.object({ article: articleSchema }).strict()
+
+export const topicSchema = z.object({
+  slug: z.string(),
+  name: z.string(),
+  description: z.string(),
+  articleCount: z.number().int().nonnegative(),
+  icon: nullableString,
+}).strict()
+export const topicPageSchema = z.object({ items: z.array(topicSchema), ...pageFields }).strict()
+export const topicDetailSchema = z.object({ topic: topicSchema, relatedTopics: z.array(topicSchema).optional() }).strict()
+
+export const contributorSchema = z.object({
+  username: z.string(),
+  name: z.string(),
+  bio: nullableString,
+  articles: z.number().int().nonnegative(),
+  revisions: z.number().int().nonnegative(),
+  avatarUrl: nullableUrl,
+  walletAddress: nullableString,
+  joinedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  websiteUrl: nullableUrl,
+}).strict()
+export const contributorPageSchema = z.object({ items: z.array(contributorSchema), ...pageFields }).strict()
+export const contributorDetailSchema = z.object({ contributor: contributorSchema, recentArticles: z.array(articleSummarySchema).optional() }).strict()
+
+export const searchHitSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('article'), article: articleSummarySchema }).strict(),
+  z.object({ type: z.literal('topic'), topic: topicSchema }).strict(),
+  z.object({ type: z.literal('contributor'), contributor: contributorSchema }).strict(),
+])
+export const searchResponseSchema = z.object({ query: z.string(), items: z.array(searchHitSchema), ...pageFields }).strict()
+
+export const revisionSchema = z.object({
+  id: z.string(),
+  articleId: z.string(),
+  articleSlug: z.string().optional(),
+  number: z.number().int().positive(),
+  author: z.string(),
+  authorUsername: nullableString,
+  createdAt: z.string().datetime({ offset: true }),
+  summary: z.string(),
+  contentHash: z.string(),
+  previousContentHash: nullableString,
+  transactionHash: nullableString,
+  verificationStatus: verificationStatusSchema,
+})
+export const revisionDetailSchema = revisionSchema.extend({
+  content: z.string(),
+  snapshot: z.object({ title: z.string(), summary: z.string(), topic: z.string(), tags: z.array(z.string()), content: z.string(), references: z.array(z.string().url()) }).strict(),
+})
+export const revisionPageSchema = z.object({ items: z.array(revisionSchema), ...pageFields }).strict()
+export const revisionDetailResponseSchema = z.object({ revision: revisionDetailSchema }).strict()
+export const revisionComparisonSchema = z.object({ before: revisionDetailSchema, after: revisionDetailSchema }).strict()
+
+export const activityEventSchema = z.object({
+  id: z.string(),
+  type: z.enum(['article-created', 'article-updated', 'revision-published']),
+  actor: z.string(),
+  actorUsername: nullableString,
+  articleSlug: z.string(),
+  createdAt: z.string().datetime({ offset: true }),
+  summary: z.string(),
+  transactionHash: nullableString,
+  verificationStatus: verificationStatusSchema,
+}).strict()
+export const activityPageSchema = z.object({ items: z.array(activityEventSchema), ...pageFields }).strict()
+
+export const currentUserSchema = z.object({ id: z.string(), username: nullableString, displayName: nullableString, walletAddress: nullableString }).strict()
+export const currentUserResponseSchema = z.object({ user: currentUserSchema }).strict()
+export const contributionSchema = z.object({ id: z.string(), type: z.enum(['article-created', 'article-updated', 'revision-published']), articleSlug: z.string(), createdAt: z.string().datetime({ offset: true }), summary: z.string(), revisionId: nullableString }).strict()
+export const contributionPageSchema = z.object({ items: z.array(contributionSchema), ...pageFields }).strict()
+export const notificationSchema = z.object({ id: z.string(), title: z.string(), body: z.string(), createdAt: z.string().datetime({ offset: true }), readAt: z.string().datetime({ offset: true }).nullable().optional(), targetUrl: z.string().nullable().optional() }).strict()
+export const notificationPageSchema = z.object({ items: z.array(notificationSchema), ...pageFields }).strict()
+export const notificationResponseSchema = z.object({ notification: notificationSchema }).strict()
+
+export const articleWriteInputSchema = z.object({
+  title: z.string().trim().min(1).max(160),
+  summary: z.string().trim().min(1).max(320),
+  topic: z.string().trim().min(1),
+  tags: z.array(z.string().trim().min(1).max(80)).max(30),
+  content: z.string().trim().min(1),
+  references: z.array(z.string().url()),
+}).strict()
+export const preparePublicationRequestSchema = z.object({
+  kind: z.enum(['article-create', 'article-revision']),
+  articleSlug: z.string().optional(),
+  article: articleWriteInputSchema,
+  revisionSummary: z.string().max(500).optional(),
+  idempotencyKey: z.string().min(8).max(160).optional(),
+}).strict().superRefine((value, context) => {
+  if (value.kind === 'article-revision' && !value.articleSlug) context.addIssue({ code: 'custom', path: ['articleSlug'], message: 'Required for article revisions.' })
+  if (value.kind === 'article-revision' && !value.revisionSummary) context.addIssue({ code: 'custom', path: ['revisionSummary'], message: 'Required for article revisions.' })
+  if (value.kind === 'article-create' && value.articleSlug) context.addIssue({ code: 'custom', path: ['articleSlug'], message: 'Not allowed for article creation.' })
+})
+export const preparedPublicationSchema = z.object({
+  publicationId: z.string(),
+  status: z.literal('awaiting-wallet'),
+  contentHash: z.string(),
+  transaction: z.object({ chainId: z.string(), realmPath: z.string(), txLink: z.string().url() }).strict(),
+  expiresAt: z.string().datetime({ offset: true }),
+}).strict()
+export const submitPublicationRequestSchema = z.object({ transactionHash: z.string().min(1), chainId: z.string().min(1) }).strict()
+export const publicationStatusSchema = z.enum(['awaiting-wallet', 'submitted', 'indexing', 'confirmed', 'failed', 'expired'])
+export const publicationStatusResponseSchema = z.object({
+  publicationId: z.string(),
+  status: publicationStatusSchema,
+  contentHash: z.string(),
+  transactionHash: nullableString,
+  articleSlug: nullableString,
+  revisionId: nullableString,
+  verificationStatus: verificationStatusSchema.optional(),
+  explorerUrl: nullableUrl,
+  failureCode: nullableString,
+  failureMessage: nullableString,
+  updatedAt: z.string().datetime({ offset: true }),
+}).strict()
+
+export type ApiArticle = z.infer<typeof articleSchema>
+export type ApiArticleSummary = z.infer<typeof articleSummarySchema>
+export type ApiTopic = z.infer<typeof topicSchema>
+export type ApiContributor = z.infer<typeof contributorSchema>
+export type ApiRevision = z.infer<typeof revisionSchema>
+export type ApiRevisionDetail = z.infer<typeof revisionDetailSchema>
+export type ApiActivityEvent = z.infer<typeof activityEventSchema>
+export type ApiSearchHit = z.infer<typeof searchHitSchema>
+export type ApiNotification = z.infer<typeof notificationSchema>
+export type ApiPage<T> = { items: T[]; nextCursor?: string | null; total?: number | null }

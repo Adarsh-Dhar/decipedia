@@ -1,0 +1,1588 @@
+openapi: 3.1.0
+info:
+  title: Decipedia Content API
+  version: 0.1.0
+  summary: User-approved frontend API contract for Decipedia
+  description: |
+    APPROVED FOR FRONTEND INTEGRATION — this document was derived from the
+    Decipedia frontend requirements and approved for implementing its HTTP
+    repositories. The uploaded project did not contain an existing OpenAPI
+    document or a configured staging API URL.
+
+    Approval of this client contract does not verify that a backend implements
+    these routes or that the authentication, pagination, storage, and publication
+    details are supported by a live deployment. The staging base URL and backend
+    conformance still need to be confirmed before live integration.
+
+    Account-owned profiles, drafts, bookmarks, and preferences are assumed to
+    remain in Supabase. This API owns public knowledge content, search, topics,
+    contributors, revisions, activity, notifications, and publication indexing.
+
+    Authentication for protected operations is specified as a Supabase access
+    token carried as a Bearer JWT. The backend must independently verify the token
+    and derive the user identity from its validated subject claim. Never trust a
+    user ID supplied in a request body or query parameter.
+  license:
+    name: To be determined
+  x-contract-status: frontend-approved-backend-unverified
+servers:
+  - url: https://{host}
+    description: Placeholder only. Replace with the actual staging or production API hostname before use.
+    variables:
+      host:
+        default: api.example.invalid
+        description: Replace with the backend-owned API hostname. The .invalid domain is intentionally non-routable.
+tags:
+  - name: Health
+    description: Service readiness and API version information.
+  - name: Articles
+    description: Published article discovery and retrieval.
+  - name: Search
+    description: Global search across published content and public contributors.
+  - name: Topics
+    description: Topic directory and topic-specific discovery.
+  - name: Contributors
+    description: Public contributor directory and profiles.
+  - name: Revisions
+    description: Published article revision history and historical content.
+  - name: Activity
+    description: Public community activity feed.
+  - name: Me
+    description: Authenticated backend identity and contributor data.
+  - name: Notifications
+    description: Authenticated in-app notifications.
+  - name: Publications
+    description: Proposed transaction preparation and indexing workflow. Requires confirmation by the Gno realm/backend owners.
+security: []
+paths:
+  /v1/health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Check API health
+      security: []
+      responses:
+        '200':
+          description: API is responding.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+              example:
+                status: ok
+                version: 0.1.0
+                timestamp: '2026-11-28T10:00:00Z'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/articles:
+    get:
+      tags: [Articles]
+      operationId: listArticles
+      summary: List and filter published articles
+      description: Returns published/indexed articles only. Unconfirmed publication submissions must not appear as verified articles.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Query'
+        - $ref: '#/components/parameters/Topic'
+        - $ref: '#/components/parameters/Tag'
+        - $ref: '#/components/parameters/Author'
+        - name: sort
+          in: query
+          description: Sort order supported by the current frontend repository contract.
+          schema:
+            type: string
+            enum: [updated, reading, revisions]
+            default: updated
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Paginated article results.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArticlePage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/articles/{slug}:
+    get:
+      tags: [Articles]
+      operationId: getArticleBySlug
+      summary: Get a published article by slug
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ArticleSlug'
+      responses:
+        '200':
+          description: Article details and current indexed revision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArticleDetailResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/search:
+    get:
+      tags: [Search]
+      operationId: searchDecipedia
+      summary: Search articles, topics, and contributors
+      security: []
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: Search phrase. Minimum two non-whitespace characters.
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 200
+        - name: type
+          in: query
+          description: Restrict result categories. `all` returns all three result groups.
+          schema:
+            type: string
+            enum: [all, articles, topics, contributors]
+            default: all
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Search results grouped by resource type.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/topics:
+    get:
+      tags: [Topics]
+      operationId: listTopics
+      summary: List public topics
+      security: []
+      parameters:
+        - name: q
+          in: query
+          description: Optional topic name/description search.
+          schema:
+            type: string
+            maxLength: 200
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Paginated topics.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopicPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/topics/{slug}:
+    get:
+      tags: [Topics]
+      operationId: getTopicBySlug
+      summary: Get topic details
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 120
+      responses:
+        '200':
+          description: Topic details.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopicDetailResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/topics/{slug}/articles:
+    get:
+      tags: [Topics, Articles]
+      operationId: listArticlesByTopic
+      summary: List published articles for a topic
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 120
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [updated, reading, revisions]
+            default: updated
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Topic article page.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArticlePage'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/contributors:
+    get:
+      tags: [Contributors]
+      operationId: listContributors
+      summary: List public contributors
+      security: []
+      parameters:
+        - name: q
+          in: query
+          description: Search contributor username or display name.
+          schema:
+            type: string
+            maxLength: 200
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [articles, revisions, recent]
+            default: recent
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Paginated contributors.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContributorPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/contributors/{username}:
+    get:
+      tags: [Contributors]
+      operationId: getContributorByUsername
+      summary: Get a public contributor profile
+      security: []
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 80
+      responses:
+        '200':
+          description: Public contributor profile.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContributorDetailResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/contributors/{username}/articles:
+    get:
+      tags: [Contributors, Articles]
+      operationId: listContributorArticles
+      summary: List articles authored by a contributor
+      security: []
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Contributor article page.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArticlePage'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/contributors/{username}/activity:
+    get:
+      tags: [Contributors, Activity]
+      operationId: listContributorActivity
+      summary: List public activity for a contributor
+      security: []
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Contributor activity page.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivityPage'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/contributors/by-wallet/{address}:
+    get:
+      tags: [Contributors]
+      operationId: getContributorByWallet
+      summary: Resolve a public contributor by wallet address
+      description: Returns only a public contributor projection. Must not expose private profile fields or email addresses.
+      security: []
+      parameters:
+        - name: address
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 3
+            maxLength: 160
+      responses:
+        '200':
+          description: Matching public contributor.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContributorDetailResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/articles/{slug}/revisions:
+    get:
+      tags: [Revisions]
+      operationId: listArticleRevisions
+      summary: List the indexed revision history for an article
+      description: Includes only revisions known to the backend indexer. Verification state must reflect independently checked chain evidence.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ArticleSlug'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Revision history page, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevisionPage'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/articles/{slug}/revisions/{revisionId}:
+    get:
+      tags: [Revisions]
+      operationId: getArticleRevision
+      summary: Get a revision including its historical content snapshot
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ArticleSlug'
+        - name: revisionId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 160
+      responses:
+        '200':
+          description: Historical revision and content snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevisionDetailResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/articles/{slug}/revisions/compare:
+    get:
+      tags: [Revisions]
+      operationId: compareArticleRevisions
+      summary: Retrieve two historical snapshots for frontend diff rendering
+      description: The API returns the actual content for both selected revisions. The frontend computes the visual line diff.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ArticleSlug'
+        - name: fromRevisionId
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: toRevisionId
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Both historical content snapshots.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevisionComparisonResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/activity:
+    get:
+      tags: [Activity]
+      operationId: listActivity
+      summary: List public community activity
+      security: []
+      parameters:
+        - name: type
+          in: query
+          schema:
+            type: string
+            enum: [article-created, article-updated, revision-published]
+        - name: actor
+          in: query
+          schema:
+            type: string
+        - name: articleSlug
+          in: query
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Paginated public activity.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivityPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me:
+    get:
+      tags: [Me]
+      operationId: getCurrentBackendUser
+      summary: Get the authenticated backend contributor identity
+      description: Returns the backend's contributor projection for the authenticated Supabase identity. Private account profile data remains in Supabase unless the teams explicitly change ownership.
+      security:
+        - SupabaseBearer: []
+      responses:
+        '200':
+          description: Current authenticated contributor identity.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CurrentUserResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/contributions:
+    get:
+      tags: [Me]
+      operationId: listMyContributions
+      summary: List contributions for the authenticated user
+      security:
+        - SupabaseBearer: []
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Authenticated user's contribution page.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContributionPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/notifications:
+    get:
+      tags: [Notifications]
+      operationId: listMyNotifications
+      summary: List authenticated user's notifications
+      security:
+        - SupabaseBearer: []
+      parameters:
+        - name: unreadOnly
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Notification page.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/notifications/{notificationId}:
+    patch:
+      tags: [Notifications]
+      operationId: markNotificationRead
+      summary: Mark one notification as read
+      security:
+        - SupabaseBearer: []
+      parameters:
+        - name: notificationId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MarkNotificationReadRequest'
+      responses:
+        '200':
+          description: Updated notification.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/notifications/read-all:
+    post:
+      tags: [Notifications]
+      operationId: markAllNotificationsRead
+      summary: Mark all authenticated user's notifications as read
+      security:
+        - SupabaseBearer: []
+      responses:
+        '200':
+          description: Number of notifications updated.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updatedCount]
+                properties:
+                  updatedCount:
+                    type: integer
+                    minimum: 0
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/publications/prepare:
+    post:
+      tags: [Publications]
+      operationId: preparePublication
+      summary: Prepare a new article or article revision for wallet publication
+      description: |
+        PROPOSED WORKFLOW. The backend validates and stores the proposed content,
+        computes the canonical content hash, and returns an opaque GnoConnect-compatible
+        transaction link. The backend must construct the link from the actual deployed
+        realm and approved function arguments. This specification intentionally does
+        not invent realm paths, function names, or argument schemas.
+
+        The backend must not mark the article or revision published at this step.
+      security:
+        - SupabaseBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PreparePublicationRequest'
+      responses:
+        '201':
+          description: Publication intent prepared; wallet confirmation is still required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreparedPublicationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/publications/{publicationId}/submission:
+    post:
+      tags: [Publications]
+      operationId: submitPublicationTransaction
+      summary: Register a wallet-submitted transaction hash
+      description: |
+        The client calls this only after the wallet reports that a transaction was
+        broadcast and provides its hash. The backend must independently look up and
+        verify the transaction. A submitted hash is not proof of confirmation.
+      security:
+        - SupabaseBearer: []
+      parameters:
+        - name: publicationId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitPublicationRequest'
+      responses:
+        '202':
+          description: Transaction hash accepted for verification/indexing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicationStatusResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/publications/{publicationId}:
+    get:
+      tags: [Publications]
+      operationId: getPublicationStatus
+      summary: Get publication and transaction verification status
+      security:
+        - SupabaseBearer: []
+      parameters:
+        - name: publicationId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Current publication lifecycle state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicationStatusResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  securitySchemes:
+    SupabaseBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Proposed Supabase access-token authentication. Backend must verify signature, issuer, expiration, audience and subject; user identity must be derived from verified claims.
+  parameters:
+    Query:
+      name: q
+      in: query
+      description: Optional full-text search phrase.
+      schema:
+        type: string
+        maxLength: 200
+    Topic:
+      name: topic
+      in: query
+      description: Topic slug or canonical topic name. Backend must confirm which form is canonical.
+      schema:
+        type: string
+        maxLength: 120
+    Tag:
+      name: tag
+      in: query
+      schema:
+        type: string
+        maxLength: 80
+    Author:
+      name: author
+      in: query
+      description: Contributor username.
+      schema:
+        type: string
+        maxLength: 80
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque pagination cursor returned by the preceding response. Do not interpret client-side.
+      schema:
+        type: string
+        maxLength: 2048
+    Limit:
+      name: limit
+      in: query
+      description: Maximum number of records to return.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    ArticleSlug:
+      name: slug
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 160
+  responses:
+    BadRequest:
+      description: Request parameters or body are invalid.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ValidationError:
+      description: Request failed domain validation.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Missing, expired, or invalid authentication.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Authenticated caller is not authorized for this resource.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Requested resource does not exist or is not visible to the caller.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: Operation conflicts with current resource/publication state.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    RateLimited:
+      description: Request rate limit exceeded.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+          description: Suggested number of seconds before retrying.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    InternalError:
+      description: Unexpected server error. Do not expose stack traces.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ServiceUnavailable:
+      description: Service is unavailable or not ready.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    HealthResponse:
+      type: object
+      additionalProperties: false
+      required: [status, version, timestamp]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        version:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+
+
+    Article:
+      type: object
+      additionalProperties: false
+      required: [id, slug, title, summary, topic, tags, author, updatedAt, readingTime, revisions, content, references, verificationStatus]
+      properties:
+        id:
+          type: string
+        slug:
+          type: string
+        title:
+          type: string
+          maxLength: 160
+        summary:
+          type: string
+          maxLength: 320
+        topic:
+          type: string
+          description: Topic display name, matching the current frontend Article model. A topicSlug may be added when the backend canonical model supports it.
+        topicSlug:
+          type: [string, 'null']
+        tags:
+          type: array
+          items:
+            type: string
+        author:
+          type: string
+          description: Public display name of the author.
+        authorUsername:
+          type: [string, 'null']
+        updatedAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: [string, 'null']
+          format: date-time
+        readingTime:
+          type: integer
+          minimum: 1
+        revisions:
+          type: integer
+          minimum: 1
+          description: Number of indexed published revisions, not an unverified fixture count.
+        content:
+          type: string
+        references:
+          type: array
+          items:
+            type: string
+            format: uri
+        contentHash:
+          type: [string, 'null']
+        transactionHash:
+          type: [string, 'null']
+        verificationStatus:
+          $ref: '#/components/schemas/VerificationStatus'
+
+    ArticleSummary:
+      type: object
+      additionalProperties: false
+      required: [id, slug, title, summary, topic, tags, author, updatedAt, readingTime, revisions, verificationStatus]
+      properties:
+        id:
+          type: string
+        slug:
+          type: string
+        title:
+          type: string
+        summary:
+          type: string
+        topic:
+          type: string
+        topicSlug:
+          type: [string, 'null']
+        tags:
+          type: array
+          items:
+            type: string
+        author:
+          type: string
+        authorUsername:
+          type: [string, 'null']
+        updatedAt:
+          type: string
+          format: date-time
+        readingTime:
+          type: integer
+          minimum: 1
+        revisions:
+          type: integer
+          minimum: 1
+        verificationStatus:
+          $ref: '#/components/schemas/VerificationStatus'
+        contentHash:
+          type: [string, 'null']
+
+    ArticlePage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      description: Matches the current frontend PageResult<T> envelope.
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArticleSummary'
+        nextCursor:
+          type: [string, 'null']
+        total:
+          type: [integer, 'null']
+          minimum: 0
+    ArticleDetailResponse:
+      type: object
+      additionalProperties: false
+      required: [article]
+      properties:
+        article:
+          $ref: '#/components/schemas/Article'
+
+    Topic:
+      type: object
+      additionalProperties: false
+      required: [slug, name, description, articleCount]
+      properties:
+        slug:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        articleCount:
+          type: integer
+          minimum: 0
+        icon:
+          type: [string, 'null']
+
+    TopicPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Topic'
+        nextCursor:
+          type: [string, 'null']
+        total:
+          type: [integer, 'null']
+          minimum: 0
+    TopicDetailResponse:
+      type: object
+      additionalProperties: false
+      required: [topic]
+      properties:
+        topic:
+          $ref: '#/components/schemas/Topic'
+        relatedTopics:
+          type: array
+          items:
+            $ref: '#/components/schemas/Topic'
+
+    Contributor:
+      type: object
+      additionalProperties: false
+      required: [username, name, articles, revisions]
+      properties:
+        username:
+          type: string
+        name:
+          type: string
+        bio:
+          type: [string, 'null']
+        articles:
+          type: integer
+          minimum: 0
+        revisions:
+          type: integer
+          minimum: 0
+        avatarUrl:
+          type: [string, 'null']
+          format: uri
+        walletAddress:
+          type: [string, 'null']
+        joinedAt:
+          type: [string, 'null']
+          format: date-time
+        websiteUrl:
+          type: [string, 'null']
+          format: uri
+
+    ContributorPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Contributor'
+        nextCursor:
+          type: [string, 'null']
+        total:
+          type: [integer, 'null']
+          minimum: 0
+    ContributorDetailResponse:
+      type: object
+      additionalProperties: false
+      required: [contributor]
+      properties:
+        contributor:
+          $ref: '#/components/schemas/Contributor'
+        recentArticles:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArticleSummary'
+
+    Revision:
+      type: object
+      required: [id, articleId, number, author, createdAt, summary, contentHash, verificationStatus]
+      properties:
+        id:
+          type: string
+        articleId:
+          type: string
+          description: Canonical article identifier, not necessarily its slug.
+        articleSlug:
+          type: string
+        number:
+          type: integer
+          minimum: 1
+        author:
+          type: string
+        authorUsername:
+          type: [string, 'null']
+        createdAt:
+          type: string
+          format: date-time
+        summary:
+          type: string
+        contentHash:
+          type: string
+        previousContentHash:
+          type: [string, 'null']
+        transactionHash:
+          type: [string, 'null']
+        verificationStatus:
+          $ref: '#/components/schemas/VerificationStatus'
+
+    RevisionDetail:
+      allOf:
+        - $ref: '#/components/schemas/Revision'
+        - type: object
+          required: [content, snapshot]
+          properties:
+            content:
+              type: string
+            snapshot:
+              $ref: '#/components/schemas/ArticleSnapshot'
+
+    ArticleSnapshot:
+      type: object
+      additionalProperties: false
+      required: [title, summary, topic, tags, content, references]
+      properties:
+        title:
+          type: string
+        summary:
+          type: string
+        topic:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        content:
+          type: string
+        references:
+          type: array
+          items:
+            type: string
+            format: uri
+
+    RevisionPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Revision'
+        nextCursor:
+          type: [string, 'null']
+        total:
+          type: [integer, 'null']
+          minimum: 0
+    RevisionDetailResponse:
+      type: object
+      additionalProperties: false
+      required: [revision]
+      properties:
+        revision:
+          $ref: '#/components/schemas/RevisionDetail'
+
+    RevisionComparisonResponse:
+      type: object
+      additionalProperties: false
+      required: [before, after]
+      properties:
+        before:
+          $ref: '#/components/schemas/RevisionDetail'
+        after:
+          $ref: '#/components/schemas/RevisionDetail'
+
+    ActivityEvent:
+      type: object
+      additionalProperties: false
+      required: [id, type, actor, articleSlug, createdAt, summary]
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum: [article-created, article-updated, revision-published]
+        actor:
+          type: string
+        actorUsername:
+          type: [string, 'null']
+        articleSlug:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        summary:
+          type: string
+        transactionHash:
+          type: [string, 'null']
+        verificationStatus:
+          $ref: '#/components/schemas/VerificationStatus'
+
+    ActivityPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActivityEvent'
+        nextCursor:
+          type: [string, 'null']
+        total:
+          type: [integer, 'null']
+          minimum: 0
+    SearchArticleHit:
+      type: object
+      additionalProperties: false
+      required: [type, article]
+      properties:
+        type:
+          const: article
+        article:
+          $ref: '#/components/schemas/ArticleSummary'
+
+    SearchTopicHit:
+      type: object
+      additionalProperties: false
+      required: [type, topic]
+      properties:
+        type:
+          const: topic
+        topic:
+          $ref: '#/components/schemas/Topic'
+
+    SearchContributorHit:
+      type: object
+      additionalProperties: false
+      required: [type, contributor]
+      properties:
+        type:
+          const: contributor
+        contributor:
+          $ref: '#/components/schemas/Contributor'
+
+    SearchResponse:
+      type: object
+      additionalProperties: false
+      required: [query, items]
+      properties:
+        query:
+          type: string
+        items:
+          type: array
+          items:
+            oneOf:
+              - $ref: '#/components/schemas/SearchArticleHit'
+              - $ref: '#/components/schemas/SearchTopicHit'
+              - $ref: '#/components/schemas/SearchContributorHit'
+            discriminator:
+              propertyName: type
+              mapping:
+                article: '#/components/schemas/SearchArticleHit'
+                topic: '#/components/schemas/SearchTopicHit'
+                contributor: '#/components/schemas/SearchContributorHit'
+        nextCursor:
+          type: [string, 'null']
+        total:
+          type: [integer, 'null']
+          minimum: 0
+    CurrentUser:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id:
+          type: string
+          description: Backend identity linked to the verified Supabase auth subject.
+        username:
+          type: [string, 'null']
+        displayName:
+          type: [string, 'null']
+        walletAddress:
+          type: [string, 'null']
+
+    CurrentUserResponse:
+      type: object
+      additionalProperties: false
+      required: [user]
+      properties:
+        user:
+          $ref: '#/components/schemas/CurrentUser'
+
+    Contribution:
+      type: object
+      additionalProperties: false
+      required: [id, type, articleSlug, createdAt, summary]
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum: [article-created, article-updated, revision-published]
+        articleSlug:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        summary:
+          type: string
+        revisionId:
+          type: [string, 'null']
+
+    ContributionPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Contribution'
+        nextCursor:
+          type: [string, 'null']
+        total:
+          type: [integer, 'null']
+          minimum: 0
+    Notification:
+      type: object
+      additionalProperties: false
+      required: [id, title, body, createdAt]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        body:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        readAt:
+          type: [string, 'null']
+          format: date-time
+        targetUrl:
+          type: [string, 'null']
+          format: uri-reference
+
+    NotificationPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Notification'
+        nextCursor:
+          type: [string, 'null']
+        total:
+          type: [integer, 'null']
+          minimum: 0
+    NotificationResponse:
+      type: object
+      additionalProperties: false
+      required: [notification]
+      properties:
+        notification:
+          $ref: '#/components/schemas/Notification'
+
+    MarkNotificationReadRequest:
+      type: object
+      additionalProperties: false
+      required: [read]
+      properties:
+        read:
+          type: boolean
+
+    VerificationStatus:
+      type: string
+      enum: [unverified, pending, verified, failed]
+      description: Backend/indexer verification state. `verified` requires independent chain verification; it must never mean only that a transaction hash was submitted.
+
+    ArticleWriteInput:
+      type: object
+      additionalProperties: false
+      required: [title, summary, topic, tags, content, references]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 160
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 320
+        topic:
+          type: string
+        tags:
+          type: array
+          maxItems: 30
+          items:
+            type: string
+            minLength: 1
+            maxLength: 80
+        content:
+          type: string
+          minLength: 1
+        references:
+          type: array
+          items:
+            type: string
+            format: uri
+
+    PreparePublicationRequest:
+      type: object
+      additionalProperties: false
+      required: [kind, article]
+      properties:
+        kind:
+          type: string
+          enum: [article-create, article-revision]
+        articleSlug:
+          type: string
+          description: Required for article-revision; must be omitted for article-create.
+        article:
+          $ref: '#/components/schemas/ArticleWriteInput'
+        revisionSummary:
+          type: string
+          maxLength: 500
+          description: Required for article-revision.
+        idempotencyKey:
+          type: string
+          minLength: 8
+          maxLength: 160
+      allOf:
+        - if:
+            properties:
+              kind:
+                const: article-revision
+            required: [kind]
+          then:
+            required: [articleSlug, revisionSummary]
+
+    PreparedPublicationResponse:
+      type: object
+      additionalProperties: false
+      required: [publicationId, status, contentHash, transaction, expiresAt]
+      properties:
+        publicationId:
+          type: string
+        status:
+          type: string
+          const: awaiting-wallet
+        contentHash:
+          type: string
+          description: Canonical hash computed by the backend according to the agreed content canonicalization rules.
+        transaction:
+          type: object
+          additionalProperties: false
+          required: [chainId, realmPath, txLink]
+          properties:
+            chainId:
+              type: string
+            realmPath:
+              type: string
+            txLink:
+              type: string
+              format: uri
+              description: Opaque GnoConnect-compatible transaction link generated using the actual deployed realm/function specification.
+        expiresAt:
+          type: string
+          format: date-time
+
+    SubmitPublicationRequest:
+      type: object
+      additionalProperties: false
+      required: [transactionHash, chainId]
+      properties:
+        transactionHash:
+          type: string
+          minLength: 1
+        chainId:
+          type: string
+
+    PublicationStatus:
+      type: string
+      enum: [awaiting-wallet, submitted, indexing, confirmed, failed, expired]
+
+    PublicationStatusResponse:
+      type: object
+      additionalProperties: false
+      required: [publicationId, status, contentHash, updatedAt]
+      properties:
+        publicationId:
+          type: string
+        status:
+          $ref: '#/components/schemas/PublicationStatus'
+        contentHash:
+          type: string
+        transactionHash:
+          type: [string, 'null']
+        articleSlug:
+          type: [string, 'null']
+        revisionId:
+          type: [string, 'null']
+        verificationStatus:
+          $ref: '#/components/schemas/VerificationStatus'
+        explorerUrl:
+          type: [string, 'null']
+          format: uri
+        failureCode:
+          type: [string, 'null']
+        failureMessage:
+          type: [string, 'null']
+        updatedAt:
+          type: string
+          format: date-time
+
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            requestId:
+              type: [string, 'null']
+            details:
+              type: [object, 'null']
+              additionalProperties: true
+
+x-decipedia-contract-notes:
+  status: frontend-approved-backend-unverified
+  generatedFrom: uploaded Decipedia frontend source archive
+  backendImplementationVerified: false
+  stagingUrlProvided: false
+  decisionsRequiringBackendApproval:
+    - Confirm real API base URL and versioning policy.
+    - Confirm whether Supabase access tokens are the backend authentication mechanism.
+    - Confirm pagination cursor semantics and maximum page size.
+    - Confirm sort/filter query parameter names and meanings.
+    - Confirm whether topic is represented by canonical slug, display name, or both.
+    - Confirm public contributor fields and privacy rules.
+    - Confirm whether notifications are backend-owned or Supabase-owned.
+    - Confirm article content storage and canonicalization rules used for content hashes.
+    - Confirm article and revision identifiers.
+    - Confirm publication preparation and transaction indexing workflow.
+    - Supply deployed Gno realm path, exported function signatures, transaction argument schema, and network details before implementing the publication endpoints.
+    - Confirm whether article creation/revision writes are performed through the publication workflow or another backend contract.

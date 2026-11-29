@@ -1,0 +1,114 @@
+import 'server-only'
+import { z } from 'zod'
+import { apiRequest, type AuthSessionProvider } from './api-client'
+import {
+  activityPageSchema,
+  articleDetailSchema,
+  preparedPublicationSchema,
+  preparePublicationRequestSchema,
+  publicationStatusResponseSchema,
+  submitPublicationRequestSchema,
+  articlePageSchema,
+  contributorDetailSchema,
+  contributorPageSchema,
+  contributionPageSchema,
+  currentUserResponseSchema,
+  notificationPageSchema,
+  notificationResponseSchema,
+  revisionComparisonSchema,
+  revisionDetailResponseSchema,
+  revisionPageSchema,
+  searchResponseSchema,
+  topicDetailSchema,
+  topicPageSchema,
+  type ApiActivityEvent,
+  type ApiArticle,
+  type ApiArticleSummary,
+  type ApiContributor,
+  type ApiNotification,
+  type ApiPage,
+  type ApiRevision,
+  type ApiRevisionDetail,
+  type ApiSearchHit,
+  type ApiTopic,
+} from './api-schemas'
+
+export type ApiRepositories = ReturnType<typeof createApiRepositories>
+export type ApiListQuery = { cursor?: string; limit?: number }
+export type ApiArticleQuery = ApiListQuery & { query?: string; topic?: string; tag?: string; author?: string; sort?: 'updated' | 'reading' | 'revisions' }
+
+function queryString(values: Record<string, string | number | boolean | undefined>) {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(values)) if (value !== undefined && value !== '') search.set(key, String(value))
+  const serialized = search.toString()
+  return serialized ? `?${serialized}` : ''
+}
+
+function pathSegment(value: string) { return encodeURIComponent(value) }
+
+export function createApiRepositories(auth?: AuthSessionProvider) {
+  const get = <T>(path: string, schema: z.ZodType<T>, signal?: AbortSignal) => apiRequest({ path, schema, auth, init: { method: 'GET', signal } })
+  const post = <T>(path: string, schema: z.ZodType<T>, body: unknown, signal?: AbortSignal) => apiRequest({ path, schema, auth, init: { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body), signal } })
+  const patch = <T>(path: string, schema: z.ZodType<T>, body: unknown, signal?: AbortSignal) => apiRequest({ path, schema, auth, init: { method: 'PATCH', body: JSON.stringify(body), signal } })
+
+  return {
+    articles: {
+      list: (query: ApiArticleQuery = {}, signal?: AbortSignal): Promise<ApiPage<ApiArticleSummary>> => get(`articles${queryString({ q: query.query, topic: query.topic, tag: query.tag, author: query.author, sort: query.sort, cursor: query.cursor, limit: query.limit })}`, articlePageSchema, signal),
+      async get(slug: string, signal?: AbortSignal): Promise<ApiArticle | undefined> {
+        try { return (await get(`articles/${pathSegment(slug)}`, articleDetailSchema, signal)).article }
+        catch (error) { if (isNotFound(error)) return undefined; throw error }
+      },
+    },
+    search: {
+      query: (query: string, options: ApiListQuery & { type?: 'all' | 'articles' | 'topics' | 'contributors' } = {}, signal?: AbortSignal): Promise<{ query: string; items: ApiSearchHit[]; nextCursor?: string | null; total?: number | null }> => get(`search${queryString({ q: query, type: options.type, cursor: options.cursor, limit: options.limit })}`, searchResponseSchema, signal),
+    },
+    topics: {
+      list: (query: ApiListQuery & { query?: string } = {}, signal?: AbortSignal): Promise<ApiPage<ApiTopic>> => get(`topics${queryString({ q: query.query, cursor: query.cursor, limit: query.limit })}`, topicPageSchema, signal),
+      async get(slug: string, signal?: AbortSignal): Promise<{ topic: ApiTopic; relatedTopics?: ApiTopic[] } | undefined> {
+        try { return await get(`topics/${pathSegment(slug)}`, topicDetailSchema, signal) }
+        catch (error) { if (isNotFound(error)) return undefined; throw error }
+      },
+      articles: (slug: string, query: ApiListQuery & { sort?: ApiArticleQuery['sort'] } = {}, signal?: AbortSignal): Promise<ApiPage<ApiArticleSummary>> => get(`topics/${pathSegment(slug)}/articles${queryString({ sort: query.sort, cursor: query.cursor, limit: query.limit })}`, articlePageSchema, signal),
+    },
+    contributors: {
+      list: (query: ApiListQuery & { query?: string; sort?: 'articles' | 'revisions' | 'recent' } = {}, signal?: AbortSignal): Promise<ApiPage<ApiContributor>> => get(`contributors${queryString({ q: query.query, sort: query.sort, cursor: query.cursor, limit: query.limit })}`, contributorPageSchema, signal),
+      async get(username: string, signal?: AbortSignal): Promise<{ contributor: ApiContributor; recentArticles?: ApiArticleSummary[] } | undefined> {
+        try { return await get(`contributors/${pathSegment(username)}`, contributorDetailSchema, signal) }
+        catch (error) { if (isNotFound(error)) return undefined; throw error }
+      },
+      byWallet: (address: string, signal?: AbortSignal): Promise<{ contributor: ApiContributor; recentArticles?: ApiArticleSummary[] }> => get(`contributors/by-wallet/${pathSegment(address)}`, contributorDetailSchema, signal),
+      articles: (username: string, query: ApiListQuery = {}, signal?: AbortSignal): Promise<ApiPage<ApiArticleSummary>> => get(`contributors/${pathSegment(username)}/articles${queryString(query)}`, articlePageSchema, signal),
+      activity: (username: string, query: ApiListQuery = {}, signal?: AbortSignal): Promise<ApiPage<ApiActivityEvent>> => get(`contributors/${pathSegment(username)}/activity${queryString(query)}`, activityPageSchema, signal),
+    },
+    revisions: {
+      list: (slug: string, query: ApiListQuery = {}, signal?: AbortSignal): Promise<ApiPage<ApiRevision>> => get(`articles/${pathSegment(slug)}/revisions${queryString(query)}`, revisionPageSchema, signal),
+      async get(slug: string, revisionId: string, signal?: AbortSignal): Promise<ApiRevisionDetail | undefined> {
+        try { return (await get(`articles/${pathSegment(slug)}/revisions/${pathSegment(revisionId)}`, revisionDetailResponseSchema, signal)).revision }
+        catch (error) { if (isNotFound(error)) return undefined; throw error }
+      },
+      compare: (slug: string, fromRevisionId: string, toRevisionId: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/revisions/compare${queryString({ fromRevisionId, toRevisionId })}`, revisionComparisonSchema, signal),
+    },
+    activity: {
+      list: (query: ApiListQuery & { type?: ApiActivityEvent['type']; actor?: string; articleSlug?: string } = {}, signal?: AbortSignal): Promise<ApiPage<ApiActivityEvent>> => get(`activity${queryString(query)}`, activityPageSchema, signal),
+    },
+    publications: {
+      prepare: (input: z.input<typeof preparePublicationRequestSchema>, signal?: AbortSignal) => post('publications/prepare', preparedPublicationSchema, input, signal),
+      submit: (publicationId: string, input: z.input<typeof submitPublicationRequestSchema>, signal?: AbortSignal) => post(`publications/${pathSegment(publicationId)}/submission`, publicationStatusResponseSchema, input, signal),
+      status: (publicationId: string, signal?: AbortSignal) => get(`publications/${pathSegment(publicationId)}`, publicationStatusResponseSchema, signal),
+    },
+    me: {
+      current: async (signal?: AbortSignal) => (await get('me', currentUserResponseSchema, signal)).user,
+      contributions: (query: ApiListQuery = {}, signal?: AbortSignal) => get(`me/contributions${queryString(query)}`, contributionPageSchema, signal),
+      notifications: (query: ApiListQuery & { unreadOnly?: boolean } = {}, signal?: AbortSignal): Promise<ApiPage<ApiNotification>> => get(`me/notifications${queryString({ unreadOnly: query.unreadOnly, cursor: query.cursor, limit: query.limit })}`, notificationPageSchema, signal),
+      markNotificationRead: (notificationId: string, read = true, signal?: AbortSignal) => patch(`me/notifications/${pathSegment(notificationId)}`, notificationResponseSchema, { read }, signal),
+      markAllNotificationsRead: async (signal?: AbortSignal) => {
+        const schema = z.object({ updatedCount: z.number().int().nonnegative() }).strict()
+        return post('me/notifications/read-all', schema, undefined, signal)
+      },
+    },
+  }
+}
+
+function isNotFound(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'status' in error && error.status === 404
+}
