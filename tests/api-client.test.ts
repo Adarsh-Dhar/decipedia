@@ -32,6 +32,20 @@ describe('apiRequest', () => {
     expect(headers.get('x-request-id')).toBeTruthy()
   })
 
+  it('never fetches a protected request without a bearer token', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(apiRequest({ path: 'me', schema: responseSchema, auth: { getAccessToken: vi.fn().mockResolvedValue(undefined) as unknown as () => Promise<string> } })).rejects.toMatchObject({ status: 401 })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('maps authentication provider failures without calling the backend', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(apiRequest({ path: 'me', schema: responseSchema, auth: { getAccessToken: vi.fn().mockRejectedValue(new ApiClientError('Authentication is required.', 401)) } })).rejects.toMatchObject({ status: 401 })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('sends JSON POST bodies and forwards bearer authentication', async () => {
     const fetchMock = vi.fn().mockResolvedValue(mockResponse('{"ok":true,"method":"POST"}'))
     vi.stubGlobal('fetch', fetchMock)
@@ -85,5 +99,13 @@ describe('apiRequest', () => {
 
   it('rejects requests that escape the configured origin', async () => {
     await expect(apiRequest({ path: 'https://other.example/articles', schema: responseSchema })).rejects.toBeInstanceOf(ApiClientError)
+  })
+
+  it.each(['https://api.example.com/v1', 'https://api.example.com/v1/'])('preserves the API version prefix for base URL %s', async (baseUrl) => {
+    process.env.BACKEND_API_URL = baseUrl
+    const fetchMock = vi.fn().mockResolvedValue(mockResponse('{"ok":true}'))
+    vi.stubGlobal('fetch', fetchMock)
+    await apiRequest({ path: 'articles', schema: responseSchema })
+    expect(String(fetchMock.mock.calls[0][0])).toBe('https://api.example.com/v1/articles')
   })
 })

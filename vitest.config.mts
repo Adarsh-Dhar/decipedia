@@ -3,7 +3,10 @@ import { resolve } from 'node:path'
 
 export default defineConfig({
   resolve: {
-    alias: { 'server-only': resolve(import.meta.dirname, 'tests/mocks/server-only.ts') },
+    alias: {
+      'server-only': resolve(import.meta.dirname, 'tests/mocks/server-only.ts'),
+      '@': resolve(import.meta.dirname),
+    },
   },
   test: {
     environment: 'node',

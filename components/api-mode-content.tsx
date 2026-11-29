@@ -4,14 +4,19 @@ import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
 import { useState } from 'react'
 import useSWR from 'swr'
+import { ApiArticleEditor } from '@/components/api/api-article-editor'
+import { getCurrentUser } from '@/lib/supabase/auth'
+import { getSavedArticleSlugs, listUserDrafts, toggleSavedArticle } from '@/lib/supabase/data'
+import { diffLines } from '@/lib/line-diff'
 import ReactMarkdown from 'react-markdown'
 import rehypeSanitize from 'rehype-sanitize'
 import remarkGfm from 'remark-gfm'
-import type { ApiActivityEvent, ApiArticle, ApiArticleSummary, ApiContributor, ApiPage, ApiSearchHit, ApiTopic } from '@/lib/api-schemas'
+import type { ApiActivityEvent, ApiArticle, ApiArticleSummary, ApiContributor, ApiPage, ApiRevisionDetail, ApiSearchHit, ApiTopic } from '@/lib/api-schemas'
+import { resolveApiContentRoute } from '@/lib/config/api-routes'
 
-type ApiStatus = { configured: boolean }
+type ApiStatus = { configured: boolean; reachable?: boolean; healthy?: boolean; status?: 'ok' | 'degraded' | 'unconfigured' | 'unreachable'; version?: string }
 type Notification = { id: string; title: string; body: string; createdAt: string; readAt?: string | null; targetUrl?: string | null }
-type ApiPayload = ApiPage<ApiArticleSummary> | ApiPage<ApiTopic> | ApiPage<ApiContributor> | ApiPage<ApiActivityEvent> | ApiArticle | { article?: ApiArticle; topic?: ApiTopic; relatedTopics?: ApiTopic[]; contributor?: ApiContributor; recentArticles?: ApiArticleSummary[]; query?: string; items?: ApiSearchHit[] } | { user?: { id: string; displayName?: string | null } } | { items?: Notification[] }
+type ApiPayload = ApiPage<ApiArticleSummary> | ApiPage<ApiTopic> | ApiPage<ApiContributor> | ApiPage<ApiActivityEvent> | ApiArticle | { article?: ApiArticle; topic?: ApiTopic; relatedTopics?: ApiTopic[]; contributor?: ApiContributor; recentArticles?: ApiArticleSummary[]; query?: string; items?: ApiSearchHit[] } | { user?: { id: string; displayName?: string | null } } | { items?: Notification[] } | { revision?: ApiRevisionDetail } | { before: { id: string; number: number; author: string; createdAt: string; verificationStatus: string; snapshot: { content: string } }; after: { id: string; number: number; author: string; createdAt: string; verificationStatus: string; snapshot: { content: string } } }
 
 class ApiUiError extends Error {
   constructor(message: string, readonly status: number) { super(message); this.name = 'ApiUiError' }
@@ -36,6 +41,25 @@ function queryUrl(path: string, values: Record<string, string | undefined>) {
   for (const [key, value] of Object.entries(values)) if (value) params.set(key, value)
   const query = params.toString()
   return query ? `${path}?${query}` : path
+}
+
+function CursorPagination({ nextCursor }: { nextCursor?: string | null }) {
+  const pathname = usePathname()
+  const searchParams = useSearchParams()
+  const cursorHistory = (() => {
+    try { return JSON.parse(searchParams.get('cursorHistory') || '[]') as string[] } catch { return [] }
+  })()
+  const currentCursor = searchParams.get('cursor') || ''
+  const navigate = (cursor: string | undefined, history: string[]) => {
+    const params = new URLSearchParams(searchParams.toString())
+    if (cursor) params.set('cursor', cursor)
+    else params.delete('cursor')
+    if (history.length) params.set('cursorHistory', JSON.stringify(history))
+    else params.delete('cursorHistory')
+    window.location.assign(`${pathname}?${params.toString()}`)
+  }
+  if (!nextCursor && cursorHistory.length === 0) return null
+  return <nav className="explore-controls" aria-label="Pagination"><button className="button button-outline" disabled={!cursorHistory.length} onClick={() => { const previous = [...cursorHistory]; const cursor = previous.pop() || undefined; navigate(cursor, previous) }}>Previous</button>{nextCursor && <button className="button button-outline" onClick={() => navigate(nextCursor, [...cursorHistory, currentCursor])}>Next</button>}</nav>
 }
 
 function ArticleCards({ items }: { items: ApiArticleSummary[] }) {
@@ -97,91 +121,143 @@ export function ApiModeContent() {
   const searchParams = useSearchParams()
   const query = searchParams.get('q')?.trim() || ''
   const topicFilter = searchParams.get('topic') || ''
-  const slug = pathname.split('/').filter(Boolean).at(-1) || ''
-  const articleSlug = pathname.match(/^\/articles\/([^/]+)$/)?.[1]
-  const historySlug = pathname.match(/^\/articles\/([^/]+)\/history(?:\/compare)?$/)?.[1]
-  const page = pathname === '/' ? 'home'
-    : pathname === '/explore' ? 'explore'
-    : pathname === '/search' ? 'search'
-    : pathname === '/topics' ? 'topics'
-    : /^\/topics\/[^/]+$/.test(pathname) ? 'topic'
-    : pathname === '/contributors' ? 'contributors'
-    : /^\/contributors\/[^/]+$/.test(pathname) ? 'contributor'
-    : pathname === '/activity' ? 'activity'
-    : historySlug ? 'history'
-    : articleSlug ? 'article'
-    : pathname === '/dashboard' || pathname === '/contributions' ? 'contributions'
-    : pathname === '/notifications' ? 'notifications'
-    : 'unsupported'
+  const { page, slug, historySlug, articleSlug } = resolveApiContentRoute(pathname)
 
   const status = useSWR<ApiStatus>('/api/content/status', fetchApiJson<ApiStatus>)
+  const homeTopics = useSWR<ApiPage<ApiTopic>>(page === 'home' ? '/api/content/topics?limit=6' : null, fetchApiJson<ApiPage<ApiTopic>>)
+  const homeContributors = useSWR<ApiPage<ApiContributor>>(page === 'home' ? '/api/content/contributors?sort=recent&limit=6' : null, fetchApiJson<ApiPage<ApiContributor>>)
+  const currentUser = useSWR(page === 'saved' || page === 'dashboard' || page === 'contributions' || page === 'article' ? 'api-mode-current-user' : null, getCurrentUser)
+  const savedSlugs = useSWR<string[]>(page === 'saved' || page === 'dashboard' || page === 'article' ? (currentUser.data ? ['api-saved-slugs', currentUser.data.id] : null) : null, getSavedArticleSlugs)
+  const userDrafts = useSWR(page === 'dashboard' || page === 'contributions' ? (currentUser.data ? ['api-user-drafts', currentUser.data.id] : null) : null, listUserDrafts)
+  const dashboardNotifications = useSWR<ApiPage<Notification>>(page === 'dashboard' ? '/api/content/me/notifications?limit=5' : null, fetchApiJson<ApiPage<Notification>>)
+  const savedArticles = useSWR<PromiseSettledResult<ApiArticle>[]>(page === 'saved' && savedSlugs.data?.length ? ['api-saved-articles', savedSlugs.data.join(',')] : null, async () => {
+    const slugs = savedSlugs.data || []
+    const results = await Promise.allSettled(slugs.map(async (savedSlug) => {
+      const article = await fetchApiJson<{ article: ApiArticle }>(`/api/content/articles/${encodeURIComponent(savedSlug)}`)
+      return article.article
+    }))
+    return results
+  })
   let primaryUrl: string | null = null
   let secondaryUrl: string | null = null
   if (page === 'home') primaryUrl = '/api/content/articles?limit=9'
-  if (page === 'explore') primaryUrl = queryUrl('/api/content/articles', { q: query, topic: topicFilter, sort: searchParams.get('sort') || 'updated', limit: '30' })
-  if (page === 'search' && query.length >= 2) primaryUrl = queryUrl('/api/content/search', { q: query, type: searchParams.get('type') || 'all', limit: '50' })
-  if (page === 'topics') primaryUrl = '/api/content/topics?limit=100'
-  if (page === 'topic') { primaryUrl = `/api/content/topics/${encodeURIComponent(slug)}`; secondaryUrl = `/api/content/topics/${encodeURIComponent(slug)}/articles?limit=30` }
-  if (page === 'contributors') primaryUrl = queryUrl('/api/content/contributors', { q: query, sort: searchParams.get('sort') || 'recent', limit: '50' })
-  if (page === 'contributor') primaryUrl = `/api/content/contributors/${encodeURIComponent(slug)}`
-  if (page === 'activity') primaryUrl = '/api/content/activity?limit=30'
+  if (page === 'explore') primaryUrl = queryUrl('/api/content/articles', { q: query, topic: topicFilter, tag: searchParams.get('tag') || undefined, author: searchParams.get('author') || undefined, sort: searchParams.get('sort') || 'updated', cursor: searchParams.get('cursor') || undefined, limit: '30' })
+  if (page === 'search' && query.length >= 2) primaryUrl = queryUrl('/api/content/search', { q: query, type: searchParams.get('type') || 'all', cursor: searchParams.get('cursor') || undefined, limit: '50' })
+  if (page === 'topics') primaryUrl = queryUrl('/api/content/topics', { q: query, cursor: searchParams.get('cursor') || undefined, limit: '30' })
+  if (page === 'topic') { primaryUrl = `/api/content/topics/${encodeURIComponent(slug)}`; secondaryUrl = queryUrl(`/api/content/topics/${encodeURIComponent(slug)}/articles`, { sort: searchParams.get('sort') || 'updated', cursor: searchParams.get('cursor') || undefined, limit: '30' }) }
+  if (page === 'contributors') primaryUrl = queryUrl('/api/content/contributors', { q: query, sort: searchParams.get('sort') || 'recent', cursor: searchParams.get('cursor') || undefined, limit: '30' })
+  if (page === 'contributor') { primaryUrl = `/api/content/contributors/${encodeURIComponent(slug)}`; secondaryUrl = `/api/content/contributors/${encodeURIComponent(slug)}/activity?limit=20` }
+  if (page === 'activity') primaryUrl = queryUrl('/api/content/activity', { type: searchParams.get('type') || undefined, actor: searchParams.get('actor') || undefined, articleSlug: searchParams.get('articleSlug') || undefined, cursor: searchParams.get('cursor') || undefined, limit: '30' })
   if (page === 'article' && articleSlug) primaryUrl = `/api/content/articles/${encodeURIComponent(articleSlug)}`
-  if (page === 'history' && historySlug) primaryUrl = `/api/content/articles/${encodeURIComponent(historySlug)}/revisions?limit=50`
-  if (page === 'contributions') { primaryUrl = '/api/content/me'; secondaryUrl = '/api/content/me/contributions?limit=50' }
+  if (page === 'history' && historySlug) primaryUrl = searchParams.get('revisionId')
+    ? `/api/content/articles/${encodeURIComponent(historySlug)}/revisions/${encodeURIComponent(searchParams.get('revisionId') || '')}`
+    : `/api/content/articles/${encodeURIComponent(historySlug)}/revisions?limit=50`
+  if (page === 'history-compare' && historySlug) primaryUrl = queryUrl(`/api/content/articles/${encodeURIComponent(historySlug)}/revisions/compare`, { fromRevisionId: searchParams.get('fromRevisionId') || undefined, toRevisionId: searchParams.get('toRevisionId') || undefined })
+  if (page === 'dashboard' || page === 'contributions') { primaryUrl = '/api/content/me'; secondaryUrl = '/api/content/me/contributions?limit=50' }
   if (page === 'notifications') primaryUrl = '/api/content/me/notifications?limit=50'
 
   const apiEnabled = status.data?.configured === true
   const primary = useSWR<ApiPayload>(apiEnabled ? primaryUrl : null, fetchApiJson<ApiPayload>)
   const secondary = useSWR<ApiPayload>(apiEnabled ? secondaryUrl : null, fetchApiJson<ApiPayload>)
 
+  if (page === 'article-new') return <ApiArticleEditor />
+  if (page === 'article-edit') return <ApiArticleEditor slug={slug} />
   if (status.isLoading) return <p className="page-loading" role="status">Checking API configuration…</p>
-  if (status.error) return <RequestState loading={false} error={status.error} onRetry={() => void status.mutate()} />
+  if (status.error) return <section className="api-mode-notice" role="alert"><span className="eyebrow">CONTENT API</span><h2>Backend is unreachable</h2><p>{status.error.message}</p><button className="button button-outline" onClick={() => void status.mutate()}>Retry health check</button></section>
   if (!status.data?.configured) return <section className="api-mode-notice" role="status"><span className="eyebrow">API MODE</span><h2>Backend URL not configured</h2><p>Set the server-only <code>BACKEND_API_URL</code> to the approved API base URL. This page will not fall back to demo fixtures.</p></section>
-  if (page === 'unsupported') return <section className="api-mode-notice" role="status"><span className="eyebrow">API MODE</span><h2>This view is not backed by the content API</h2><p>Drafts, bookmarks, profile preferences, and publication actions remain in Supabase or require additional approved backend and wallet contracts.</p></section>
+  if (page === 'unsupported') return <section className="api-mode-notice" role="status"><span className="eyebrow">API MODE</span><h2>This view is not backed by the content API</h2><p>This page remains available in its existing route implementation.</p></section>
 
   const data = primary.data
-  const loading = primary.isLoading || (secondaryUrl !== null && secondary.isLoading)
-  const error = primary.error || secondary.error
-  if (error) return <RequestState loading={false} error={error} onRetry={() => { void primary.mutate(); void secondary.mutate() }} />
+  const isPrivatePage = page === 'saved' || page === 'dashboard' || page === 'contributions'
+  const loading = primary.isLoading || homeTopics.isLoading || homeContributors.isLoading || (secondaryUrl !== null && secondary.isLoading) || (isPrivatePage && (currentUser.isLoading || Boolean(currentUser.data && (userDrafts.isLoading || (page === 'saved' && (savedSlugs.isLoading || savedArticles.isLoading)) || (page === 'dashboard' && (savedSlugs.isLoading || dashboardNotifications.isLoading))))))
+  const error = primary.error || secondary.error || homeTopics.error || homeContributors.error || dashboardNotifications.error || (isPrivatePage && (currentUser.error || userDrafts.error || (page === 'saved' && (savedSlugs.error || savedArticles.error)) || (page === 'dashboard' && savedSlugs.error)))
+  if (error) {
+    const failed = error as Error & { status?: number }
+    if (failed.status === 401) return <section className="api-mode-notice" role="alert"><span className="eyebrow">SIGN IN REQUIRED</span><h2>Your account is not connected</h2><p>Sign in to access private account data.</p><Link className="button button-dark" href={`/auth/login?next=${encodeURIComponent(pathname)}`}>Sign in</Link></section>
+    return <RequestState loading={false} error={failed} onRetry={() => { void primary.mutate(); void secondary.mutate(); void savedSlugs.mutate(); void savedArticles.mutate(); void currentUser.mutate(); void userDrafts.mutate() }} />
+  }
   if (loading) return <RequestState loading onRetry={() => undefined} />
 
+  if (page === 'saved') {
+    if (currentUser.data === null) return <section className="api-mode-notice" role="status"><span className="eyebrow">SIGN IN REQUIRED</span><h2>Your reading list is private</h2><p>Sign in to see saved articles synced to your account.</p><Link className="button button-dark" href={`/auth/login?next=${encodeURIComponent(pathname)}`}>Sign in</Link></section>
+    const results = savedArticles.data || []
+    const articles = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
+    const missingCount = results.filter((result) => result.status === 'rejected').length
+    const savedQuery = searchParams.get('q')?.toLowerCase() || ''
+    const savedSort = searchParams.get('sort') || 'updated'
+    const visibleArticles = articles.filter((article) => `${article.title} ${article.summary} ${article.tags.join(' ')}`.toLowerCase().includes(savedQuery)).sort((a, b) => savedSort === 'title' ? a.title.localeCompare(b.title) : new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+    return <><PageHeading eyebrow="YOUR READING LIST" title="Saved articles" description="Saved slugs are loaded from Supabase and resolved against published API content."/><form action="/saved" className="explore-controls"><label>Search saved articles<input name="q" defaultValue={savedQuery} placeholder="Search titles, summaries, tags"/></label><label>Sort<select name="sort" defaultValue={savedSort}><option value="updated">Recently updated</option><option value="title">Title</option></select></label><button className="button button-dark" type="submit">Apply</button></form>{missingCount > 0 && <section className="api-mode-notice" role="status"><p>{missingCount} saved {missingCount === 1 ? 'article is' : 'articles are'} no longer available from the content API.</p></section>}{visibleArticles.length ? <div className="featured-grid">{visibleArticles.map((article) => <article className="article-card" key={article.id}><div className="article-card-top"><Link className="topic-label" href={`/topics/${article.topicSlug || ''}`}>{article.topic}</Link><button className="button button-outline" onClick={async () => { await toggleSavedArticle(article.slug, true); await savedSlugs.mutate((items = []) => items.filter((item) => item !== article.slug)); await savedArticles.mutate() }}>Remove</button></div><h3><Link href={`/articles/${article.slug}`}>{article.title}</Link></h3><p className="article-summary">{article.summary}</p><span>{article.author} · {dateLabel(article.updatedAt)}</span></article>)}</div> : <div className="empty-state"><h3>No saved articles yet</h3><p>Bookmark an article to find it here later.</p><Link href="/explore">Explore articles</Link></div>}</>
+  }
+  if (page === 'history-compare') {
+    const comparison = data as Extract<ApiPayload, { before: { id: string } }> | undefined
+    if (!comparison?.before || !comparison.after) return <><PageHeading eyebrow="REVISION COMPARISON" title="Choose two revisions" description="Select two revision IDs from the article history to compare actual backend snapshots."/><Link className="button button-outline" href={`/articles/${historySlug}/history`}>Open revision history</Link></>
+    const diff = diffLines(comparison.before.snapshot.content, comparison.after.snapshot.content)
+    return <><PageHeading eyebrow="REVISION COMPARISON" title="Compare revisions" description={`Revision ${comparison.before.number} to revision ${comparison.after.number}`}/><p>{comparison.before.author} · {dateLabel(comparison.before.createdAt)} → {comparison.after.author} · {dateLabel(comparison.after.createdAt)}</p><pre className="article-body">{diff.map((line, index) => <span key={`${index}-${line.kind}`} className={line.kind === 'added' ? 'diff-added' : line.kind === 'removed' ? 'diff-removed' : ''}>{line.kind === 'added' ? '+ ' : line.kind === 'removed' ? '− ' : '  '}{line.value}{'\n'}</span>)}</pre></>
+  }
   if (page === 'home') {
     const articles = (data as ApiPage<ApiArticleSummary> | undefined)?.items || []
-    return <><section className="hero"><div className="hero-copy"><div className="hero-eyebrow"><span className="eyebrow-line" />A KNOWLEDGE COMMONS FOR EVERYONE</div><h1>Knowledge belongs<br />to <em>everyone.</em></h1><p>Discover, create, and improve knowledge together. An open commons with transparent contributions and verifiable history.</p><SearchForm initialQuery="" action="/search"/><div className="hero-ctas"><Link className="button button-dark" href="/explore">Explore the commons</Link></div></div><div className="hero-art" aria-label="Abstract botanical illustration representing interconnected knowledge"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="orbit orbit-three"/><div className="art-sun"/><div className="art-stem stem-a"/><div className="art-stem stem-b"/><div className="art-leaf leaf-a"/><div className="art-leaf leaf-b"/><div className="art-leaf leaf-c"/><div className="art-leaf leaf-d"/><div className="art-node node-a"/><div className="art-node node-b"/><div className="art-node node-c"/><div className="art-caption">Live content from the API</div></div></section><PageHeading eyebrow="INDEXED CONTENT" title="Recently published" description="Published articles returned by the configured Decipedia API."/><ArticleCards items={articles}/></>
+    return <><section className="hero"><div className="hero-copy"><div className="hero-eyebrow"><span className="eyebrow-line" />A KNOWLEDGE COMMONS FOR EVERYONE</div><h1>Knowledge belongs<br />to <em>everyone.</em></h1><p>Discover, create, and improve knowledge together. An open commons with transparent contributions and verifiable history.</p><SearchForm initialQuery="" action="/search"/><div className="hero-ctas"><Link className="button button-dark" href="/explore">Explore the commons</Link></div></div><div className="hero-art" aria-label="Abstract botanical illustration representing interconnected knowledge"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="orbit orbit-three"/><div className="art-sun"/><div className="art-stem stem-a"/><div className="art-stem stem-b"/><div className="art-leaf leaf-a"/><div className="art-leaf leaf-b"/><div className="art-leaf leaf-c"/><div className="art-leaf leaf-d"/><div className="art-node node-a"/><div className="art-node node-b"/><div className="art-node node-c"/><div className="art-caption">Live content from the API</div></div></section>{status.data?.status === 'degraded' && <section className="api-mode-notice" role="status"><span className="eyebrow">BACKEND DEGRADED</span><p>The content service is reachable, but reports degraded health{status.data.version ? ` (version ${status.data.version})` : ''}.</p></section>}<section className="api-mode-notice" role="status"><span className="eyebrow">API HEALTH</span><p>{status.data?.healthy ? `Backend healthy${status.data.version ? ` · version ${status.data.version}` : ''}.` : 'Backend health is degraded.'}</p></section><PageHeading eyebrow="INDEXED CONTENT" title="Recently updated" description="Published articles returned by the configured Decipedia API."/><ArticleCards items={articles}/><CursorPagination nextCursor={(data as ApiPage<ApiArticleSummary> | undefined)?.nextCursor}/><PageHeading eyebrow="FOLLOW YOUR CURIOSITY" title="Recently added topics" description="Public topic records returned by the content API."/><TopicGrid items={homeTopics.data?.items || []}/><PageHeading eyebrow="THE PEOPLE BEHIND THE PAGES" title="Recently joined contributors" description="Public contributor profiles from the content API."/><ContributorList items={homeContributors.data?.items || []}/></>
   }
-  if (page === 'explore') return <><PageHeading eyebrow="THE KNOWLEDGE COMMONS" title="Explore" description="Search and filter published knowledge from the API."/><SearchForm initialQuery={query} action="/explore"/><ArticleCards items={(data as ApiPage<ApiArticleSummary> | undefined)?.items || []}/></>
-  if (page === 'search') return <><PageHeading eyebrow="GLOBAL SEARCH" title="Search the commons" description="Find indexed articles, topics, and public contributors."/><SearchForm initialQuery={query} action="/search"/>{query.length < 2 ? <p>Enter at least two characters to search.</p> : <SearchResults items={(data as { items?: ApiSearchHit[] } | undefined)?.items || []}/>}</>
-  if (page === 'topics') return <><PageHeading eyebrow="FOLLOW YOUR CURIOSITY" title="Topics" description="Explore public topics returned by the content API."/><TopicGrid items={(data as ApiPage<ApiTopic> | undefined)?.items || []}/></>
+  if (page === 'explore') return <><PageHeading eyebrow="THE KNOWLEDGE COMMONS" title="Explore" description="Search and filter published knowledge from the API."/><form action="/explore" className="explore-controls"><label>Search<input name="q" defaultValue={query} placeholder="Search published articles"/></label><label>Topic<input name="topic" defaultValue={topicFilter} placeholder="Filter by topic"/></label><label>Tag<input name="tag" defaultValue={searchParams.get('tag') || ''} placeholder="Filter by tag"/></label><label>Author<input name="author" defaultValue={searchParams.get('author') || ''} placeholder="Filter by author"/></label><label>Sort<select name="sort" defaultValue={searchParams.get('sort') || 'updated'}><option value="updated">Recently updated</option><option value="reading">Reading time</option><option value="revisions">Most revised</option></select></label><button className="button button-dark" type="submit">Apply filters</button><Link href="/explore">Clear filters</Link></form><ArticleCards items={(data as ApiPage<ApiArticleSummary> | undefined)?.items || []}/><CursorPagination nextCursor={(data as ApiPage<ApiArticleSummary> | undefined)?.nextCursor}/></>
+  if (page === 'search') {
+    const response = data as { items?: ApiSearchHit[]; nextCursor?: string | null } | undefined
+    return <><PageHeading eyebrow="GLOBAL SEARCH" title="Search the commons" description="Find indexed articles, topics, and public contributors."/><SearchForm initialQuery={query} action="/search"/><nav className="history-header" aria-label="Search categories">{['all', 'articles', 'topics', 'contributors'].map((type) => <Link className={(searchParams.get('type') || 'all') === type ? 'button button-dark' : 'button button-outline'} href={queryUrl('/search', { q: query, type })} key={type}>{type[0].toUpperCase() + type.slice(1)}</Link>)}</nav>{query.length < 2 ? <p>Enter at least two characters to search.</p> : <><SearchResults items={response?.items || []}/><CursorPagination nextCursor={response?.nextCursor}/></>}</>
+  }
+  if (page === 'topics') return <><PageHeading eyebrow="FOLLOW YOUR CURIOSITY" title="Topics" description="Explore public topics returned by the content API."/><SearchForm initialQuery={query} action="/topics"/><TopicGrid items={(data as ApiPage<ApiTopic> | undefined)?.items || []}/><CursorPagination nextCursor={(data as ApiPage<ApiTopic> | undefined)?.nextCursor}/></>
   if (page === 'topic') {
-    const topic = (data as { topic?: ApiTopic } | undefined)?.topic
+    const topic = (data as { topic?: ApiTopic; relatedTopics?: ApiTopic[] } | undefined)?.topic
     const articles = (secondary.data as ApiPage<ApiArticleSummary> | undefined)?.items || []
     if (!topic) return <PageHeading eyebrow="NOT FOUND" title="Topic not found" description="This topic is not available in the API."/>
-    return <><PageHeading eyebrow="TOPIC" title={topic.name} description={topic.description}/><span className="topic-count">{topic.articleCount} articles</span><ArticleCards items={articles}/></>
+    return <><PageHeading eyebrow="TOPIC" title={topic.name} description={topic.description}/><span className="topic-count">{topic.articleCount} articles</span><label>Sort articles<select aria-label="Sort topic articles" value={searchParams.get('sort') || 'updated'} onChange={(event) => { const params = new URLSearchParams(searchParams.toString()); params.set('sort', event.target.value); params.delete('cursor'); window.location.assign(`${pathname}?${params}`) }}><option value="updated">Recently updated</option><option value="reading">Reading time</option><option value="revisions">Most revised</option></select></label><ArticleCards items={articles}/><CursorPagination nextCursor={(secondary.data as ApiPage<ApiArticleSummary> | undefined)?.nextCursor}/>{(data as { relatedTopics?: ApiTopic[] }).relatedTopics?.length ? <><PageHeading eyebrow="KEEP EXPLORING" title="Related topics" description="More areas connected to this subject."/><TopicGrid items={(data as { relatedTopics: ApiTopic[] }).relatedTopics}/></> : null}</>
   }
-  if (page === 'contributors') return <><PageHeading eyebrow="THE PEOPLE BEHIND THE PAGES" title="Contributors" description="Meet public contributors indexed by the content API."/><SearchForm initialQuery={query} action="/contributors"/><ContributorList items={(data as ApiPage<ApiContributor> | undefined)?.items || []}/></>
+  if (page === 'contributors') return <><PageHeading eyebrow="THE PEOPLE BEHIND THE PAGES" title="Contributors" description="Meet public contributors indexed by the content API."/><SearchForm initialQuery={query} action="/contributors"/><label>Sort contributors<select aria-label="Sort contributors" value={searchParams.get('sort') || 'recent'} onChange={(event) => { const params = new URLSearchParams(searchParams.toString()); params.set('sort', event.target.value); params.delete('cursor'); window.location.assign(`${pathname}?${params}`) }}><option value="recent">Recently active</option><option value="articles">Most articles</option><option value="revisions">Most revisions</option></select></label><ContributorList items={(data as ApiPage<ApiContributor> | undefined)?.items || []}/><CursorPagination nextCursor={(data as ApiPage<ApiContributor> | undefined)?.nextCursor}/></>
   if (page === 'contributor') {
-    const profile = (data as { contributor?: ApiContributor; recentArticles?: ApiArticleSummary[] } | undefined)
+    const profile = data as { contributor?: ApiContributor; recentArticles?: ApiArticleSummary[] } | undefined
     if (!profile?.contributor) return <PageHeading eyebrow="NOT FOUND" title="Contributor not found" description="This public contributor is not available in the API."/>
-    return <><PageHeading eyebrow="CONTRIBUTOR" title={profile.contributor.name} description={profile.contributor.bio || `Public profile for @${profile.contributor.username}.`}/><p>@{profile.contributor.username} · {profile.contributor.articles} articles · {profile.contributor.revisions} revisions</p><ArticleCards items={profile.recentArticles || []}/></>
+    const person = profile.contributor
+    return <><PageHeading eyebrow="CONTRIBUTOR" title={person.name} description={person.bio || `Public profile for @${person.username}.`}/><p>@{person.username} · {person.articles} articles · {person.revisions} revisions{person.joinedAt ? ` · Joined ${dateLabel(person.joinedAt)}` : ''}</p>{person.walletAddress && <p>Wallet: <code>{person.walletAddress}</code></p>}<ArticleCards items={profile.recentArticles || []}/><PageHeading eyebrow="CONTRIBUTOR ACTIVITY" title="Recent activity" description="Public contribution events from the content API."/><ActivityList items={(secondary.data as ApiPage<ApiActivityEvent> | undefined)?.items || []}/></>
   }
-  if (page === 'activity') return <><PageHeading eyebrow="COMMUNITY PULSE" title="Activity" description="Recent public activity indexed by the content API."/><ActivityList items={(data as ApiPage<ApiActivityEvent> | undefined)?.items || []}/></>
+  if (page === 'activity') return <><PageHeading eyebrow="COMMUNITY PULSE" title="Activity" description="Recent public activity indexed by the content API."/><form action="/activity" className="explore-controls"><label>Activity type<select name="type" defaultValue={searchParams.get('type') || ''}><option value="">All activity</option><option value="article-created">Articles created</option><option value="article-updated">Articles updated</option><option value="revision-published">Revisions</option></select></label><label>Contributor<input name="actor" defaultValue={searchParams.get('actor') || ''}/></label><button className="button button-dark" type="submit">Filter</button><Link href="/activity">Clear</Link></form><ActivityList items={(data as ApiPage<ApiActivityEvent> | undefined)?.items || []}/><CursorPagination nextCursor={(data as ApiPage<ApiActivityEvent> | undefined)?.nextCursor}/></>
   if (page === 'article') {
     const article = (data as { article?: ApiArticle } | undefined)?.article
     if (!article) return <PageHeading eyebrow="NOT FOUND" title="Article not found" description="This article is not available in the API."/>
-    return <article className="article-reader"><div className="breadcrumbs"><Link href="/">Home</Link><span>/</span><Link href={`/topics/${article.topicSlug || article.topic.toLowerCase().replaceAll(' ', '-')}`}>{article.topic}</Link></div><span className="article-topic-pill">{article.topic}</span><span className="demo-note">{article.verificationStatus}</span><h1>{article.title}</h1><p className="article-deck">{article.summary}</p><div className="article-byline"><span>{article.author}</span><span>Updated {dateLabel(article.updatedAt)}</span><span className="read-time">{article.readingTime} min read</span></div><div className="article-body"><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>{article.content}</ReactMarkdown></div><div className="article-tags">{article.tags.map((tag) => <Link key={tag} href={`/search?q=${encodeURIComponent(tag)}`}>{tag}</Link>)}</div>{article.references.length > 0 && <section className="article-references"><h2>References</h2><ol>{article.references.map((reference) => <li key={reference}><a href={reference} target="_blank" rel="noreferrer">{reference}</a></li>)}</ol></section>}</article>
+    return <article className="article-reader"><div className="breadcrumbs"><Link href="/">Home</Link><span>/</span><Link href={`/topics/${article.topicSlug || article.topic.toLowerCase().replaceAll(' ', '-')}`}>{article.topic}</Link></div><span className="article-topic-pill">{article.topic}</span><span className="demo-note">{article.verificationStatus}</span><h1>{article.title}</h1><p className="article-deck">{article.summary}</p><div className="article-byline"><span>{article.author}</span><span>Updated {dateLabel(article.updatedAt)}</span><span className="read-time">{article.readingTime} min read</span><Link className="button button-outline" href={`/articles/${article.slug}/edit`}>Edit</Link><Link className="button button-outline" href={`/articles/${article.slug}/history`}>History</Link><button className="button button-outline" type="button" disabled={currentUser.isLoading || Boolean(currentUser.data && savedSlugs.isLoading)} aria-pressed={Boolean(savedSlugs.data?.includes(article.slug))} onClick={async () => { if (!currentUser.data) { window.location.assign(`/auth/login?next=${encodeURIComponent(pathname)}`); return } const isSaved = savedSlugs.data?.includes(article.slug) || false; try { await toggleSavedArticle(article.slug, isSaved); await savedSlugs.mutate((items = []) => isSaved ? items.filter((item) => item !== article.slug) : [...items, article.slug], { revalidate: false }) } catch { window.alert('Your reading list could not be updated. Please try again.') } }}>{savedSlugs.data?.includes(article.slug) ? 'Saved' : 'Save article'}</button></div><div className="article-body"><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>{article.content}</ReactMarkdown></div><div className="article-tags">{article.tags.map((tag) => <Link key={tag} href={`/search?q=${encodeURIComponent(tag)}`}>{tag}</Link>)}</div>{article.references.length > 0 && <section className="article-references"><h2>References</h2><ol>{article.references.map((reference) => <li key={reference}><a href={reference} target="_blank" rel="noreferrer">{reference}</a></li>)}</ol></section>}</article>
   }
   if (page === 'history') {
-    const revisions = (data as ApiPage<{ id: string; number: number; author: string; createdAt: string; summary: string; verificationStatus: string }> | undefined)?.items || []
-    return <><PageHeading eyebrow="ARTICLE HISTORY" title="Revision history" description="Published revision records from the API index."/><div className="recent-list">{revisions.map((revision) => <article className="article-row" key={revision.id}><span className="row-main"><b>Revision {revision.number}: {revision.summary}</b><span>{revision.author} · {dateLabel(revision.createdAt)}</span></span><span className="row-topic">{revision.verificationStatus}</span></article>)}</div></>
+    const revisionDetail = (data as { revision?: ApiRevisionDetail } | undefined)?.revision
+    if (revisionDetail) return <article className="article-reader"><PageHeading eyebrow={`REVISION ${revisionDetail.number}`} title={revisionDetail.snapshot.title} description={revisionDetail.summary}/><p>{revisionDetail.author} · {dateLabel(revisionDetail.createdAt)} · {revisionDetail.verificationStatus}</p><p>Content hash: <code>{revisionDetail.contentHash}</code></p>{revisionDetail.transactionHash && <p>Transaction: <code>{revisionDetail.transactionHash}</code></p>}<div className="article-body"><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>{revisionDetail.snapshot.content}</ReactMarkdown></div><Link className="button button-outline" href={`/articles/${encodeURIComponent(historySlug || '')}/history`}>Back to revision history</Link></article>
+    const revisions = (data as ApiPage<{ id: string; number: number; author: string; createdAt: string; summary: string; verificationStatus: string; transactionHash?: string | null }> | undefined)?.items || []
+    const fromId = searchParams.get('fromRevisionId') || revisions.at(-1)?.id || ''
+    const toId = searchParams.get('toRevisionId') || revisions[0]?.id || ''
+    return <><PageHeading eyebrow="ARTICLE HISTORY" title="Revision history" description="Published revision records from the API index."/><form className="explore-controls" action={`/articles/${encodeURIComponent(historySlug || '')}/history/compare`}><label>Older revision<select name="fromRevisionId" defaultValue={fromId}>{revisions.map((revision) => <option key={revision.id} value={revision.id}>Revision {revision.number} · {revision.author}</option>)}</select></label><label>Newer revision<select name="toRevisionId" defaultValue={toId}>{revisions.map((revision) => <option key={revision.id} value={revision.id}>Revision {revision.number} · {revision.author}</option>)}</select></label><button className="button button-dark" type="submit" disabled={revisions.length < 2}>Compare changes</button></form><div className="recent-list">{revisions.map((revision) => <article className="article-row" key={revision.id}><span className="row-main"><b>Revision {revision.number}: {revision.summary}</b><span>{revision.author} · {dateLabel(revision.createdAt)}{revision.transactionHash ? ` · ${revision.transactionHash}` : ''}</span></span><Link className="row-topic" href={`/articles/${encodeURIComponent(historySlug || '')}/history?revisionId=${encodeURIComponent(revision.id)}`}>View revision</Link><span className="row-topic">{revision.verificationStatus}</span></article>)}</div></>
   }
-  if (page === 'contributions') {
-    const user = (data as { user?: { displayName?: string | null } } | undefined)?.user
+  if (page === 'dashboard' || page === 'contributions') {
+    const user = (data as { user?: { displayName?: string | null; username?: string | null } } | undefined)?.user
     const contributions = (secondary.data as ApiPage<{ id: string; type: string; articleSlug: string; createdAt: string; summary: string }> | undefined)?.items || []
-    return <><PageHeading eyebrow="YOUR WORK" title={user?.displayName ? `${user.displayName}’s contributions` : 'My contributions'} description="Authenticated contribution history from the API."/><div className="recent-list">{contributions.map((item) => <Link className="article-row" href={`/articles/${item.articleSlug}`} key={item.id}><span className="row-main"><b>{item.summary}</b><span>{item.type} · {dateLabel(item.createdAt)}</span></span></Link>)}</div></>
+    const drafts = userDrafts.data || []
+    if (page === 'dashboard') return <><PageHeading eyebrow="YOUR SPACE IN THE COMMONS" title={user?.displayName ? `Welcome, ${user.displayName}` : 'Your dashboard'} description={user?.username ? `@${user.username} · Your account activity and private workspace.` : 'Your account activity and private workspace.'}/><div className="dashboard-grid"><div className="dashboard-card"><span className="eyebrow">CONTRIBUTIONS</span><h3>{contributions.length}</h3><p>Recent records returned by the content API.</p><Link href="/contributions">View contributions</Link></div><div className="dashboard-card"><span className="eyebrow">SAVED ARTICLES</span><h3>{savedSlugs.data?.length || 0}</h3><p>Private bookmarks stored in Supabase.</p><Link href="/saved">View saved articles</Link></div><div className="dashboard-card"><span className="eyebrow">PRIVATE DRAFTS</span><h3>{drafts.length}</h3><p>Unpublished work saved to your account.</p><Link href="/articles/new">Create an article</Link></div></div><PageHeading eyebrow="RECENT ACTIVITY" title="Your contributions" description="Recent published work from your authenticated account."/><div className="recent-list">{contributions.slice(0, 8).map((item) => <Link className="article-row" href={`/articles/${item.articleSlug}`} key={item.id}><span className="row-main"><b>{item.summary}</b><span>{item.type} · {dateLabel(item.createdAt)}</span></span></Link>)}</div><PageHeading eyebrow="ACCOUNT UPDATES" title="Recent notifications" description="Recent private notifications from the content API."/><div className="recent-list">{(dashboardNotifications.data?.items || []).map((item) => <article className="article-row" key={item.id}><span className="row-main"><b>{item.title}</b><span>{item.body} · {dateLabel(item.createdAt)}</span></span><span className="row-topic">{item.readAt ? 'Read' : 'Unread'}</span></article>)}</div></>
+    const tab = searchParams.get('tab') || 'articles'
+    const filtered = contributions.filter((item) => tab === 'articles' ? item.type === 'article-created' : tab === 'revisions' ? item.type !== 'article-created' : false)
+    return <><PageHeading eyebrow="YOUR WORK" title={user?.displayName ? `${user.displayName}’s contributions` : 'My contributions'} description="Published contribution history and drafts from your account."/><nav className="history-header" aria-label="Contribution categories">{['articles', 'revisions', 'drafts'].map((item) => <Link className={tab === item ? 'button button-dark' : 'button button-outline'} href={`/contributions?tab=${item}`} key={item}>{item[0].toUpperCase() + item.slice(1)}</Link>)}</nav>{tab === 'drafts' ? drafts.length ? <div className="recent-list">{drafts.map((draft) => <Link className="article-row" href={draft.article_slug ? `/articles/${draft.article_slug}/edit?draft=${draft.id}` : `/articles/new?draft=${draft.id}`} key={draft.id}><span className="row-main"><b>{draft.title || 'Untitled draft'}</b><span>{draft.topic || 'No topic'} · Draft</span></span></Link>)}</div> : <div className="empty-state"><h3>No drafts yet</h3><p>Saved article drafts will appear here.</p></div> : <div className="recent-list">{filtered.map((item) => <Link className="article-row" href={`/articles/${item.articleSlug}`} key={item.id}><span className="row-main"><b>{item.summary}</b><span>{item.type} · {dateLabel(item.createdAt)}</span></span></Link>)}</div>}</>
   }
   if (page === 'notifications') {
     const notifications = (data as { items?: Notification[] } | undefined)?.items || []
-    return <><PageHeading eyebrow="YOUR INBOX" title="Notifications" description="Authenticated notifications returned by the API."/><div className="recent-list">{notifications.map((item) => <article className="article-row" key={item.id}><span className="row-main"><b>{item.title}</b><span>{item.body} · {dateLabel(item.createdAt)}</span></span><span className="row-topic">{item.readAt ? 'Read' : 'Unread'}</span></article>)}</div></>
+    const unread = notifications.filter((item) => !item.readAt)
+    const markNotification = async (id: string) => {
+      await primary.mutate(async (current) => {
+        const response = await fetch(`/api/content/me/notifications/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ read: true }) })
+        if (!response.ok) throw new Error('Could not update this notification.')
+        return current as { items?: Notification[] } | undefined
+      }, { optimisticData: { items: notifications.map((item) => item.id === id ? { ...item, readAt: new Date().toISOString() } : item) }, rollbackOnError: true, revalidate: true })
+    }
+    const markAll = async () => {
+      await primary.mutate(async (current) => {
+        const response = await fetch('/api/content/me/notifications/read-all', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+        if (!response.ok) throw new Error('Could not mark notifications as read.')
+        return current as { items?: Notification[] } | undefined
+      }, { optimisticData: { items: notifications.map((item) => ({ ...item, readAt: item.readAt || new Date().toISOString() })) }, rollbackOnError: true, revalidate: true })
+    }
+    return <><PageHeading eyebrow="YOUR INBOX" title="Notifications" description={`${unread.length} unread notification${unread.length === 1 ? '' : 's'} from the content API.`}/>{unread.length > 0 && <button className="button button-outline" onClick={() => void markAll().catch(() => window.alert('Notifications could not be updated. Please retry.'))}>Mark all as read</button>}<div className="recent-list">{notifications.map((item) => <article className="article-row" key={item.id}><span className="row-main"><b>{item.title}</b><span>{item.body} · {dateLabel(item.createdAt)}</span></span>{item.targetUrl && <Link className="row-topic" href={item.targetUrl}>Open</Link>}{!item.readAt && <button className="button button-outline" onClick={() => void markNotification(item.id).catch(() => window.alert('Notification could not be updated. Please retry.'))}>Mark as read</button>}{item.readAt && <span className="row-topic">Read</span>}</article>)}</div></>
   }
   return null
 }

@@ -8,6 +8,11 @@ const pageFields = {
 }
 
 export const verificationStatusSchema = z.enum(['unverified', 'pending', 'verified', 'failed'])
+export const healthSchema = z.object({
+  status: z.enum(['ok', 'degraded']),
+  version: z.string(),
+  timestamp: z.string().datetime({ offset: true }),
+}).strict()
 
 export const articleSummarySchema = z.object({
   id: z.string(),

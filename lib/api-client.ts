@@ -9,7 +9,7 @@ export class ApiClientError extends Error {
 }
 
 export interface AuthSessionProvider {
-  getAccessToken(signal?: AbortSignal): Promise<string | undefined>
+  getAccessToken(signal?: AbortSignal): Promise<string>
 }
 
 export type ApiRequestOptions<T> = {
@@ -27,9 +27,10 @@ export async function apiRequest<T>({ path, schema, init = {}, auth, timeoutMs =
 
   let url: URL
   try {
-    const base = new URL(baseUrl)
+    const normalizedBaseUrl = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`
+    const base = new URL(normalizedBaseUrl)
     if (base.username || base.password || (base.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(base.hostname))) throw new Error('The API base URL must use HTTPS and must not contain credentials.')
-    url = new URL(path, base)
+    url = new URL(path.replace(/^\/+/, ''), base)
     if (url.origin !== base.origin) throw new Error('The request path must use the configured API origin.')
     url.hash = ''
   } catch (cause) {
@@ -42,7 +43,8 @@ export async function apiRequest<T>({ path, schema, init = {}, auth, timeoutMs =
   const signal = AbortSignal.any(signals)
 
   try {
-    const token = await auth?.getAccessToken(signal)
+    const token = auth ? await auth.getAccessToken(signal) : undefined
+    if (auth && !token) throw new ApiClientError('Authentication is required.', 401)
     const headers = new Headers(init.headers)
     headers.set('Accept', 'application/json')
     if (!headers.has('x-request-id')) headers.set('x-request-id', crypto.randomUUID())

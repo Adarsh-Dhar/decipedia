@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { ApiClientError } from '@/lib/api-client'
+import { assertSameOriginMutation } from '@/lib/auth/request-security'
 import { supabaseApiAuth } from '@/lib/api-auth'
 import { createApiRepositories } from '@/lib/api-repositories'
 import { preparePublicationRequestSchema, submitPublicationRequestSchema } from '@/lib/api-schemas'
@@ -51,7 +52,17 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
     let result: unknown
 
     if (segments[0] === 'status' && segments.length === 1) {
-      result = { configured: Boolean(process.env.BACKEND_API_URL) }
+      if (!process.env.BACKEND_API_URL) {
+        result = { configured: false, reachable: false, healthy: false, status: 'unconfigured' }
+      } else {
+        try {
+          const health = await publicApi.health(signal)
+          result = { configured: true, reachable: true, healthy: health.status === 'ok', version: health.version, status: health.status }
+        } catch (error) {
+          const failure = error instanceof ApiClientError ? error : new ApiClientError('The backend health check failed.', 503)
+          return NextResponse.json({ configured: true, reachable: false, healthy: false, status: 'unreachable', error: { message: failure.message } }, { status: 503, headers: { 'Cache-Control': 'no-store' } })
+        }
+      }
     } else if (segments[0] === 'articles' && segments.length === 1) {
       result = await publicApi.articles.list({ query: query.q, topic: query.topic, tag: query.tag, author: query.author, sort: query.sort as 'updated' | 'reading' | 'revisions' | undefined, cursor: query.cursor, limit: query.limit }, signal)
     } else if (segments[0] === 'articles' && segments.length === 2) {
@@ -108,6 +119,7 @@ const markReadSchema = z.object({ read: z.boolean() }).strict()
 
 export async function PATCH(request: NextRequest, context: { params: Promise<{ segments: string[] }> }) {
   try {
+    assertSameOriginMutation(request)
     const { segments } = await context.params
     if (segments[0] !== 'me' || segments[1] !== 'notifications' || segments.length !== 3) return apiError(new ApiClientError('The requested content resource does not exist.', 404))
     const parsed = markReadSchema.safeParse(await requestJson(request))
@@ -121,6 +133,7 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ s
 
 export async function POST(request: NextRequest, context: { params: Promise<{ segments: string[] }> }) {
   try {
+    assertSameOriginMutation(request)
     const { segments } = await context.params
     if (segments[0] === 'publications' && segments[1] === 'prepare' && segments.length === 2) {
       const input = preparePublicationRequestSchema.safeParse(await requestJson(request))

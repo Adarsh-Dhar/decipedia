@@ -11,6 +11,7 @@ import {
   articlePageSchema,
   contributorDetailSchema,
   contributorPageSchema,
+  healthSchema,
   contributionPageSchema,
   currentUserResponseSchema,
   notificationPageSchema,
@@ -52,6 +53,7 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
   const patch = <T>(path: string, schema: z.ZodType<T>, body: unknown, signal?: AbortSignal) => apiRequest({ path, schema, auth, init: { method: 'PATCH', body: JSON.stringify(body), signal } })
 
   return {
+    health: (signal?: AbortSignal) => get('health', healthSchema, signal),
     articles: {
       list: (query: ApiArticleQuery = {}, signal?: AbortSignal): Promise<ApiPage<ApiArticleSummary>> => get(`articles${queryString({ q: query.query, topic: query.topic, tag: query.tag, author: query.author, sort: query.sort, cursor: query.cursor, limit: query.limit })}`, articlePageSchema, signal),
       async get(slug: string, signal?: AbortSignal): Promise<ApiArticle | undefined> {
