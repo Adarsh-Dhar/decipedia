@@ -1,1 +1,32 @@
-# decipedia
+# Decipedia
+
+Decipedia is a Next.js App Router frontend for a community knowledge commons. The interface runs in an explicitly labeled demo mode by default. Fixture content and locally created articles, revisions, bookmarks, drafts, preferences, activity, and notifications are stored in this browser only and are never presented as verified on-chain data.
+
+## Development
+
+```bash
+pnpm install
+pnpm dev
+```
+
+Useful checks:
+
+```bash
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+## Routes
+
+The App Router owns navigation and 404 behavior. The shared shell is in `app/decipedia-app.tsx`; page views are rendered by their route files under `app/`. Article content is rendered as sanitized GitHub-flavored Markdown.
+
+## Data and integrations
+
+Content and account storage are configured independently. `NEXT_PUBLIC_CONTENT_MODE` selects `demo` or `api` content and must be set explicitly for production. `NEXT_PUBLIC_ACCOUNT_MODE` selects `local` or `supabase`; it defaults to Supabase when the Supabase public URL and key are configured, and to local demo-account storage otherwise. This lets demo articles run with real Supabase authentication, profiles, drafts, bookmarks, and reading preferences.
+
+Demo content mode keeps demo article revisions, activity, and notifications in browser demo storage. API content mode uses the approved contract in `openapi/openapi.yaml`, server-only HTTP repositories in `lib/api-repositories.ts`, and same-origin Next.js route handlers under `/api/content/*`; public pages never fall back to demo fixtures after an API error. Configure the server-only `BACKEND_API_URL` to the approved backend base URL ending in `/v1/`. Protected identity, contribution, and notification calls validate the Supabase session server-side and forward its access JWT for independent backend verification. Drafts, bookmarks, and reading preferences remain Supabase-owned. The contract file describes expected API behavior but does not prove that a backend or staging deployment is live. Publication writes and wallet transactions remain disabled until the deployed realm and transaction contract are separately confirmed.
+
+The Supabase account tables use owner-scoped RLS, with matching explicit user filters in account queries. Supabase browser and server clients use the live account-table schema in `lib/supabase/database.types.ts`. Do not expose Supabase secret/service-role keys or other credentials in `NEXT_PUBLIC_*` variables.
+
+See `.env.example` for supported configuration names. No wallet or backend credentials are required for demo content.
