@@ -1,3 +1,6 @@
+packages:
+  - backend
+
 pmOnFail: ignore
 
 minimumReleaseAgeExclude:
