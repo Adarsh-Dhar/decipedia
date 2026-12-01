@@ -10,14 +10,16 @@ if (!existsSync(envPath)) {
 
 const e2eEnv = parse(readFileSync(envPath))
 const supabaseUrl = e2eEnv.NEXT_PUBLIC_SUPABASE_URL
-const supabaseAnonKey = e2eEnv.NEXT_PUBLIC_SUPABASE_ANON_KEY
+const supabasePublicKey =
+  e2eEnv.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim() ||
+  e2eEnv.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim()
 const baseURL = e2eEnv.PLAYWRIGHT_BASE_URL ?? 'http://127.0.0.1:3100'
 const mailpitUrl = e2eEnv.MAILPIT_URL ?? 'http://127.0.0.1:54324'
 process.env.MAILPIT_URL = mailpitUrl
 const localSupabaseHost = supabaseUrl ? new URL(supabaseUrl).hostname : ''
 
-if (!supabaseUrl || !supabaseAnonKey || !['localhost', '127.0.0.1'].includes(localSupabaseHost)) {
-  throw new Error('E2E tests require the local Supabase URL and anon key from `supabase status`; hosted projects are not allowed.')
+if (!supabaseUrl || !supabasePublicKey || !['localhost', '127.0.0.1'].includes(localSupabaseHost)) {
+  throw new Error('E2E tests require a local Supabase URL and public key from `supabase status`; hosted projects are not allowed.')
 }
 
 export default defineConfig({
@@ -32,14 +34,14 @@ export default defineConfig({
     ...devices['Desktop Chrome'],
   },
   webServer: {
-    command: `env -i PATH=${JSON.stringify(process.env.PATH ?? '')} HOME=${JSON.stringify(process.env.HOME ?? '')} NODE_ENV=development NEXT_PUBLIC_SUPABASE_URL=${JSON.stringify(supabaseUrl)} NEXT_PUBLIC_SUPABASE_ANON_KEY=${JSON.stringify(supabaseAnonKey)} NEXT_PUBLIC_DEV_SUPABASE_REDIRECT_URL=${JSON.stringify(`${baseURL}/auth/callback`)} pnpm dev -- --port 3100`,
+    command: `env -i PATH=${JSON.stringify(process.env.PATH ?? '')} HOME=${JSON.stringify(process.env.HOME ?? '')} NODE_ENV=development NEXT_PUBLIC_SUPABASE_URL=${JSON.stringify(supabaseUrl)} NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=${JSON.stringify(supabasePublicKey)} NEXT_PUBLIC_DEV_SUPABASE_REDIRECT_URL=${JSON.stringify(`${baseURL}/auth/callback`)} pnpm exec next dev --port 3100`,
     url: baseURL,
     reuseExistingServer: false,
     timeout: 120_000,
     env: {
       NODE_ENV: 'development',
       NEXT_PUBLIC_SUPABASE_URL: supabaseUrl,
-      NEXT_PUBLIC_SUPABASE_ANON_KEY: supabaseAnonKey,
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: supabasePublicKey,
       NEXT_PUBLIC_DEV_SUPABASE_REDIRECT_URL: `${baseURL}/auth/callback`,
     },
   },

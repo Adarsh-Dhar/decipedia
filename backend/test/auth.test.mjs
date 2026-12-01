@@ -145,6 +145,21 @@ describe('Supabase ES256 access-token verification', () => {
     }
   })
 
+  it('rejects a token issued in the future', async () => {
+    const futureIssuedAt = Math.floor(Date.now() / 1000) + 60
+    const token = await sign({ iat: futureIssuedAt })
+    await assertUnauthorized('/v1/me', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+  })
+
+  it('rejects a token that is not active yet', async () => {
+    const token = await sign({ nbf: Math.floor(Date.now() / 1000) + 60 })
+    await assertUnauthorized('/v1/me', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+  })
+
   it('requires verified authentication on every private contract route before reporting unimplemented data handlers', async () => {
     const routes = [
       ['GET', '/v1/me/contributions'],

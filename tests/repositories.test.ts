@@ -74,7 +74,7 @@ describe('demo repositories', () => {
 
     expect(demoRepositories.articles.get(article.slug)).toMatchObject(article)
     expect(demoRepositories.revisions.list(article.slug)).toEqual(before)
-    expect(demoRepositories.drafts.get(editDraft.id)).toMatchObject(editDraft)
+    expect(demoRepositories.drafts.get(editDraft.id)).toMatchObject({ ...editDraft, savedAt: expect.any(String) })
   })
 
   it('treats corrupt local draft data as empty', () => {
