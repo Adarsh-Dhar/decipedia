@@ -1,8 +1,26 @@
 import { createServer } from 'node:http'
 import { InvalidAccessTokenError, JwksUnavailableError } from './auth/supabase-jwt.mjs'
+import { HttpError, serviceUnavailable } from './http.mjs'
+import * as articleRoutes from './routes/articles.mjs'
+import * as topicRoutes from './routes/topics.mjs'
+import * as contributorRoutes from './routes/contributors.mjs'
+import * as searchRoutes from './routes/search.mjs'
+import * as revisionRoutes from './routes/revisions.mjs'
+import * as activityRoutes from './routes/activity.mjs'
+import * as meRoutes from './routes/me.mjs'
+import { createArticleService } from './services/article-service.mjs'
+import { createTopicService } from './services/topic-service.mjs'
+import { createContributorService } from './services/contributor-service.mjs'
+import { createSearchService } from './services/search-service.mjs'
+import { createRevisionService } from './services/revision-service.mjs'
+import { createActivityService } from './services/activity-service.mjs'
+import { createNotificationService } from './services/notification-service.mjs'
 
 const API_VERSION = '0.1.0'
 const NO_STORE = { 'Cache-Control': 'no-store' }
+
+const PUBLIC_ROUTES = [articleRoutes, topicRoutes, contributorRoutes, searchRoutes, revisionRoutes, activityRoutes]
+const PRIVATE_ROUTES = [meRoutes]
 
 function json(response, status, body, headers = {}) {
   response.writeHead(status, {
@@ -17,23 +35,65 @@ function json(response, status, body, headers = {}) {
 }
 
 function isPrivateNamespace(pathname) {
-  return ['/v1/me', '/v1/publications'].some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))
+  return pathname === '/v1/me' || pathname.startsWith('/v1/me/') || pathname === '/v1/publications' || pathname.startsWith('/v1/publications/')
 }
 
-function isKnownUnimplementedRoute(method, pathname) {
+function isUnimplementedPublicationRoute(method, pathname) {
   return (
-    (method === 'GET' && ['/v1/me/contributions', '/v1/me/notifications'].includes(pathname)) ||
-    (method === 'PATCH' && /^\/v1\/me\/notifications\/[^/]+$/.test(pathname) && pathname !== '/v1/me/notifications/read-all') ||
-    (method === 'POST' && pathname === '/v1/me/notifications/read-all') ||
     (method === 'POST' && pathname === '/v1/publications/prepare') ||
     (method === 'POST' && /^\/v1\/publications\/[^/]+\/submission$/.test(pathname)) ||
     (method === 'GET' && /^\/v1\/publications\/[^/]+$/.test(pathname))
   )
 }
 
-export function createApiServer({ verifyAccessToken, allowedOrigins = [] }) {
+export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = null }) {
   if (typeof verifyAccessToken !== 'function') throw new Error('A Supabase access-token verifier is required.')
   const originAllowlist = new Set(allowedOrigins)
+
+  const services = db
+    ? {
+        articles: createArticleService(db),
+        topics: createTopicService(db),
+        contributors: createContributorService(db),
+        search: createSearchService(db),
+        revisions: createRevisionService(db),
+        activity: createActivityService(db),
+        notifications: createNotificationService(db),
+      }
+    : null
+
+  async function dispatch(request, response, { method, pathname, searchParams, segments, identity, corsHeaders }) {
+    if (isUnimplementedPublicationRoute(method, pathname)) {
+      return json(response, 501, { error: { code: 'NOT_IMPLEMENTED', message: 'The publication workflow is not implemented yet.' } }, corsHeaders)
+    }
+
+    if (!services) {
+      throw serviceUnavailable('The content database is not configured.')
+    }
+
+    const ctx = { method, pathname, searchParams, segments, identity, request, db, services }
+
+    if (isPrivateNamespace(pathname)) {
+      for (const route of PRIVATE_ROUTES) {
+        const matched = route.match(method, segments)
+        if (matched) {
+          const result = await route.handle(ctx, matched)
+          return json(response, result.status, result.body, corsHeaders)
+        }
+      }
+      return json(response, 404, { error: { code: 'NOT_FOUND', message: 'The requested API route does not exist.' } }, corsHeaders)
+    }
+
+    for (const route of PUBLIC_ROUTES) {
+      const matched = route.match(method, segments)
+      if (matched) {
+        const result = await route.handle(ctx, matched)
+        return json(response, result.status, result.body, corsHeaders)
+      }
+    }
+
+    return json(response, 404, { error: { code: 'NOT_FOUND', message: 'The requested API route does not exist.' } }, corsHeaders)
+  }
 
   return createServer(async (request, response) => {
     const origin = request.headers.origin
@@ -50,14 +110,18 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [] }) {
       return response.end()
     }
 
-    let pathname
+    const method = request.method || 'GET'
+    let url
     try {
-      pathname = new URL(request.url ?? '/', 'http://localhost').pathname
+      url = new URL(request.url ?? '/', 'http://localhost')
     } catch {
       return json(response, 400, { error: { code: 'INVALID_REQUEST', message: 'The request URL is invalid.' } }, corsHeaders)
     }
+    const pathname = url.pathname
+    const searchParams = url.searchParams
+    const segments = pathname.split('/').filter(Boolean).slice(1)
 
-    if (request.method === 'GET' && pathname === '/') {
+    if (method === 'GET' && pathname === '/') {
       return json(response, 200, {
         service: 'decipedia-backend',
         status: 'ok',
@@ -66,11 +130,11 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [] }) {
       }, corsHeaders)
     }
 
-    if (request.method === 'GET' && pathname === '/v1/health') {
+    if (method === 'GET' && pathname === '/v1/health') {
       return json(response, 200, { status: 'ok', version: API_VERSION, timestamp: new Date().toISOString() }, corsHeaders)
     }
 
-    let identity
+    let identity = null
     if (isPrivateNamespace(pathname)) {
       const authorization = request.headers.authorization
       const match = typeof authorization === 'string' ? /^Bearer ([^\s]+)$/i.exec(authorization) : null
@@ -91,21 +155,30 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [] }) {
       }
     }
 
-    if (request.method === 'GET' && pathname === '/v1/me') {
-      return json(response, 200, {
-        user: {
-          id: identity.userId,
-          username: null,
-          displayName: null,
-          walletAddress: null,
-        },
-      }, corsHeaders)
-    }
+    try {
+      if (method === 'GET' && pathname === '/v1/me') {
+        let user = { id: identity.userId, username: null, displayName: null, walletAddress: null }
+        if (services) {
+          const contributor = await services.contributors.getByAuthUserId(identity.userId)
+          if (contributor) {
+            user = {
+              id: identity.userId,
+              username: contributor.username,
+              displayName: contributor.name,
+              walletAddress: contributor.walletAddress,
+            }
+          }
+        }
+        return json(response, 200, { user }, corsHeaders)
+      }
 
-    if (isPrivateNamespace(pathname) && isKnownUnimplementedRoute(request.method, pathname)) {
-      return json(response, 501, { error: { code: 'NOT_IMPLEMENTED', message: 'This authenticated data operation is not implemented yet.' } }, corsHeaders)
+      await dispatch(request, response, { method, pathname, searchParams, segments, identity, corsHeaders })
+    } catch (error) {
+      if (error instanceof HttpError) {
+        return json(response, error.status, { error: { code: error.code, message: error.message } }, corsHeaders)
+      }
+      console.error('Unhandled API error:', error)
+      return json(response, 500, { error: { code: 'INTERNAL_ERROR', message: 'The request could not be completed.' } }, corsHeaders)
     }
-
-    return json(response, 404, { error: { code: 'NOT_FOUND', message: 'The requested API route does not exist.' } }, corsHeaders)
   })
 }

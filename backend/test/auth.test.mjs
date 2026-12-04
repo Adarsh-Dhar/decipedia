@@ -160,12 +160,23 @@ describe('Supabase ES256 access-token verification', () => {
     })
   })
 
-  it('requires verified authentication on every private contract route before reporting unimplemented data handlers', async () => {
-    const routes = [
+  it('requires verified authentication on every private contract route', async () => {
+    const implemented = [
       ['GET', '/v1/me/contributions'],
       ['GET', '/v1/me/notifications'],
-      ['PATCH', '/v1/me/notifications/n-123'],
+      ['PATCH', '/v1/me/notifications/83e5f63c-0f86-4f86-9da3-33f0e6ba4559'],
       ['POST', '/v1/me/notifications/read-all'],
+    ]
+    for (const [method, path] of implemented) {
+      await assertUnauthorized(path, { method })
+      const token = await sign()
+      const response = await request(path, { method, headers: { Authorization: `Bearer ${token}` } })
+      assert.equal(response.status, 503, `${method} ${path} should pass auth before reporting the missing content database`)
+    }
+  })
+
+  it('keeps the unimplemented publication workflow behind authentication', async () => {
+    const routes = [
       ['POST', '/v1/publications/prepare'],
       ['POST', '/v1/publications/p-123/submission'],
       ['GET', '/v1/publications/p-123'],

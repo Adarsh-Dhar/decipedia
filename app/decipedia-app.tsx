@@ -100,11 +100,47 @@ function AppSidebar({ active, mobileOpen, onClose }: { active: string; mobileOpe
   </aside></>
 }
 
+type ApiSearchHit = { type: 'article'; article: { slug: string; title: string } } | { type: 'topic'; topic: { slug: string; name: string } } | { type: 'contributor'; contributor: { username: string; name: string } }
+type ApiSearchResponse = { query: string; items: ApiSearchHit[] }
+
+async function fetchApiSearch(url: string): Promise<ApiSearchResponse> {
+  const response = await fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store' })
+  if (!response.ok) throw new Error(`Search failed (${response.status}).`)
+  return response.json() as Promise<ApiSearchResponse>
+}
+
+function SearchSuggestions({ query, onSelect }: { query: string; onSelect: () => void }) {
+  const apiMode = appConfig.contentMode === 'api'
+  const [debounced, setDebounced] = useState('')
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(query.trim()), 250)
+    return () => clearTimeout(timer)
+  }, [query])
+  const enabled = apiMode && debounced.length >= 2
+  const { data, error, isLoading } = useSWR<ApiSearchResponse>(enabled ? `/api/content/search?q=${encodeURIComponent(debounced)}&limit=5` : null, fetchApiSearch)
+
+  if (!apiMode) {
+    return <div className="search-suggestions"><span className="eyebrow">POPULAR RIGHT NOW</span>{articles.slice(0, 3).map((article) => <Link key={article.slug} href={`/articles/${article.slug}`} onClick={onSelect}><BookOpen size={16} /><span>{article.title}</span><ArrowUpRight size={14} /></Link>)}</div>
+  }
+  if (!enabled) {
+    return <div className="search-suggestions"><span className="eyebrow">SEARCH THE COMMONS</span><span className="search-hint-inline">Type at least two characters to search articles, topics, and contributors.</span></div>
+  }
+  if (isLoading) return <div className="search-suggestions"><span className="eyebrow">SEARCHING…</span></div>
+  if (error) return <div className="search-suggestions"><span className="eyebrow">SEARCH UNAVAILABLE</span><span className="search-hint-inline">{error.message} Try the full search page instead.</span></div>
+  const items = data?.items || []
+  if (!items.length) return <div className="search-suggestions"><span className="eyebrow">NO MATCHES</span><span className="search-hint-inline">No published content matches “{debounced}”.</span></div>
+  return <div className="search-suggestions"><span className="eyebrow">RESULTS</span>{items.map((hit) => {
+    if (hit.type === 'article') return <Link key={`a-${hit.article.slug}`} href={`/articles/${hit.article.slug}`} onClick={onSelect}><BookOpen size={16} /><span>{hit.article.title}</span><ArrowUpRight size={14} /></Link>
+    if (hit.type === 'topic') return <Link key={`t-${hit.topic.slug}`} href={`/topics/${hit.topic.slug}`} onClick={onSelect}><Hash size={16} /><span>{hit.topic.name}</span><ArrowUpRight size={14} /></Link>
+    return <Link key={`c-${hit.contributor.username}`} href={`/contributors/${hit.contributor.username}`} onClick={onSelect}><Users size={16} /><span>{hit.contributor.name}</span><ArrowUpRight size={14} /></Link>
+  })}</div>
+}
+
 function Topbar({ onMenu, onTheme, dark }: { onMenu: () => void; onTheme: () => void; dark: boolean }) {
-  const [walletOpen, setWalletOpen] = useState(false); const [searchOpen, setSearchOpen] = useState(false); const router = useRouter()
+  const [walletOpen, setWalletOpen] = useState(false); const [searchOpen, setSearchOpen] = useState(false); const [suggestQuery, setSuggestQuery] = useState(''); const router = useRouter()
   useEffect(() => { const listener = (event: KeyboardEvent) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setSearchOpen(true) } if (event.key === 'Escape') setSearchOpen(false) }; window.addEventListener('keydown', listener); return () => window.removeEventListener('keydown', listener) }, [])
   return <><header className="topbar"><button className="icon-button mobile-menu" aria-label="Open menu" onClick={onMenu}><Menu size={20} /></button><div className="top-search-trigger" onClick={() => setSearchOpen(true)} role="button" tabIndex={0} onKeyDown={(event) => event.key === 'Enter' && setSearchOpen(true)}><Search size={16} /><span>Search articles, topics, contributors...</span><kbd>⌘ K</kbd></div><div className="topbar-actions"><button aria-label="Toggle color theme" className="icon-button theme-toggle" onClick={onTheme}>{dark ? <Sun size={18} /> : <Moon size={18} />}</button><Link aria-label="Notifications" className="icon-button notification-trigger" href="/notifications"><span className="notification-dot" /><Activity size={18} /></Link><span className="top-divider" /><AccountActions /><button className="wallet-button" onClick={() => setWalletOpen(true)}><Wallet size={15} /><span>Connect wallet</span></button></div></header>
-    {searchOpen && <div className="search-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) setSearchOpen(false) }}><div className="search-modal"><div className="search-modal-input"><Search size={19} /><input autoFocus aria-label="Search knowledge, topics, and people" placeholder="Search knowledge, topics, people..." onKeyDown={(event) => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) return; if (event.key === 'Enter') { router.push(`/search?q=${encodeURIComponent(event.currentTarget.value)}`); setSearchOpen(false) } }} /><button className="icon-button" onClick={() => setSearchOpen(false)} aria-label="Close search"><X size={18} /></button></div><div className="search-suggestions"><span className="eyebrow">POPULAR RIGHT NOW</span>{articles.slice(0, 3).map((article) => <Link key={article.slug} href={`/articles/${article.slug}`} onClick={() => setSearchOpen(false)}><BookOpen size={16} /><span>{article.title}</span><ArrowUpRight size={14} /></Link>)}</div><div className="search-hint">Press <kbd>ESC</kbd> to close <span>Search across the knowledge commons</span></div></div></div>}
+    {searchOpen && <div className="search-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) setSearchOpen(false) }}><div className="search-modal"><div className="search-modal-input"><Search size={19} /><input autoFocus aria-label="Search knowledge, topics, and people" placeholder="Search knowledge, topics, people..." onChange={(event) => setSuggestQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) return; if (event.key === 'Enter') { router.push(`/search?q=${encodeURIComponent(event.currentTarget.value)}`); setSearchOpen(false) } }} /><button className="icon-button" onClick={() => setSearchOpen(false)} aria-label="Close search"><X size={18} /></button></div><SearchSuggestions query={suggestQuery} onSelect={() => setSearchOpen(false)} /><div className="search-hint">Press <kbd>ESC</kbd> to close <span>Search across the knowledge commons</span></div></div></div>}
     {walletOpen && <div className="search-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) setWalletOpen(false) }}><div className="wallet-modal"><button className="modal-close icon-button" onClick={() => setWalletOpen(false)} aria-label="Close"><X size={18} /></button><span className="wallet-modal-icon"><Wallet size={22} /></span><span className="eyebrow">{appConfig.network.toUpperCase()}</span><h2>Wallet support is pending</h2><p>Decipedia does not yet have a verified GnoConnect provider or article realm contract, so no transaction can be signed or broadcast.</p><div className="wallet-unavailable"><span className="status-dot muted-dot" />Network: {appConfig.networkConfigured ? appConfig.network : 'Not configured'}</div><div className="wallet-unavailable"><span className="status-dot muted-dot" />Article realm: {appConfig.articleRealm || 'Not configured'}</div><button className="button button-dark full-width" onClick={() => setWalletOpen(false)}>Got it</button><p className="privacy-note"><LockKeyhole size={12} /> Decipedia will never ask for your recovery phrase.</p></div></div>}
   </>
 }

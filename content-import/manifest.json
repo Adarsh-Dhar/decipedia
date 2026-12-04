@@ -1,0 +1,31 @@
+{
+  "contributors": [
+    {
+      "username": "editorial-team",
+      "name": "Decipedia Editorial",
+      "bio": "Articles imported from the Decipedia editorial desk. These are reviewed publications, not yet anchored to the Gno network.",
+      "websiteUrl": "https://decipedia.example"
+    }
+  ],
+  "topics": [
+    {
+      "slug": "getting-started",
+      "name": "Getting Started",
+      "description": "Orientation for new readers: what Decipedia is, how content is published, and how to verify what you read.",
+      "icon": "↗"
+    }
+  ],
+  "articles": [
+    {
+      "slug": "how-decipedia-publishes-knowledge",
+      "title": "How Decipedia publishes knowledge",
+      "summary": "An overview of the publication pipeline: editorial drafts become indexed revisions with content hashes, and only independently confirmed chain transactions are marked verified.",
+      "topic": "getting-started",
+      "tags": ["Publishing", "Verification", "Overview"],
+      "author": "editorial-team",
+      "contentFile": "how-decipedia-publishes-knowledge.md",
+      "references": ["https://decipedia.example/about"],
+      "revisionSummary": "Initial editorial publication"
+    }
+  ]
+}
