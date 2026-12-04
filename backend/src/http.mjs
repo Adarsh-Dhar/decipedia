@@ -15,6 +15,10 @@ export function unauthorized(message = 'A valid bearer token is required.') {
   return new HttpError(401, 'UNAUTHORIZED', message)
 }
 
+export function forbidden(message = 'The request is not allowed.') {
+  return new HttpError(403, 'FORBIDDEN', message)
+}
+
 export function notFound(message = 'The requested resource does not exist.') {
   return new HttpError(404, 'NOT_FOUND', message)
 }

@@ -5,6 +5,7 @@ import { after, before, describe, it } from 'node:test'
 import pg from 'pg'
 import { createApiServer } from '../src/app.mjs'
 import { hashArticleContent } from '../src/content-hash.mjs'
+import { publishArticleRevision, recordChainConfirmation } from '../src/services/indexing-service.mjs'
 
 // Integration tests require a real PostgreSQL database with the content
 // schema applied. Set DECIPEDIA_TEST_DATABASE_URL (or DATABASE_URL) to run
@@ -14,6 +15,12 @@ const suite = databaseUrl ? describe : describe.skip
 
 const TEST_USER_ID = '11111111-2222-4333-8444-555555555555'
 const OTHER_USER_ID = '99999999-8888-4777-8666-555555555555'
+const CLAIM_TOKEN = 'test-claim-token-0001'
+const OTHER_CLAIM_TOKEN = 'other-claim-token-9999'
+
+function claimTokenHash(token) {
+  return createHash('sha256').update(token, 'utf8').digest('hex')
+}
 
 let pool
 let apiServer
@@ -79,9 +86,16 @@ async function seed(client) {
   )
   const topicId = topic.rows[0].id
   const contributor = await client.query(
-    `insert into content.contributors (username, name, bio, wallet_address, is_public) values ('test-maya', 'Test Maya', 'Test bio.', 'g1testwalletaddress', true) returning id`,
+    `insert into content.contributors (username, name, bio, wallet_address, is_public, claim_token_hash)
+     values ('test-maya', 'Test Maya', 'Test bio.', 'g1testwalletaddress', true, $1) returning id`,
+    [claimTokenHash(CLAIM_TOKEN)],
   )
   const contributorId = contributor.rows[0].id
+  const claimable = await client.query(
+    `insert into content.contributors (username, name, is_public, claim_token_hash)
+     values ('test-claimable', 'Test Claimable', true, $1) returning id`,
+    [claimTokenHash(OTHER_CLAIM_TOKEN)],
+  )
   const privateContributor = await client.query(
     `insert into content.contributors (username, name, is_public) values ('test-private', 'Test Private', false) returning id`,
   )
@@ -145,14 +159,20 @@ suite('content API (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
     pool = new pg.Pool({ connectionString: databaseUrl, max: 4 })
     const client = await pool.connect()
     try {
-      // Clean any leftovers from previous runs.
-      await client.query(`delete from content.notifications where recipient_user_id in ($1, $2)`, [TEST_USER_ID, OTHER_USER_ID])
-      await client.query(`delete from content.search_documents where resource_id in (select id from content.articles where slug like 'test-%') or title like 'Test %'`)
-      await client.query(`delete from content.activity_events where article_id in (select id from content.articles where slug like 'test-%')`)
-      await client.query(`delete from content.article_revisions where article_id in (select id from content.articles where slug like 'test-%')`)
-      await client.query(`delete from content.articles where slug like 'test-%'`)
-      await client.query(`delete from content.contributors where username like 'test-%'`)
-      await client.query(`delete from content.topics where slug like 'test-%'`)
+      // Clean any leftovers from previous runs. Revisions are immutable, so
+      // the protection trigger is disabled for teardown only.
+      await client.query(`alter table content.article_revisions disable trigger article_revisions_immutable`)
+      try {
+        await client.query(`delete from content.notifications where recipient_user_id in ($1, $2)`, [TEST_USER_ID, OTHER_USER_ID])
+        await client.query(`delete from content.search_documents where resource_id in (select id from content.articles where slug like 'test-%') or title like 'Test %'`)
+        await client.query(`delete from content.activity_events where article_id in (select id from content.articles where slug like 'test-%')`)
+        await client.query(`delete from content.article_revisions where article_id in (select id from content.articles where slug like 'test-%')`)
+        await client.query(`delete from content.articles where slug like 'test-%'`)
+        await client.query(`delete from content.contributors where username like 'test-%'`)
+        await client.query(`delete from content.topics where slug like 'test-%'`)
+      } finally {
+        await client.query(`alter table content.article_revisions enable trigger article_revisions_immutable`)
+      }
       await client.query('begin')
       seeded = await seed(client)
       await client.query('commit')
@@ -176,14 +196,19 @@ suite('content API (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
     if (pool) {
       const client = await pool.connect()
       try {
-        await client.query(`delete from content.notifications where recipient_user_id in ($1, $2)`, [TEST_USER_ID, OTHER_USER_ID])
-        await client.query(`delete from content.search_documents where title like 'Test %'`)
-        await client.query(`delete from content.activity_events where article_id in (select id from content.articles where slug like 'test-%')`)
-        await client.query(`delete from content.article_revisions where article_id in (select id from content.articles where slug like 'test-%')`)
-        await client.query(`delete from content.articles where slug like 'test-%'`)
-        await client.query(`delete from content.contributors where username like 'test-%'`)
-        await client.query(`delete from content.topics where slug like 'test-%'`)
-        await client.query(`delete from auth.users where id in ($1, $2)`, [TEST_USER_ID, OTHER_USER_ID])
+        await client.query(`alter table content.article_revisions disable trigger article_revisions_immutable`)
+        try {
+          await client.query(`delete from content.notifications where recipient_user_id in ($1, $2)`, [TEST_USER_ID, OTHER_USER_ID])
+          await client.query(`delete from content.search_documents where title like 'Test %'`)
+          await client.query(`delete from content.activity_events where article_id in (select id from content.articles where slug like 'test-%')`)
+          await client.query(`delete from content.article_revisions where article_id in (select id from content.articles where slug like 'test-%')`)
+          await client.query(`delete from content.articles where slug like 'test-%'`)
+          await client.query(`delete from content.contributors where username like 'test-%'`)
+          await client.query(`delete from content.topics where slug like 'test-%'`)
+          await client.query(`delete from auth.users where id in ($1, $2)`, [TEST_USER_ID, OTHER_USER_ID])
+        } finally {
+          await client.query(`alter table content.article_revisions enable trigger article_revisions_immutable`)
+        }
       } finally {
         client.release()
         await pool.end()
@@ -301,7 +326,10 @@ suite('content API (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
       const maya = body.items.find((item) => item.username === 'test-maya')
       assert.ok(maya)
       assert.equal(maya.name, 'Test Maya')
-      assert.equal(maya.articles, 1) // authored current revision of article-one only? article-three is private-authored
+      // Stats count authored revisions regardless of article visibility:
+      // article-one (2 revisions) + hidden article-two (1 revision) = 2 articles, 3 revisions.
+      assert.equal(maya.articles, 2)
+      assert.equal(maya.revisions, 3)
       assert.ok(!body.items.some((item) => item.username === 'test-private'))
     })
 
@@ -346,6 +374,13 @@ suite('content API (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
     it('filters by type and rejects bad queries', async () => {
       const articlesOnly = await json('/v1/search?q=test&type=articles')
       assert.ok(articlesOnly.body.items.every((item) => item.type === 'article'))
+      assert.ok(articlesOnly.body.items.length > 0)
+      const topicsOnly = await json('/v1/search?q=test&type=topics')
+      assert.ok(topicsOnly.body.items.every((item) => item.type === 'topic'))
+      assert.ok(topicsOnly.body.items.some((item) => item.topic.slug === 'test-crypto'))
+      const contributorsOnly = await json('/v1/search?q=test&type=contributors')
+      assert.ok(contributorsOnly.body.items.every((item) => item.type === 'contributor'))
+      assert.ok(contributorsOnly.body.items.some((item) => item.contributor.username === 'test-maya'))
       assert.equal((await json('/v1/search?q=x')).status, 400)
       assert.equal((await json('/v1/search?q=test&type=bogus')).status, 400)
     })
@@ -387,6 +422,52 @@ suite('content API (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
       assert.equal((await json(`/v1/articles/test-article-one/revisions/compare?fromRevisionId=${rev1.id}&toRevisionId=${rev1.id}`)).status, 400)
       const other = await json('/v1/articles/test-article-three/revisions')
       assert.equal((await json(`/v1/articles/test-article-one/revisions/compare?fromRevisionId=${rev1.id}&toRevisionId=${other.body.items[0].id}`)).status, 404)
+    })
+
+    it('enforces revision immutability at the database level', async () => {
+      const client = await pool.connect()
+      try {
+        // Content columns can never be updated.
+        await assert.rejects(
+          client.query(`update content.article_revisions set title = 'tampered' where id = $1`, [seeded.rev1Id]),
+          /immutable/,
+        )
+        await assert.rejects(
+          client.query(`update content.article_revisions set content = 'tampered' where id = $1`, [seeded.rev1Id]),
+          /immutable/,
+        )
+        // Rows can never be deleted.
+        await assert.rejects(
+          client.query(`delete from content.article_revisions where id = $1`, [seeded.rev1Id]),
+          /immutable/,
+        )
+        // Inserting a new revision still succeeds.
+        const { rows } = await client.query(
+          `insert into content.article_revisions
+             (article_id, revision_number, author_id, title, summary, topic_id, tags, content, reference_urls, revision_summary, content_hash, verification_status)
+           select article_id, 3, author_id, title, summary, topic_id, tags, content, reference_urls, 'immutability probe', content_hash, 'unverified'
+             from content.article_revisions where id = $1
+           returning id`,
+          [seeded.rev1Id],
+        )
+        assert.ok(rows[0].id)
+        // Only the verification columns may change (trusted indexer path).
+        await client.query(
+          `update content.article_revisions set verification_status = 'verified', transaction_hash = 'g1probe' where id = $1`,
+          [rows[0].id],
+        )
+      } finally {
+        // Remove the probe revision; the trigger blocks normal deletes.
+        await client.query(`alter table content.article_revisions disable trigger article_revisions_immutable`)
+        try {
+          await client.query(
+            `delete from content.article_revisions where revision_summary = 'immutability probe'`,
+          )
+        } finally {
+          await client.query(`alter table content.article_revisions enable trigger article_revisions_immutable`)
+        }
+        client.release()
+      }
     })
   })
 
@@ -454,16 +535,175 @@ suite('content API (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
       })
       const otherUrl = await listen(otherServer)
       try {
-        const otherList = await fetch(`${otherUrl}/v1/me/notifications`)
+        const authHeaders = { Authorization: 'Bearer other-token' }
+        const otherList = await fetch(`${otherUrl}/v1/me/notifications`, { headers: authHeaders })
         assert.deepEqual((await otherList.json()).items, [])
         const steal = await fetch(`${otherUrl}/v1/me/notifications/${target.id}`, {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...authHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({ read: false }),
         })
         assert.equal(steal.status, 404)
       } finally {
         await new Promise((resolve) => otherServer.close(resolve))
+      }
+    })
+  })
+
+  describe('contributor linking', () => {
+    const auth = { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' }
+
+    it('rejects invalid claim tokens and unknown contributors', async () => {
+      const badToken = await json('/v1/me/contributor-link', {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ username: 'test-maya', claimToken: 'wrong-token-value-0000' }),
+      })
+      assert.equal(badToken.status, 403)
+      const unknown = await json('/v1/me/contributor-link', {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ username: 'nobody-here', claimToken: CLAIM_TOKEN }),
+      })
+      assert.equal(unknown.status, 404)
+      const noToken = await json('/v1/me/contributor-link', {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ username: 'test-maya' }),
+      })
+      assert.equal(noToken.status, 400)
+    })
+
+    it('links the contributor to the authenticated account and exposes contributions', async () => {
+      const linked = await json('/v1/me/contributor-link', {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ username: 'test-maya', claimToken: CLAIM_TOKEN }),
+      })
+      assert.equal(linked.status, 200)
+      assert.equal(linked.body.contributor.username, 'test-maya')
+
+      // /v1/me now resolves the linked contributor identity.
+      const me = await json('/v1/me', { headers: { Authorization: 'Bearer test-token' } })
+      assert.equal(me.body.user.username, 'test-maya')
+
+      // The linked user sees their real contribution history.
+      const contributions = await json('/v1/me/contributions', { headers: { Authorization: 'Bearer test-token' } })
+      assert.equal(contributions.status, 200)
+      assert.ok(contributions.body.items.length >= 1)
+      assert.ok(contributions.body.items.every((item) => item.articleSlug === 'test-article-one'))
+    })
+
+    it('is idempotent for the owner and refuses takeover by other accounts', async () => {
+      const again = await json('/v1/me/contributor-link', {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ username: 'test-maya', claimToken: CLAIM_TOKEN }),
+      })
+      assert.equal(again.status, 200)
+
+      const setupClient = await pool.connect()
+      try {
+        await ensureAuthUser(setupClient, OTHER_USER_ID, 'other@example.com')
+      } finally {
+        setupClient.release()
+      }
+      const otherServer = createApiServer({
+        verifyAccessToken: async () => ({ userId: OTHER_USER_ID, role: 'authenticated' }),
+        allowedOrigins: [],
+        db: { query: (t, v) => pool.query(t, v) },
+      })
+      const otherUrl = await listen(otherServer)
+      try {
+        const otherHeaders = { Authorization: 'Bearer other-token', 'Content-Type': 'application/json' }
+        // Another account cannot claim an already-linked profile, even with the token.
+        const steal = await fetch(`${otherUrl}/v1/me/contributor-link`, {
+          method: 'POST',
+          headers: otherHeaders,
+          body: JSON.stringify({ username: 'test-maya', claimToken: CLAIM_TOKEN }),
+        })
+        assert.equal(steal.status, 409)
+
+        // A different unclaimed profile can be linked by the other account.
+        const own = await fetch(`${otherUrl}/v1/me/contributor-link`, {
+          method: 'POST',
+          headers: otherHeaders,
+          body: JSON.stringify({ username: 'test-claimable', claimToken: OTHER_CLAIM_TOKEN }),
+        })
+        assert.equal(own.status, 200)
+        assert.equal((await own.json()).contributor.username, 'test-claimable')
+      } finally {
+        await new Promise((resolve) => otherServer.close(resolve))
+      }
+    })
+  })
+
+  describe('publication indexing pipeline', () => {
+    it('publishes an unverified revision, then records chain confirmation with event and notification', async () => {
+      const client = await pool.connect()
+      try {
+        await client.query('begin')
+        const published = await publishArticleRevision(client, {
+          slug: 'test-indexed-probe',
+          title: 'Test Indexed Probe',
+          summary: 'Probe summary for the indexing pipeline.',
+          topicId: seeded.topicId,
+          topicName: 'Test Crypto',
+          tags: ['probe'],
+          content: '# Test Indexed Probe\n\nIndexed probe content body.',
+          references: [],
+          authorId: seeded.contributorId,
+          revisionSummary: 'Probe revision',
+        })
+        assert.ok(published.created)
+        assert.equal(published.revisionNumber, 1)
+
+        const unverified = await client.query(
+          `select verification_status, transaction_hash from content.article_revisions where id = $1`,
+          [published.revisionId],
+        )
+        assert.equal(unverified.rows[0].verification_status, 'unverified')
+        assert.equal(unverified.rows[0].transaction_hash, null)
+
+        const confirmed = await recordChainConfirmation(client, {
+          revisionId: published.revisionId,
+          transactionHash: 'g1indexerprobe',
+        })
+        assert.equal(confirmed.verificationStatus, 'verified')
+
+        const verified = await client.query(
+          `select verification_status, transaction_hash from content.article_revisions where id = $1`,
+          [published.revisionId],
+        )
+        assert.equal(verified.rows[0].verification_status, 'verified')
+        assert.equal(verified.rows[0].transaction_hash, 'g1indexerprobe')
+
+        const events = await client.query(
+          `select type, verification_status from content.activity_events where article_id = $1 order by created_at`,
+          [published.articleId],
+        )
+        assert.deepEqual(events.rows.map((row) => row.type), ['article-created', 'revision-published'])
+        assert.equal(events.rows[1].verification_status, 'verified')
+
+        // test-maya was linked to TEST_USER_ID by the contributor-linking suite.
+        const note = await client.query(
+          `select title from content.notifications where source_event_id = $1`,
+          [confirmed.eventId],
+        )
+        assert.equal(note.rows[0]?.title, 'Article verified')
+
+        const searchDoc = await client.query(
+          `select 1 from content.search_documents where resource_type = 'article' and resource_id = $1`,
+          [published.articleId],
+        )
+        assert.equal(searchDoc.rows.length, 1)
+
+        await client.query('commit')
+      } catch (error) {
+        await client.query('rollback').catch(() => {})
+        throw error
+      } finally {
+        client.release()
       }
     })
   })

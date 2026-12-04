@@ -118,3 +118,29 @@ export async function getContributorByAuthUserId(db, authUserId) {
   )
   return result.rows[0] || null
 }
+
+// Claim-target lookup for account linking. Includes non-public profiles and
+// the claim token hash; the hash must never leave the service layer.
+export async function getContributorClaimTarget(db, username) {
+  const result = await db.query(
+    `select id, username, name, auth_user_id as "authUserId", is_public as "isPublic",
+            claim_token_hash as "claimTokenHash"
+       from content.contributors where lower(username) = lower($1) limit 1`,
+    [username],
+  )
+  return result.rows[0] || null
+}
+
+// Atomically links an unclaimed contributor to an auth user. The
+// `auth_user_id is null` predicate makes the claim single-use: a second
+// account can never take over an already-linked profile.
+export async function claimContributor(db, { contributorId, authUserId, claimTokenHash }) {
+  const result = await db.query(
+    `update content.contributors
+        set auth_user_id = $2::uuid
+      where id = $1::uuid and auth_user_id is null and claim_token_hash = $3
+      returning id`,
+    [contributorId, authUserId, claimTokenHash],
+  )
+  return result.rows[0] || null
+}

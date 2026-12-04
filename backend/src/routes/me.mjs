@@ -1,5 +1,7 @@
 import { badRequest, notFound, parseLimit, readJsonBody } from '../http.mjs'
 
+const USERNAME_PATTERN = /^[a-zA-Z0-9_.-]{1,80}$/
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export function match(method, segments) {
@@ -11,6 +13,9 @@ export function match(method, segments) {
   }
   if (method === 'POST' && segments[1] === 'notifications' && segments[2] === 'read-all' && segments.length === 3) {
     return { name: 'markAllNotifications' }
+  }
+  if (method === 'POST' && segments[1] === 'contributor-link' && segments.length === 2) {
+    return { name: 'linkContributor' }
   }
   return null
 }
@@ -57,6 +62,17 @@ export async function handle(ctx, matched) {
     return {
       status: 200,
       body: await services.notifications.markRead(userId, notificationId(matched.notificationId), body.read),
+    }
+  }
+
+  if (matched.name === 'linkContributor') {
+    const body = await readJsonBody(ctx.request)
+    const username = typeof body.username === 'string' ? body.username.trim() : ''
+    if (!USERNAME_PATTERN.test(username)) throw badRequest('username is invalid.')
+    if (typeof body.claimToken !== 'string') throw badRequest('claimToken is required.')
+    return {
+      status: 200,
+      body: await services.contributors.linkToAuthUser({ userId, username, claimToken: body.claimToken }),
     }
   }
 

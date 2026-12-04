@@ -29,4 +29,8 @@ Demo content mode keeps demo article revisions, activity, and notifications in b
 
 The Supabase account tables use owner-scoped RLS, with matching explicit user filters in account queries. Supabase browser and server clients use the live account-table schema in `lib/supabase/database.types.ts`. Do not expose Supabase secret/service-role keys or other credentials in `NEXT_PUBLIC_*` variables.
 
+## Backend
+
+The Node.js content backend lives in `backend/` (`pnpm --filter @decipedia/backend dev|start|test`). It reads the repo-root `.env.development.local` first, then `backend/.env.local` for backend-only overrides — see `backend/.env.example` for the required variables (`DATABASE_URL`, `SUPABASE_URL`, JWT settings, `BACKEND_PORT`, `CORS_ALLOWED_ORIGINS`). Apply migrations in `supabase/migrations/` before first use, then seed editorial content with `node backend/scripts/import-content.mjs`. Imported revisions are always `unverified`; only the trusted chain indexer path (`backend/src/services/indexing-service.mjs`) may confirm transactions. Contributor profiles are linked to accounts via claim tokens issued by `node backend/scripts/issue-claim-token.mjs` and redeemed through `POST /v1/me/contributor-link`.
+
 See `.env.example` for supported configuration names. No wallet or backend credentials are required for demo content.

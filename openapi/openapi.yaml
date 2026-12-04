@@ -534,6 +534,62 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /v1/me/contributor-link:
+    post:
+      tags: [Me]
+      operationId: linkContributorProfile
+      summary: Link a contributor profile to the authenticated account
+      description: |
+        Links an existing public contributor profile to the authenticated
+        account. Ownership is proven by an out-of-band claim token whose
+        SHA-256 digest was stored on the profile by an administrator or the
+        content importer; the plaintext token is never stored. The account id
+        is always derived from the verified bearer token. A profile can be
+        linked to at most one account, and an account to at most one profile.
+      security:
+        - SupabaseBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [username, claimToken]
+              properties:
+                username:
+                  type: string
+                  maxLength: 80
+                claimToken:
+                  type: string
+                  minLength: 16
+                  maxLength: 256
+                  description: One-time claim secret issued via backend/scripts/issue-claim-token.mjs or the content importer.
+      responses:
+        '200':
+          description: Linked contributor profile.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [contributor]
+                properties:
+                  contributor:
+                    $ref: '#/components/schemas/Contributor'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /v1/me/contributions:
     get:
       tags: [Me]

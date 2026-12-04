@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
 import { waitForMailLink } from './helpers/mailpit'
+import { isApiContentMode } from './helpers/mode'
+
+// These flows exercise the demo-mode editor and local account UI; they are
+// skipped when the suite runs in API content mode.
+const DEMO_MODE_ONLY = isApiContentMode()
 
 const originalPassword = 'Decipedia-e2e-pass-1'
 const updatedPassword = 'Decipedia-e2e-pass-2'
@@ -33,6 +38,7 @@ async function signOut(page: Page) {
 }
 
 test('signup confirmation, password recovery, update, and login', async ({ page }) => {
+  test.skip(DEMO_MODE_ONLY, 'requires demo content mode')
   test.setTimeout(120_000)
   const email = `e2e-${randomUUID()}@example.test`
 
@@ -95,6 +101,7 @@ test('signup confirmation, password recovery, update, and login', async ({ page 
 })
 
 test('account drafts and bookmarks are isolated between users', async ({ page }) => {
+  test.skip(DEMO_MODE_ONLY, 'requires demo content mode')
   test.setTimeout(120_000)
   const userA = `e2e-a-${randomUUID()}@example.test`
   const userB = `e2e-b-${randomUUID()}@example.test`

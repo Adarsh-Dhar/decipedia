@@ -3,10 +3,16 @@ import path from 'node:path'
 import dotenv from 'dotenv'
 import { createApiServer } from './app.mjs'
 import { createSupabaseJwtVerifier } from './auth/supabase-jwt.mjs'
-import { checkDatabase, pool } from './db/pool.mjs'
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+// Environment must be loaded before ./db/pool.mjs is imported: that module
+// validates DATABASE_URL at module evaluation time. The backend reads the
+// repo-root .env.development.local (shared with the Next.js app) and then
+// backend/.env.local, which overrides it for backend-only settings.
 dotenv.config({ path: path.join(projectRoot, '.env.development.local'), quiet: true })
+dotenv.config({ path: path.join(projectRoot, 'backend', '.env.local'), quiet: true, override: true })
+
+const { checkDatabase, pool } = await import('./db/pool.mjs')
 
 const supabaseUrlValue = process.env.SUPABASE_URL
 if (!supabaseUrlValue) throw new Error('SUPABASE_URL is required to start the backend.')
