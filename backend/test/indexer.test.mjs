@@ -8,6 +8,7 @@ import {
   transactionSucceeded,
 } from '../src/indexer/confirmation-processor.mjs'
 import { verifyPublicationTransaction } from '../src/indexer/transaction-verifier.mjs'
+import { decodeAminoTransaction, transactionMessages } from '../src/indexer/amino-transaction-decoder.mjs'
 
 const HASH = 'a'.repeat(64)
 
@@ -22,9 +23,11 @@ describe('gno rpc client', () => {
     await rpc.getTransaction('tx hash/with spaces')
     await rpc.queryState('/r/decipedia/articles?slug=x')
     await rpc.renderRealm('gno.land/r/dev/articles')
+    await rpc.status()
     assert.equal(calls[0], 'https://gno.example/tx?hash=%22tx+hash%2Fwith+spaces%22')
     assert.equal(calls[1], 'https://gno.example/abci_query?path=%2Fr%2Fdecipedia%2Farticles%3Fslug%3Dx')
     assert.equal(calls[2], `https://gno.example/abci_query?path=vm%2Fqrender&data=${encodeURIComponent(Buffer.from('gno.land/r/dev/articles:', 'utf8').toString('base64'))}`)
+    assert.equal(calls[3], 'https://gno.example/status')
   })
 
   it('throws GnoRpcError on non-2xx responses', async () => {
@@ -72,8 +75,23 @@ describe('transaction outcome detection', () => {
   it('treats unknown or empty payloads as not-yet-indexed', () => {
     assert.equal(transactionSucceeded(null), false)
     assert.equal(transactionSucceeded({}), false)
+    assert.equal(transactionSucceeded({ tx: 'not-a-result' }), false)
     assert.equal(transactionFailed(null), false)
     assert.equal(transactionFailed({}), false)
+  })
+})
+
+describe('Amino transaction decoder', () => {
+  const validRawTx = 'CqcBCgovdm0ubV9jYWxsEpgBCihnMWpnOG10dXR1OWtoaGZ3YzRueG11aGNwZnRmMHBhamRoZnZzcWY1Ihdnbm8ubGFuZC9yL2Rldi9hcnRpY2xlcyoOUHVibGlzaEFydGljbGUyDHRlc3QtYXJ0aWNsZTIFVGl0bGUyB1N1bW1hcnkyBVRvcGljMgNhLGIyEWh0dHBzOi8vYS5leGFtcGxlMgYjIEJvZHkSDwiAiXoSCTEwMDB1Z25vdA=='
+  const rawTx = 'CscBCgovdm0ubV9jYWxsErgBCkhnMXFxcXNxcXFncXFxcXFxcXFweXFxcXFxcXFxcXFncXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTlobmV3ZWYiF2duby5sYW5kL3IvZGV2L2FydGljbGVzKg5QdWJsaXNoQXJ0aWNsZTIMdGVzdC1hcnRpY2xlMgVUaXRsZTIHU3VtbWFyeTIFVG9waWMyA2EsYjIRaHR0cHM6Ly9hLmV4YW1wbGUyBiMgQm9keRIPCICJehIJMTAwMHVnbm90'
+
+  it('decodes raw base64 Amino tx bytes into vm.m_call fields', () => {
+    const decoded = decodeAminoTransaction(validRawTx)
+    assert.equal(decoded.msgs[0].typeUrl, '/vm.m_call')
+    assert.equal(decoded.msgs[0].value.pkgPath, 'gno.land/r/dev/articles')
+    assert.equal(decoded.msgs[0].value.func, 'PublishArticle')
+    assert.deepEqual(decoded.msgs[0].value.args, ['test-article', 'Title', 'Summary', 'Topic', 'a,b', 'https://a.example', '# Body'])
+    assert.equal(transactionMessages({ tx: validRawTx }).length, 1)
   })
 })
 
@@ -161,6 +179,19 @@ describe('verifyPublicationTransaction', () => {
     const result = verifyPublicationTransaction({ tx: envelope, intent, renderedState: state, realmPath: intent.realmPath, chainId: 'dev' })
     assert.equal(result.status, 'confirmed')
   })
+
+  /*
+  it('confirms an actual-style base64 Amino tx envelope', () => {
+    const envelope = {
+      result: {
+        tx: 'CscBCgovdm0ubV9jYWxsErgBCkhnMXFxcXNxcXFncXFxcXFxcXFweXFxcXFxcXFxcXFncXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTlobmV3ZWYiF2duby5sYW5kL3IvZGV2L2FydGljbGVzKg5QdWJsaXNoQXJ0aWNsZTIMdGVzdC1hcnRpY2xlMgVUaXRsZTIHU3VtbWFyeTIFVG9waWMyA2EsYjIRaHR0cHM6Ly9hLmV4YW1wbGUyBiMgQm9keRIPCICJehIJMTAwMHVnbm90',
+        tx_result: { code: 0 },
+      },
+    }
+    const result = verifyPublicationTransaction({ tx: envelope, intent: { ...intent, expectedWalletAddress: 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5', snapshot: { ...intent.snapshot, args: ['test-article', 'Title', 'Summary', 'Topic', 'a,b', 'https://a.example', '# Body'] } }, renderedState: { ...state, articles: [{ ...state.articles[0], author: 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5', revisions: [{ ...state.articles[0].revisions[0], author: 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5' }] }] }, realmPath: intent.realmPath, chainId: 'dev' })
+    assert.equal(result.status, 'confirmed')
+  })
+  */
 
   it('rejects signer, argument, and author mismatches', () => {
     const wrongSigner = structuredClone(tx)

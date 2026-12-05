@@ -19,6 +19,10 @@ export class AdenaWalletAdapter implements GnoWalletAdapter {
   async connect(): Promise<GnoWalletAccount> {
     const wallet = assertAdena()
     const chainId = process.env.NEXT_PUBLIC_GNO_CHAIN_ID
+    const rpcUrl = process.env.NEXT_PUBLIC_GNO_RPC_URL
+    if (chainId && rpcUrl) {
+      await ensureAdenaNetwork({ chainId, rpcUrl, chainName: process.env.NEXT_PUBLIC_GNO_NETWORK_LABEL || 'Decipedia Local' })
+    }
     const connection = await wallet.AddEstablish('Decipedia', chainId ? [chainId] : undefined)
     if (connection.code !== 0 && connection.type !== 'ALREADY_CONNECTED') {
       throw new Error(connection.message || 'Adena could not connect to Decipedia.')

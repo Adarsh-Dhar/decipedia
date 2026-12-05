@@ -38,6 +38,7 @@ function cleanList(value, field, { maxItems = 30, maxLength = 80, url = false } 
     if (typeof item !== 'string') throw badRequest(`${field} entries must be strings.`)
     const normalized = item.trim().normalize('NFC')
     if (!normalized) continue
+    if (normalized.includes(',')) throw badRequest(`${field} entries cannot contain commas.`)
     if (normalized.length > maxLength) throw badRequest(`${field} entries must be ${maxLength} characters or fewer.`)
     if (url) {
       let parsed
@@ -126,6 +127,7 @@ function preparedResponse(intent, config) {
     publicationId: intent.id,
     status: 'awaiting-wallet',
     contentHash: intent.contentHash,
+    expectedWalletAddress: intent.expectedWalletAddress,
     transaction: {
       chainId: intent.chainId,
       rpcUrl: config.rpcUrl,

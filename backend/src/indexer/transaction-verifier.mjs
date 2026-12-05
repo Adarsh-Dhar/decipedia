@@ -1,4 +1,6 @@
 import { transactionFailed, transactionSucceeded } from './confirmation-processor.mjs'
+import { transactionMessages } from './amino-transaction-decoder.mjs'
+import { addressToBech32 } from '@gnolang/amino-ts/gno'
 
 function normalizeAddress(value) {
   return String(value || '').trim().toLowerCase()
@@ -33,6 +35,7 @@ function transactionPayloadCandidates(tx) {
 
 function messageCandidates(tx) {
   const candidates = []
+  candidates.push(...transactionMessages(tx))
   for (const payload of transactionPayloadCandidates(tx)) {
     const obj = asObject(payload)
     if (!obj) continue
@@ -60,9 +63,10 @@ export function findPublishArticleCall(tx, { realmPath, functionName = 'PublishA
     const func = value.func || value.function || value.Function || value.function_name || value.functionName
     if (pkgPath !== realmPath || func !== functionName) continue
     const rawArgs = Array.isArray(value.args) ? value.args : Array.isArray(value.Args) ? value.Args : []
+    const caller = value.caller || value.Caller || value.sender || value.Sender || ''
     return {
       message,
-      caller: value.caller || value.Caller || value.sender || value.Sender || '',
+      caller: caller instanceof Uint8Array ? addressToBech32(caller) : caller,
       args: rawArgs.map(String),
     }
   }

@@ -68,8 +68,8 @@ export function transactionSucceeded(tx) {
       if (candidate.error || candidate.Error) return false
     }
   }
-  // No explicit code anywhere: treat a non-empty payload as executed.
-  return Object.keys(tx).length > 0
+  // A node response without an explicit result code is not proof of execution.
+  return false
 }
 
 export function stateContainsHash(stateResponse, contentHash) {
@@ -173,10 +173,14 @@ export async function processPublicationIntents(db, {
   chainId,
   limit = 25,
 }) {
-  if (!rpc || typeof rpc.getTransaction !== 'function' || typeof rpc.renderRealm !== 'function') {
-    throw new Error('A Gno RPC client with getTransaction and renderRealm is required.')
+  if (!rpc || typeof rpc.getTransaction !== 'function' || typeof rpc.renderRealm !== 'function' || typeof rpc.status !== 'function') {
+    throw new Error('A Gno RPC client with getTransaction, status and renderRealm is required.')
   }
   if (typeof db.query !== 'function') throw new Error('A database query interface is required.')
+
+  const nodeStatus = await rpc.status()
+  const nodeNetwork = nodeStatus?.result?.node_info?.network || nodeStatus?.node_info?.network
+  if (nodeNetwork !== chainId) throw new Error(`Gno RPC chain mismatch: expected ${chainId}, got ${nodeNetwork || 'unknown'}.`)
 
   const intents = await listSubmittedPublicationIntents(db, { limit })
   const summary = { scanned: intents.length, confirmed: 0, rejected: 0, retried: 0, failed: 0, expired: 0 }

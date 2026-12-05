@@ -191,6 +191,9 @@ export function ApiArticleEditor({ slug }: { slug?: string }) {
       if (account.chainId !== prepared.transaction.chainId) {
         throw new Error(`Wrong network. Expected ${prepared.transaction.chainId}, got ${account.chainId}.`)
       }
+      if (account.address.toLowerCase() !== prepared.expectedWalletAddress.toLowerCase()) {
+        throw new Error('The connected wallet does not match the contributor wallet linked to this publication.')
+      }
       const result = await adapter.publishArticle({
         chainId: prepared.transaction.chainId,
         rpcUrl: prepared.transaction.rpcUrl,

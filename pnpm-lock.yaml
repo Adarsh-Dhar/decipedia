@@ -11,6 +11,9 @@ importers:
       '@base-ui/react':
         specifier: ^1.5.0
         version: 1.5.0(@date-fns/tz@1.4.1)(@types/react@19.2.14)(date-fns@4.1.0)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
+      '@gnolang/amino-ts':
+        specifier: ^0.3.0
+        version: 0.3.0
       '@supabase/ssr':
         specifier: ^0.12.7
         version: 0.12.7(@supabase/supabase-js@2.119.2)
@@ -99,6 +102,9 @@ importers:
 
   backend:
     dependencies:
+      '@gnolang/amino-ts':
+        specifier: ^0.3.0
+        version: 0.3.0
       dotenv:
         specifier: ^18.0.10
         version: 18.0.10
@@ -317,6 +323,10 @@ packages:
 
   '@floating-ui/utils@0.2.11':
     resolution: {integrity: sha512-RiB/yIh78pcIxl6lLMG0CgBXAZ2Y0eVHqMPYugu+9U0AeT6YBeiJpf7lbdJNIugFP5SIjwNRgo4DhR1Qxi26Gg==}
+
+  '@gnolang/amino-ts@0.3.0':
+    resolution: {integrity: sha512-gd/im1cG1Ugtlgtn9aC0oBS05Qhs6JsUFMUJGmgNSAAfJfetVnpVeuzA9uCr7R4AkdMqSpAo9CeWmRIbVDW//w==}
+    engines: {node: '>=22'}
 
   '@hono/node-server@1.19.14':
     resolution: {integrity: sha512-GwtvgtXxnWsucXvbQXkRgqksiH2Qed37H9xHZocE5sA3N8O8O8/8FA3uclQXxXVzc9XBZuEOMK7+r02FmSpHtw==}
@@ -3027,6 +3037,8 @@ snapshots:
       react-dom: 19.2.4(react@19.2.4)
 
   '@floating-ui/utils@0.2.11': {}
+
+  '@gnolang/amino-ts@0.3.0': {}
 
   '@hono/node-server@1.19.14(hono@4.12.25)':
     dependencies:

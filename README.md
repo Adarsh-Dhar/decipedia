@@ -60,3 +60,8 @@ cost without broadcasting. Override the Gno environment variables only when
 deliberately benchmarking a shared network.
 
 See `.env.example` for supported configuration names. No wallet or backend credentials are required for demo content.
+
+For local publication verification, run `pnpm gno:indexer` separately from the
+API. It loads `.env.development.local` and `backend/.env.local`, verifies that
+the RPC reports network `dev`, and polls the local publication intents every
+five seconds using the defaults in `backend/.env.example`.

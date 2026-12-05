@@ -18,10 +18,12 @@
     "gno:fmt": "cd decipedia-gno && gno fmt ./...",
     "gno:test": "cd decipedia-gno && gno test -v ./...",
     "gno:local": "node scripts/gno-local.mjs",
-    "gno:benchmark": "node scripts/gno-gas-benchmark.mjs"
+    "gno:benchmark": "node scripts/gno-gas-benchmark.mjs",
+    "gno:indexer": "node backend/scripts/gno-indexer.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.5.0",
+    "@gnolang/amino-ts": "^0.3.0",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.119.2",
     "@vercel/analytics": "1.6.1",

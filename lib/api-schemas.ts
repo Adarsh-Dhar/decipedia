@@ -153,6 +153,7 @@ export const preparedPublicationSchema = z.object({
   publicationId: z.string(),
   status: z.literal('awaiting-wallet'),
   contentHash: z.string(),
+  expectedWalletAddress: z.string().min(1),
   transaction: z.object({
     chainId: z.string().min(1),
     rpcUrl: httpUrl,

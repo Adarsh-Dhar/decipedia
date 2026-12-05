@@ -72,6 +72,7 @@ describe('HTTP repositories', () => {
       publicationId: 'publication-1',
       status: 'awaiting-wallet',
       contentHash: 'sha256:opaque-backend-hash',
+      expectedWalletAddress: 'g1publisher',
       transaction: { chainId: 'dev', rpcUrl: 'http://127.0.0.1:36657', realmPath: 'gno.land/r/dev/articles', functionName: 'PublishArticle', args: ['clear-contracts', 'API contracts', 'Explicit boundaries help teams.', 'Developer Tools', 'APIs', '', 'A clear contract.'], memo: 'Decipedia:publication-1' },
       expiresAt: '2026-11-28T13:00:00Z',
     }, 201))

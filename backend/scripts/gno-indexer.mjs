@@ -24,8 +24,16 @@
 //   GNO_INDEXER_ONCE=1       Run a single pass and exit (for cron/jobs).
 
 import pg from 'pg'
+import dotenv from 'dotenv'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createGnoRpcClient } from '../src/indexer/gno-rpc.mjs'
 import { processPublicationIntents } from '../src/indexer/confirmation-processor.mjs'
+
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+dotenv.config({ path: path.join(projectRoot, '.env'), quiet: true })
+dotenv.config({ path: path.join(projectRoot, '.env.development.local'), quiet: true })
+dotenv.config({ path: path.join(projectRoot, 'backend', '.env.local'), quiet: true, override: true })
 
 const databaseUrl = process.env.DATABASE_URL
 const chainId = process.env.GNO_CHAIN_ID

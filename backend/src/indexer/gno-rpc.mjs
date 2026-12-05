@@ -95,6 +95,10 @@ export function createGnoRpcClient({ rpcUrl, fetchImpl = fetch, timeoutMs = 10_0
       return body
     },
 
+    async status() {
+      return getJson('/status')
+    },
+
     // Queries realm state at `path` (e.g. the deployed article realm path).
     // Returns the decoded ABCI query response.
     async queryState(path) {
