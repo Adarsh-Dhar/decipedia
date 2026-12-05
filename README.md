@@ -31,6 +31,22 @@ The Supabase account tables use owner-scoped RLS, with matching explicit user fi
 
 ## Backend
 
-The Node.js content backend lives in `backend/` (`pnpm --filter @decipedia/backend dev|start|test`). It reads the repo-root `.env.development.local` first, then `backend/.env.local` for backend-only overrides — see `backend/.env.example` for the required variables (`DATABASE_URL`, `SUPABASE_URL`, JWT settings, `BACKEND_PORT`, `CORS_ALLOWED_ORIGINS`). Apply migrations in `supabase/migrations/` before first use, then seed editorial content with `node backend/scripts/import-content.mjs`. Imported revisions are always `unverified`; only the trusted chain indexer path (`backend/src/services/indexing-service.mjs`) may confirm transactions. Contributor profiles are linked to accounts via claim tokens issued by `node backend/scripts/issue-claim-token.mjs` and redeemed through `POST /v1/me/contributor-link`.
+The Node.js content backend lives in `backend/` (`pnpm --filter @decipedia/backend dev|start|test`). It reads the repo-root `.env.development.local` first, then `backend/.env.local` for backend-only overrides — see `backend/.env.example` for the required variables (`DATABASE_URL`, `SUPABASE_URL`, JWT settings, `BACKEND_PORT`, `CORS_ALLOWED_ORIGINS`). Apply migrations in `supabase/migrations/` before first use, then seed editorial content with `node backend/scripts/import-content.mjs`. Imported revisions are always `unverified`; only the trusted chain indexer path (`backend/src/services/indexing-service.mjs`) may confirm transactions. Contributor profiles are linked to accounts via claim tokens issued by `node backend/scripts/issue-claim-token.mjs`, redeemed through `POST /v1/me/contributor-link`, and manageable from Settings → Profile in API mode.
+
+### Chain indexer
+
+`node backend/scripts/gno-indexer.mjs` polls `content.article_revisions` for `pending` revisions carrying a transaction hash, verifies each against the Gno RPC (`GNO_RPC_URL`, default `https://gno.land`), checks that the configured realm state (`GNO_REALM_PATH`, optional `GNO_INDEXER_STATE_PATH` template) contains the revision's stored content hash, and records the outcome through `recordChainConfirmation` — which is idempotent and safe to retry. Run it with `DATABASE_URL` pointed at the `decipedia_indexer` login role in production (see `supabase/migrations/20261208000000_backend_roles.sql`); the API itself should use a `decipedia_backend` login so it cannot write verification columns. Set `GNO_INDEXER_ONCE=1` for a single pass (e.g. cron).
+
+### Content readiness
+
+`content-import/` currently ships a single starter editorial article. `decipedia-content/` is a scaffold for a real approved corpus (manifest + Markdown + `editorial-provenance.csv`); import it with `node backend/scripts/import-content.mjs ./decipedia-content`. Do not present starter or scaffold content as genuine community publications.
+
+### Gno realm
+
+`decipedia-gno/` contains a deployable Gno realm. It implements `PublishArticle` plus query/`Render` functions and the exact `decipedia-content-hash/v1` canonicalization the indexer compares against. The local module path is `gno.land/r/dev/articles`; shared-network deployments must use an address-owned namespace such as `gno.land/r/<your-g1-address>/articles`. Install the Gno toolchain, then run `pnpm gno:test` and `pnpm gno:local`. See `decipedia-gno/README.md` for signatures, state layout, local RPC commands, deployment instructions and indexer wiring.
+
+### Staging deployment
+
+`render.yaml` is a Render blueprint for the backend (`pnpm --filter @decipedia/backend start`, health check `/v1/health`). Fill in the `sync:false` env vars, apply `supabase/migrations/` to the staging database first, then set the frontend's `BACKEND_API_URL` to `https://<service>/v1/` and update `openapi/openapi.yaml`'s `servers:` entry.
 
 See `.env.example` for supported configuration names. No wallet or backend credentials are required for demo content.

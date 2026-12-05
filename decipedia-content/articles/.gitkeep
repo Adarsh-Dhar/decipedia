@@ -1,0 +1,4 @@
+# decipedia-content/articles
+
+Place one Markdown file per article here and reference it from
+`manifest.json` via `contentFile` (e.g. `articles/my-article.md`).

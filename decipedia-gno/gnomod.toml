@@ -1,0 +1,4 @@
+module = "gno.land/r/dev/articles"
+gno = "0.9"
+
+[requires]

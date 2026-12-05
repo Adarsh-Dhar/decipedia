@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import useSWR from 'swr'
 import { ApiArticleEditor } from '@/components/api/api-article-editor'
 import { getCurrentUser } from '@/lib/supabase/auth'
@@ -133,8 +133,12 @@ export function ApiModeContent() {
   const [notificationNotice, setNotificationNotice] = useState('')
   const [pendingNotificationId, setPendingNotificationId] = useState<string | null>(null)
   const [markingAll, setMarkingAll] = useState(false)
-  const [compareFrom, setCompareFrom] = useState(searchParams.get('fromRevisionId') || '')
-  const [compareTo, setCompareTo] = useState(searchParams.get('toRevisionId') || '')
+  const fromRevisionParam = searchParams.get('fromRevisionId') || ''
+  const toRevisionParam = searchParams.get('toRevisionId') || ''
+  const [compareFrom, setCompareFrom] = useState(fromRevisionParam)
+  const [compareTo, setCompareTo] = useState(toRevisionParam)
+  const [pendingSavedRemoval, setPendingSavedRemoval] = useState<string | null>(null)
+  const [savedError, setSavedError] = useState('')
   const query = searchParams.get('q')?.trim() || ''
   const topicFilter = searchParams.get('topic') || ''
   const { page, slug, historySlug, articleSlug } = resolveApiContentRoute(pathname)
@@ -190,6 +194,26 @@ export function ApiModeContent() {
   const primary = useSWR<ApiPayload>(apiEnabled ? primaryUrl : null, fetchApiJson<ApiPayload>)
   const secondary = useSWR<ApiPayload>(apiEnabled ? secondaryUrl : null, fetchApiJson<ApiPayload>)
 
+  // Keep the compare selectors in sync with the URL and seed them from the
+  // loaded revision list so the Compare button is usable on first render.
+  useEffect(() => {
+    setCompareFrom(fromRevisionParam)
+    setCompareTo(toRevisionParam)
+  }, [fromRevisionParam, toRevisionParam])
+  const compareRevisionIds = page === 'history-compare'
+    ? (((secondary.data as ApiPage<{ id: string; number: number }> | undefined)?.items || [])
+        .slice()
+        .sort((left, right) => right.number - left.number)
+        .map((revision) => revision.id)
+        .join(','))
+    : ''
+  useEffect(() => {
+    if (!compareRevisionIds) return
+    const ids = compareRevisionIds.split(',')
+    setCompareFrom((current) => current || ids.at(-1) || '')
+    setCompareTo((current) => current || ids[0] || '')
+  }, [compareRevisionIds])
+
   if (page === 'article-new') return <ApiArticleEditor key={`new:${searchParams.get('draft') || 'fresh'}`} />
   if (page === 'article-edit') return <ApiArticleEditor key={`edit:${slug}:${searchParams.get('draft') || 'article'}`} slug={slug} />
   if (status.isLoading) return <p className="page-loading" role="status">Checking API configuration…</p>
@@ -210,6 +234,21 @@ export function ApiModeContent() {
   }
   if (loading) return <RequestState loading onRetry={() => undefined} />
 
+  const removeSavedArticle = async (article: ApiArticle) => {
+    if (pendingSavedRemoval) return
+    setSavedError('')
+    setPendingSavedRemoval(article.slug)
+    try {
+      await toggleSavedArticle(article.slug, true)
+      await savedSlugs.mutate((items = []) => items.filter((item) => item !== article.slug))
+      await savedArticles.mutate()
+    } catch {
+      setSavedError(`"${article.title}" could not be removed from your saved articles. Please try again.`)
+    } finally {
+      setPendingSavedRemoval(null)
+    }
+  }
+
   if (page === 'saved') {
     if (currentUser.data === null) return <section className="api-mode-notice" role="status"><span className="eyebrow">SIGN IN REQUIRED</span><h2>Your reading list is private</h2><p>Sign in to see saved articles synced to your account.</p><Link className="button button-dark" href={`/auth/login?next=${encodeURIComponent(pathname)}`}>Sign in</Link></section>
     const results = savedArticles.data || []
@@ -218,7 +257,7 @@ export function ApiModeContent() {
     const savedQuery = searchParams.get('q')?.toLowerCase() || ''
     const savedSort = searchParams.get('sort') || 'updated'
     const visibleArticles = articles.filter((article) => `${article.title} ${article.summary} ${article.tags.join(' ')}`.toLowerCase().includes(savedQuery)).sort((a, b) => savedSort === 'title' ? a.title.localeCompare(b.title) : new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-    return <><PageHeading eyebrow="YOUR READING LIST" title="Saved articles" description="Saved slugs are loaded from Supabase and resolved against published API content."/><form action="/saved" className="explore-controls"><label>Search saved articles<input name="q" defaultValue={savedQuery} placeholder="Search titles, summaries, tags"/></label><label>Sort<select name="sort" defaultValue={savedSort}><option value="updated">Recently updated</option><option value="title">Title</option></select></label><button className="button button-dark" type="submit">Apply</button></form>{missingCount > 0 && <section className="api-mode-notice" role="status"><p>{missingCount} saved {missingCount === 1 ? 'article is' : 'articles are'} no longer available from the content API.</p></section>}{visibleArticles.length ? <div className="featured-grid">{visibleArticles.map((article) => <article className="article-card" key={article.id}><div className="article-card-top"><Link className="topic-label" href={`/topics/${article.topicSlug || ''}`}>{article.topic}</Link><button className="button button-outline" onClick={async () => { await toggleSavedArticle(article.slug, true); await savedSlugs.mutate((items = []) => items.filter((item) => item !== article.slug)); await savedArticles.mutate() }}>Remove</button></div><h3><Link href={`/articles/${article.slug}`}>{article.title}</Link></h3><p className="article-summary">{article.summary}</p><span>{article.author} · {dateLabel(article.updatedAt)}</span></article>)}</div> : <div className="empty-state"><h3>No saved articles yet</h3><p>Bookmark an article to find it here later.</p><Link href="/explore">Explore articles</Link></div>}</>
+    return <><PageHeading eyebrow="YOUR READING LIST" title="Saved articles" description="Saved slugs are loaded from Supabase and resolved against published API content."/><form action="/saved" className="explore-controls"><label>Search saved articles<input name="q" defaultValue={savedQuery} placeholder="Search titles, summaries, tags"/></label><label>Sort<select name="sort" defaultValue={savedSort}><option value="updated">Recently updated</option><option value="title">Title</option></select></label><button className="button button-dark" type="submit">Apply</button></form>{missingCount > 0 && <section className="api-mode-notice" role="status"><p>{missingCount} saved {missingCount === 1 ? 'article is' : 'articles are'} no longer available from the content API.</p></section>}{savedError && <p className="api-mode-notice" role="alert">{savedError}</p>}{visibleArticles.length ? <div className="featured-grid">{visibleArticles.map((article) => <article className="article-card" key={article.id}><div className="article-card-top"><Link className="topic-label" href={`/topics/${article.topicSlug || ''}`}>{article.topic}</Link><button className="button button-outline" disabled={pendingSavedRemoval !== null} onClick={() => void removeSavedArticle(article)}>{pendingSavedRemoval === article.slug ? 'Removing…' : 'Remove'}</button></div><h3><Link href={`/articles/${article.slug}`}>{article.title}</Link></h3><p className="article-summary">{article.summary}</p><span>{article.author} · {dateLabel(article.updatedAt)}</span></article>)}</div> : <div className="empty-state"><h3>No saved articles yet</h3><p>Bookmark an article to find it here later.</p><Link href="/explore">Explore articles</Link></div>}</>
   }
   if (page === 'history-compare') {
     const comparison = data as Extract<ApiPayload, { before: { id: string } }> | undefined

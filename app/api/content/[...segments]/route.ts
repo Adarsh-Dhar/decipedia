@@ -116,6 +116,10 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
 }
 
 const markReadSchema = z.object({ read: z.boolean() }).strict()
+const contributorLinkSchema = z.object({
+  username: z.string().trim().min(1).max(80),
+  claimToken: z.string().min(16).max(256),
+}).strict()
 
 export async function PATCH(request: NextRequest, context: { params: Promise<{ segments: string[] }> }) {
   try {
@@ -146,6 +150,12 @@ export async function POST(request: NextRequest, context: { params: Promise<{ se
       if (!input.success) return apiError(new ApiClientError('The submitted transaction details are invalid.', 400))
       const result = await authenticatedApi.publications.submit(segments[1], input.data, request.signal)
       return NextResponse.json(result, { status: 202, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'contributor-link' && segments.length === 2) {
+      const input = contributorLinkSchema.safeParse(await requestJson(request))
+      if (!input.success) return apiError(new ApiClientError('The contributor link request is invalid.', 400))
+      const result = await authenticatedApi.me.linkContributor(input.data, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
     }
     if (segments[0] !== 'me' || segments[1] !== 'notifications' || segments[2] !== 'read-all' || segments.length !== 3) return apiError(new ApiClientError('The requested content resource does not exist.', 404))
     const result = await authenticatedApi.me.markAllNotificationsRead(request.signal)

@@ -10,6 +10,7 @@ import {
   submitPublicationRequestSchema,
   articlePageSchema,
   contributorDetailSchema,
+  contributorLinkResponseSchema,
   contributorPageSchema,
   healthSchema,
   contributionPageSchema,
@@ -107,6 +108,8 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
         const schema = z.object({ updatedCount: z.number().int().nonnegative() }).strict()
         return post('me/notifications/read-all', schema, undefined, signal)
       },
+      linkContributor: (input: { username: string; claimToken: string }, signal?: AbortSignal) =>
+        post('me/contributor-link', contributorLinkResponseSchema, input, signal),
     },
   }
 }

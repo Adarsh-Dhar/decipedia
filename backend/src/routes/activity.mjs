@@ -16,7 +16,7 @@ export async function handle(ctx) {
     status: 200,
     body: await services.activity.list({
       type,
-      actor: optionalParam(searchParams, 'actor', 80),
+      actorUsername: optionalParam(searchParams, 'actor', 80),
       articleSlug: optionalParam(searchParams, 'articleSlug', 160),
       cursor: optionalParam(searchParams, 'cursor', 2048),
       limit: parseLimit(searchParams),

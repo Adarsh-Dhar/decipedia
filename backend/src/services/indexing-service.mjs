@@ -111,6 +111,12 @@ export async function publishArticleRevision(client, {
 // confirmation on the immutable revision (verification columns are the only
 // mutable fields), emits a 'revision-published' activity event and notifies
 // the author when their account is linked.
+//
+// Idempotent: 'verified' is terminal — a repeated confirmation for an
+// already-verified revision returns the existing state without inserting
+// duplicate events or notifications. Concurrent retries are additionally
+// protected by the activity_events_revision_published_uq and
+// notifications_source_event_uq unique indexes.
 export async function recordChainConfirmation(client, { revisionId, transactionHash, verificationStatus = 'verified' }) {
   if (!['verified', 'failed'].includes(verificationStatus)) {
     throw new Error('verificationStatus must be verified or failed.')
@@ -118,9 +124,10 @@ export async function recordChainConfirmation(client, { revisionId, transactionH
   if (typeof transactionHash !== 'string' || transactionHash.trim().length === 0 || transactionHash.length > 200) {
     throw new Error('A transaction hash is required.')
   }
+  const txHash = transactionHash.trim()
 
   const revision = await client.query(
-    `select rv.id, rv.article_id, rv.title, rv.verification_status, a.slug as article_slug,
+    `select rv.id, rv.article_id, rv.title, rv.verification_status, rv.transaction_hash, a.slug as article_slug,
             rv.author_id, c.auth_user_id
        from content.article_revisions rv
        join content.articles a on a.id = rv.article_id
@@ -131,18 +138,40 @@ export async function recordChainConfirmation(client, { revisionId, transactionH
   const row = revision.rows[0]
   if (!row) return null
 
+  // A verified revision is final: indexer retries must not re-emit events,
+  // re-notify, or overwrite the recorded transaction hash.
+  if (row.verification_status === 'verified') {
+    const existing = await client.query(
+      `select id from content.activity_events
+        where revision_id = $1::uuid and type = 'revision-published'
+        order by created_at desc limit 1`,
+      [revisionId],
+    )
+    return { revisionId, eventId: existing.rows[0]?.id || null, verificationStatus: 'verified', alreadyConfirmed: true }
+  }
+  // Same failed confirmation retried: nothing to change.
+  if (row.verification_status === 'failed' && row.transaction_hash === txHash) {
+    const existing = await client.query(
+      `select id from content.activity_events
+        where revision_id = $1::uuid and type = 'revision-published'
+        order by created_at desc limit 1`,
+      [revisionId],
+    )
+    return { revisionId, eventId: existing.rows[0]?.id || null, verificationStatus: 'failed', alreadyConfirmed: true }
+  }
+
   await client.query(
     `update content.article_revisions
         set verification_status = $2, transaction_hash = $3
       where id = $1::uuid`,
-    [revisionId, verificationStatus, transactionHash.trim()],
+    [revisionId, verificationStatus, txHash],
   )
 
   // activity_events.actor_id is NOT NULL; revisions whose author was removed
   // still get their verification columns updated but emit no event.
   if (!row.author_id) return { revisionId, eventId: null, verificationStatus }
 
-  const eventId = await insertActivityEvent(client, {
+  const eventId = await insertConfirmationEvent(client, {
     type: 'revision-published',
     actorId: row.author_id,
     articleId: row.article_id,
@@ -150,12 +179,12 @@ export async function recordChainConfirmation(client, { revisionId, transactionH
     summary: verificationStatus === 'verified'
       ? `"${row.title}" confirmed on-chain`
       : `On-chain verification failed for "${row.title}"`,
-    transactionHash: transactionHash.trim(),
+    transactionHash: txHash,
     verificationStatus,
   })
 
-  if (verificationStatus === 'verified' && row.auth_user_id) {
-    await createNotification(client, {
+  if (verificationStatus === 'verified' && row.auth_user_id && eventId) {
+    await insertConfirmationNotification(client, {
       recipientUserId: row.auth_user_id,
       title: 'Article verified',
       body: `"${row.title}" was verified on-chain.`,
@@ -165,4 +194,32 @@ export async function recordChainConfirmation(client, { revisionId, transactionH
   }
 
   return { revisionId, eventId, verificationStatus }
+}
+
+// Inserts the confirmation activity event, tolerating a concurrent retry that
+// already committed the single allowed 'revision-published' event for this
+// revision (unique index activity_events_revision_published_uq).
+async function insertConfirmationEvent(client, event) {
+  try {
+    return await insertActivityEvent(client, event)
+  } catch (error) {
+    if (error?.code !== '23505') throw error
+    const existing = await client.query(
+      `select id from content.activity_events
+        where revision_id = $1::uuid and type = 'revision-published'
+        order by created_at desc limit 1`,
+      [event.revisionId],
+    )
+    return existing.rows[0]?.id || null
+  }
+}
+
+// Inserts the author notification, tolerating the
+// notifications_source_event_uq unique index on concurrent retries.
+async function insertConfirmationNotification(client, notification) {
+  try {
+    await createNotification(client, notification)
+  } catch (error) {
+    if (error?.code !== '23505') throw error
+  }
 }

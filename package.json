@@ -13,7 +13,10 @@
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
     "backend:dev": "pnpm --filter @decipedia/backend dev",
-    "backend:test": "pnpm --filter @decipedia/backend test"
+    "backend:test": "pnpm --filter @decipedia/backend test",
+    "gno:fmt": "cd decipedia-gno && gno fmt ./...",
+    "gno:test": "cd decipedia-gno && gno test -v ./...",
+    "gno:local": "node scripts/gno-local.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.5.0",

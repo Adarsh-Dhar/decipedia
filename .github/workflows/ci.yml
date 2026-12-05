@@ -41,3 +41,137 @@ jobs:
           NEXT_PUBLIC_CONTENT_MODE=demo \
           NEXT_PUBLIC_ACCOUNT_MODE=local \
           pnpm build
+
+  backend-db:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: decipedia_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d decipedia_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.3.4
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Stub Supabase auth schema and apply migrations
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/decipedia_test
+        run: |
+          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          create schema if not exists auth;
+          do $$
+          begin
+            if not exists (select 1 from pg_roles where rolname = 'anon') then
+              create role anon nologin;
+            end if;
+            if not exists (select 1 from pg_roles where rolname = 'authenticated') then
+              create role authenticated nologin;
+            end if;
+          end $$;
+          create table if not exists auth.users (
+            id uuid primary key default gen_random_uuid(),
+            instance_id uuid,
+            aud text,
+            role text,
+            email text,
+            encrypted_password text,
+            email_confirmed_at timestamptz,
+            created_at timestamptz not null default now(),
+            updated_at timestamptz not null default now(),
+            raw_user_meta_data jsonb not null default '{}'::jsonb,
+            raw_app_meta_data jsonb not null default '{}'::jsonb
+          );
+          create or replace function auth.uid() returns uuid
+            language sql stable as $$ select null::uuid $$;
+          SQL
+          for migration in supabase/migrations/*.sql; do
+            echo "Applying $migration"
+            psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f "$migration"
+          done
+
+      - name: Backend tests including DB-backed content API suite
+        env:
+          DECIPEDIA_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/decipedia_test
+        run: pnpm backend:test
+
+  e2e:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.3.4
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Set up Supabase CLI
+        uses: supabase/setup-cli@v1
+
+      - name: Start local Supabase
+        run: supabase start
+
+      - name: Generate .env.e2e from local Supabase
+        run: |
+          supabase status -o env > supabase-status.env
+          set -a
+          . ./supabase-status.env
+          set +a
+          publishable_key="${PUBLISHABLE_KEY:-$ANON_KEY}"
+          {
+            echo "NEXT_PUBLIC_SUPABASE_URL=$API_URL"
+            echo "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=$publishable_key"
+            echo "PLAYWRIGHT_BASE_URL=http://127.0.0.1:3100"
+            echo "MAILPIT_URL=${INBUCKET_URL:-http://127.0.0.1:54324}"
+            echo "DATABASE_URL=$DB_URL"
+            echo "BACKEND_API_URL=http://127.0.0.1:4100/v1"
+          } > .env.e2e
+
+      - name: Import starter content for API-mode e2e
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+        run: node backend/scripts/import-content.mjs
+
+      - name: Install Playwright browsers
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run demo-mode e2e tests
+        run: pnpm test:e2e
+
+      - name: Run API-mode e2e tests
+        env:
+          E2E_CONTENT_MODE: api
+        run: pnpm test:e2e

@@ -478,6 +478,13 @@ suite('content API (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
       assert.ok(body.items.some((item) => item.articleSlug === 'test-article-one' && item.type === 'article-created'))
       const filtered = await json('/v1/activity?type=article-updated&actor=test-maya')
       assert.ok(filtered.body.items.every((item) => item.type === 'article-updated'))
+      assert.ok(filtered.body.items.every((item) => item.actorUsername === 'test-maya'))
+      assert.ok(filtered.body.items.length >= 1)
+      const byActor = await json('/v1/activity?actor=test-maya&limit=50')
+      assert.ok(byActor.body.items.length >= 1)
+      assert.ok(byActor.body.items.every((item) => item.actorUsername === 'test-maya'))
+      const otherActor = await json('/v1/activity?actor=nobody-matches')
+      assert.equal(otherActor.body.items.length, 0)
       const bySlug = await json('/v1/activity?articleSlug=test-article-one')
       assert.ok(bySlug.body.items.every((item) => item.articleSlug === 'test-article-one'))
       assert.equal((await json('/v1/activity?type=bogus')).status, 400)
@@ -697,6 +704,63 @@ suite('content API (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
           [published.articleId],
         )
         assert.equal(searchDoc.rows.length, 1)
+
+        await client.query('commit')
+      } catch (error) {
+        await client.query('rollback').catch(() => {})
+        throw error
+      } finally {
+        client.release()
+      }
+    })
+
+    it('is idempotent when the indexer retries a confirmation', async () => {
+      const client = await pool.connect()
+      try {
+        await client.query('begin')
+        const published = await publishArticleRevision(client, {
+          slug: 'test-indexed-idempotent',
+          title: 'Test Idempotent Probe',
+          summary: 'Idempotency probe summary.',
+          topicId: seeded.topicId,
+          topicName: 'Test Crypto',
+          tags: ['probe'],
+          content: '# Test Idempotent Probe\n\nIdempotent probe content body.',
+          references: [],
+          authorId: seeded.contributorId,
+          revisionSummary: 'Idempotency probe revision',
+        })
+
+        const first = await recordChainConfirmation(client, {
+          revisionId: published.revisionId,
+          transactionHash: 'g1idempotentprobe',
+        })
+        const second = await recordChainConfirmation(client, {
+          revisionId: published.revisionId,
+          transactionHash: 'g1idempotentprobe',
+        })
+        assert.equal(second.alreadyConfirmed, true)
+        assert.equal(second.eventId, first.eventId)
+
+        const events = await client.query(
+          `select id from content.activity_events
+            where revision_id = $1 and type = 'revision-published'`,
+          [published.revisionId],
+        )
+        assert.equal(events.rows.length, 1)
+
+        const notes = await client.query(
+          `select id from content.notifications where source_event_id = $1`,
+          [first.eventId],
+        )
+        assert.equal(notes.rows.length, 1)
+
+        const revision = await client.query(
+          `select verification_status, transaction_hash from content.article_revisions where id = $1`,
+          [published.revisionId],
+        )
+        assert.equal(revision.rows[0].verification_status, 'verified')
+        assert.equal(revision.rows[0].transaction_hash, 'g1idempotentprobe')
 
         await client.query('commit')
       } catch (error) {

@@ -78,6 +78,7 @@ export const contributorSchema = z.object({
 }).strict()
 export const contributorPageSchema = z.object({ items: z.array(contributorSchema), ...pageFields }).strict()
 export const contributorDetailSchema = z.object({ contributor: contributorSchema, recentArticles: z.array(articleSummarySchema).optional() }).strict()
+export const contributorLinkResponseSchema = z.object({ contributor: contributorSchema }).strict()
 
 export const searchHitSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('article'), article: articleSummarySchema }).strict(),
