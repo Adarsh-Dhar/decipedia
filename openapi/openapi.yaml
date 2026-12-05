@@ -704,11 +704,11 @@ paths:
       operationId: preparePublication
       summary: Prepare a new article or article revision for wallet publication
       description: |
-        PROPOSED WORKFLOW. The backend validates and stores the proposed content,
-        computes the canonical content hash, and returns an opaque GnoConnect-compatible
-        transaction link. The backend must construct the link from the actual deployed
-        realm and approved function arguments. This specification intentionally does
-        not invent realm paths, function names, or argument schemas.
+        The backend validates the proposed content, freezes it in a private
+        publication intent, computes the canonical content hash, and returns the
+        exact Gno `PublishArticle` contract call for a direct wallet adapter
+        such as Adena. The realm derives the publisher from the signing wallet;
+        callers do not supply an author argument.
 
         The backend must not mark the article or revision published at this step.
       security:
@@ -763,7 +763,7 @@ paths:
             schema:
               $ref: '#/components/schemas/SubmitPublicationRequest'
       responses:
-        '202':
+        '200':
           description: Transaction hash accepted for verification/indexing.
           content:
             application/json:
@@ -1502,7 +1502,7 @@ components:
     PreparePublicationRequest:
       type: object
       additionalProperties: false
-      required: [kind, article]
+      required: [kind, article, idempotencyKey]
       properties:
         kind:
           type: string
@@ -1545,16 +1545,25 @@ components:
         transaction:
           type: object
           additionalProperties: false
-          required: [chainId, realmPath, txLink]
+          required: [chainId, rpcUrl, realmPath, functionName, args, memo]
           properties:
             chainId:
               type: string
-            realmPath:
-              type: string
-            txLink:
+            rpcUrl:
               type: string
               format: uri
-              description: Opaque GnoConnect-compatible transaction link generated using the actual deployed realm/function specification.
+            realmPath:
+              type: string
+            functionName:
+              type: string
+              const: PublishArticle
+            args:
+              type: array
+              items:
+                type: string
+              description: Ordered PublishArticle arguments; the publisher is derived from the signing wallet and is not an argument.
+            memo:
+              type: string
         expiresAt:
           type: string
           format: date-time

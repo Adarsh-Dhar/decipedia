@@ -19,6 +19,37 @@ export class GnoRpcError extends Error {
   }
 }
 
+export function decodeAbciResponseData(response) {
+  if (response == null || typeof response !== 'object') return null
+  const candidates = [
+    response.result?.response?.ResponseBase?.Data,
+    response.result?.ResponseBase?.Data,
+    response.response?.ResponseBase?.Data,
+    response.ResponseBase?.Data,
+    response.result?.response?.Value,
+    response.result?.Value,
+    response.value,
+    response.data,
+  ]
+  for (const candidate of candidates) {
+    if (candidate == null) continue
+    if (typeof candidate === 'object') return candidate
+    if (typeof candidate !== 'string' || candidate.length === 0) continue
+    const trimmed = candidate.trim()
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try { return JSON.parse(trimmed) } catch { /* fall through to base64 */ }
+    }
+    try {
+      const decoded = Buffer.from(trimmed, 'base64').toString('utf8')
+      if (decoded.trim().startsWith('{') || decoded.trim().startsWith('[')) return JSON.parse(decoded)
+      return decoded
+    } catch {
+      return trimmed
+    }
+  }
+  return null
+}
+
 export function createGnoRpcClient({ rpcUrl, fetchImpl = fetch, timeoutMs = 10_000 } = {}) {
   if (typeof rpcUrl !== 'string' || !/^https?:\/\//.test(rpcUrl)) {
     throw new Error('GNO_RPC_URL must be an http(s) URL.')
@@ -52,7 +83,16 @@ export function createGnoRpcClient({ rpcUrl, fetchImpl = fetch, timeoutMs = 10_0
       if (typeof hash !== 'string' || hash.trim().length === 0) {
         throw new Error('A transaction hash is required.')
       }
-      return getJson(`/tx?hash=${encodeURIComponent(hash.trim())}`)
+      let value = hash.trim()
+      if (/^[0-9a-f]{64}$/i.test(value)) value = `0x${value.toLowerCase()}`
+      else if (!value.startsWith('0x') && !value.startsWith('"')) value = `"${value}"`
+      const url = new URL('/tx', base)
+      url.searchParams.set('hash', value)
+      const body = await getJson(url.pathname + url.search)
+      // A JSON-RPC error (for example -32603 "Could not find tx result") means
+      // the transaction is not indexed yet, not that the lookup failed.
+      if (body && typeof body === 'object' && body.error) return null
+      return body
     },
 
     // Queries realm state at `path` (e.g. the deployed article realm path).
@@ -62,6 +102,20 @@ export function createGnoRpcClient({ rpcUrl, fetchImpl = fetch, timeoutMs = 10_0
         throw new Error('A state query path is required.')
       }
       return getJson(`/abci_query?path=${encodeURIComponent(path.trim())}`)
+    },
+
+    // Runs the realm's Render("") through vm/qrender. The ABCI response carries
+    // the rendered bytes base64-encoded in ResponseBase.Data.
+    async renderRealm(pkgPath, renderPath = '') {
+      if (typeof pkgPath !== 'string' || pkgPath.trim().length === 0) {
+        throw new Error('A realm package path is required.')
+      }
+      const data = Buffer.from(`${pkgPath.trim()}:${renderPath || ''}`, 'utf8').toString('base64')
+      const url = new URL('/abci_query', base)
+      url.searchParams.set('path', 'vm/qrender')
+      url.searchParams.set('data', data)
+      const response = await getJson(url.pathname + url.search)
+      return decodeAbciResponseData(response)
     },
   }
 }

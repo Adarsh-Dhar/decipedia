@@ -6,8 +6,8 @@ import { createHash } from 'node:crypto'
 //   { title, summary, topic, tags, content, references }
 //
 // Normalization rules (v1):
-//   - Strings are NFC-normalized and trimmed; internal whitespace is preserved.
-//   - Line endings are normalized to LF (\n) before hashing.
+//   - Strings are NFC-normalized and trimmed; line endings are normalized to
+//     LF (\n) before hashing.
 //   - Tags and references are sorted lexicographically (UTF-16 code unit order)
 //     and deduplicated, so ordering does not change the hash.
 //   - The object is serialized with JSON.stringify (no extra whitespace).
@@ -20,8 +20,8 @@ export const CONTENT_HASH_VERSION = 'decipedia-content-hash/v1'
 
 function normalizeText(value) {
   return String(value ?? '')
-    .normalize('NFC')
     .replace(/\r\n?/g, '\n')
+    .normalize('NFC')
     .trim()
 }
 

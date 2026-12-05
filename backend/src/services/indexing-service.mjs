@@ -2,6 +2,8 @@ import { hashArticleContent } from '../content-hash.mjs'
 import { insertActivityEvent } from '../repositories/activity-repository.mjs'
 import { createNotification } from '../repositories/notification-repository.mjs'
 import { upsertSearchDocument } from '../repositories/search-repository.mjs'
+import { findTopicBySlugOrName, createTopic } from '../repositories/topic-repository.mjs'
+import { markPublicationIntentConfirmed } from '../repositories/publication-repository.mjs'
 
 // Centralized publication/indexing pipeline.
 //
@@ -104,6 +106,107 @@ export async function publishArticleRevision(client, {
   })
 
   return { articleId, revisionId, revisionNumber, contentHash, eventId, created }
+}
+
+function topicSlugFor(name) {
+  const slug = String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 120)
+    .replace(/-+$/g, '')
+  return slug || 'topic'
+}
+
+async function resolveTopicForSnapshot(client, snapshot) {
+  if (snapshot.topicId) {
+    const existing = await client.query(`select id, name from content.topics where id = $1::uuid limit 1`, [snapshot.topicId])
+    if (existing.rows[0]) return existing.rows[0]
+  }
+  const topicName = snapshot.article?.topic || 'General'
+  const found = await findTopicBySlugOrName(client, topicName)
+  if (found) return found
+  return createTopic(client, { slug: topicSlugFor(topicName), name: topicName })
+}
+
+async function revisionByArticleAndHash(client, articleId, contentHash) {
+  const result = await client.query(
+    `select id, revision_number, verification_status from content.article_revisions
+      where article_id = $1::uuid and content_hash = $2 limit 1`,
+    [articleId, contentHash],
+  )
+  return result.rows[0] || null
+}
+
+// Atomically publishes a chain-verified publication intent. The caller must
+// already have run verifyPublicationTransaction successfully; this function
+// trusts only the frozen intent snapshot and the verified on-chain revision.
+export async function publishConfirmedPublication(client, { intent, transactionHash }) {
+  const locked = await client.query(
+    `select id, status, slug, snapshot, content_hash as "contentHash",
+            expected_wallet_address as "expectedWalletAddress",
+            expected_revision_number as "expectedRevisionNumber",
+            contributor_id as "contributorId", chain_id as "chainId",
+            article_id as "articleId", revision_id as "revisionId"
+       from content.publication_intents
+      where id = $1::uuid
+      for update`,
+    [intent.id],
+  )
+  const current = locked.rows[0]
+  if (!current) throw new Error('Publication intent not found.')
+  if (current.status === 'confirmed') {
+    return { alreadyConfirmed: true, articleId: current.articleId, revisionId: current.revisionId }
+  }
+  if (!['submitted', 'indexing'].includes(current.status)) {
+    throw new Error(`Publication intent is ${current.status}, not ready for indexing.`)
+  }
+
+  const snapshot = current.snapshot || {}
+  const articleSnapshot = snapshot.article || {}
+  const topic = await resolveTopicForSnapshot(client, snapshot)
+  const published = await publishArticleRevision(client, {
+    slug: current.slug,
+    title: articleSnapshot.title,
+    summary: articleSnapshot.summary,
+    topicId: topic.id,
+    topicName: articleSnapshot.topic || topic.name,
+    tags: articleSnapshot.tags || [],
+    content: articleSnapshot.content,
+    references: articleSnapshot.references || [],
+    authorId: current.contributorId,
+    revisionSummary: snapshot.revisionSummary,
+  })
+
+  let articleId = published?.articleId
+  let revisionId = published?.revisionId
+  if (!published) {
+    const article = await findArticleBySlug(client, current.slug)
+    if (!article) throw new Error('Confirmed publication could not be matched to article state.')
+    articleId = article.id
+    const existing = await revisionByArticleAndHash(client, articleId, current.contentHash)
+    if (!existing) throw new Error('Confirmed content hash is missing from the article revisions.')
+    if (current.expectedRevisionNumber != null && Number(existing.revision_number) !== Number(current.expectedRevisionNumber)) {
+      throw new Error('Confirmed revision number does not match the publication intent.')
+    }
+    revisionId = existing.id
+  } else if (Number(published.revisionNumber) !== Number(current.expectedRevisionNumber)) {
+    throw new Error('Confirmed revision number does not match the publication intent.')
+  }
+
+  if (published && published.contentHash !== current.contentHash) {
+    throw new Error('Backend content hash does not match the publication intent.')
+  }
+
+  await recordChainConfirmation(client, {
+    revisionId,
+    transactionHash,
+    verificationStatus: 'verified',
+  })
+  await markPublicationIntentConfirmed(client, { id: current.id, articleId, revisionId })
+  return { articleId, revisionId, revisionNumber: published?.revisionNumber || null, contentHash: current.contentHash }
 }
 
 // Trusted indexer entry point. Call ONLY after the indexer has independently

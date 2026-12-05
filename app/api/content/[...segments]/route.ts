@@ -149,7 +149,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ se
       const input = submitPublicationRequestSchema.safeParse(await requestJson(request))
       if (!input.success) return apiError(new ApiClientError('The submitted transaction details are invalid.', 400))
       const result = await authenticatedApi.publications.submit(segments[1], input.data, request.signal)
-      return NextResponse.json(result, { status: 202, headers: { 'Cache-Control': 'private, no-store' } })
+      return NextResponse.json(result, { status: 200, headers: { 'Cache-Control': 'private, no-store' } })
     }
     if (segments[0] === 'me' && segments[1] === 'contributor-link' && segments.length === 2) {
       const input = contributorLinkSchema.safeParse(await requestJson(request))

@@ -7,6 +7,7 @@ import {
   transactionFailed,
   transactionSucceeded,
 } from '../src/indexer/confirmation-processor.mjs'
+import { verifyPublicationTransaction } from '../src/indexer/transaction-verifier.mjs'
 
 const HASH = 'a'.repeat(64)
 
@@ -20,8 +21,10 @@ describe('gno rpc client', () => {
     const rpc = createGnoRpcClient({ rpcUrl: 'https://gno.example/', fetchImpl })
     await rpc.getTransaction('tx hash/with spaces')
     await rpc.queryState('/r/decipedia/articles?slug=x')
-    assert.equal(calls[0], 'https://gno.example/tx?hash=tx%20hash%2Fwith%20spaces')
+    await rpc.renderRealm('gno.land/r/dev/articles')
+    assert.equal(calls[0], 'https://gno.example/tx?hash=%22tx+hash%2Fwith+spaces%22')
     assert.equal(calls[1], 'https://gno.example/abci_query?path=%2Fr%2Fdecipedia%2Farticles%3Fslug%3Dx')
+    assert.equal(calls[2], `https://gno.example/abci_query?path=vm%2Fqrender&data=${encodeURIComponent(Buffer.from('gno.land/r/dev/articles:', 'utf8').toString('base64'))}`)
   })
 
   it('throws GnoRpcError on non-2xx responses', async () => {
@@ -34,6 +37,18 @@ describe('gno rpc client', () => {
       assert.equal(error.status, 502)
       return true
     })
+  })
+
+  it('returns null for a JSON-RPC transaction lookup error', async () => {
+    const rpc = createGnoRpcClient({
+      rpcUrl: 'https://gno.example',
+      fetchImpl: async () => new Response(JSON.stringify({
+        jsonrpc: '2.0',
+        id: '',
+        error: { code: -32603, message: 'Could not find tx result for hash #abc' },
+      }), { status: 200 }),
+    })
+    assert.equal(await rpc.getTransaction('abc'), null)
   })
 
   it('rejects invalid configuration and arguments', async () => {
@@ -88,6 +103,82 @@ describe('evaluateConfirmation', () => {
     assert.equal(evaluateConfirmation({ tx: null, stateResponse: null, contentHash: HASH }), 'retry')
     assert.equal(evaluateConfirmation({ tx: {}, stateResponse: matchingState, contentHash: HASH }), 'retry')
     assert.equal(evaluateConfirmation({ tx: okTx, stateResponse: null, contentHash: HASH }), 'retry')
+  })
+})
+
+describe('verifyPublicationTransaction', () => {
+  const args = ['test-article', 'Title', 'Summary', 'Topic', 'a,b', 'https://a.example', '# Body']
+  const intent = {
+    id: 'publication-1',
+    slug: 'test-article',
+    contentHash: HASH,
+    expectedWalletAddress: 'g1publisher',
+    expectedRevisionNumber: 1,
+    chainId: 'dev',
+    realmPath: 'gno.land/r/dev/articles',
+    snapshot: { args, expectedPreviousHash: '' },
+  }
+  const tx = {
+    tx_result: { code: 0 },
+    tx: {
+      msg: [{
+        '@type': '/vm.m_call',
+        caller: 'g1publisher',
+        send: '',
+        pkg_path: 'gno.land/r/dev/articles',
+        func: 'PublishArticle',
+        args,
+      }],
+    },
+  }
+  const state = {
+    articles: [{
+      slug: 'test-article',
+      author: 'g1publisher',
+      currentRevision: 1,
+      revisions: [{ number: 1, author: 'g1publisher', title: 'Title', contentHash: HASH, previousContentHash: '', tags: ['a', 'b'], references: ['https://a.example'] }],
+    }],
+  }
+
+  it('confirms only a matching transaction and rendered revision', () => {
+    const result = verifyPublicationTransaction({ tx, intent, renderedState: state, realmPath: intent.realmPath, chainId: 'dev' })
+    assert.equal(result.status, 'confirmed')
+    assert.equal(result.revision.contentHash, HASH)
+  })
+
+  it('confirms a JSON-RPC tx envelope', () => {
+    const envelope = {
+      jsonrpc: '2.0',
+      id: '',
+      result: {
+        hash: 'hash',
+        height: '1',
+        index: 0,
+        tx_result: { code: 0 },
+        tx: { msg: [{ '@type': '/vm.m_call', caller: 'g1publisher', send: '', pkg_path: 'gno.land/r/dev/articles', func: 'PublishArticle', args }] },
+      },
+    }
+    const result = verifyPublicationTransaction({ tx: envelope, intent, renderedState: state, realmPath: intent.realmPath, chainId: 'dev' })
+    assert.equal(result.status, 'confirmed')
+  })
+
+  it('rejects signer, argument, and author mismatches', () => {
+    const wrongSigner = structuredClone(tx)
+    wrongSigner.tx.msg[0].caller = 'g1attacker'
+    assert.equal(verifyPublicationTransaction({ tx: wrongSigner, intent, renderedState: state, realmPath: intent.realmPath, chainId: 'dev' }).reason, 'SIGNER_MISMATCH')
+
+    const wrongArgs = structuredClone(tx)
+    wrongArgs.tx.msg[0].args = [...args.slice(0, -1), 'different']
+    assert.equal(verifyPublicationTransaction({ tx: wrongArgs, intent, renderedState: state, realmPath: intent.realmPath, chainId: 'dev' }).reason, 'ARGUMENTS_MISMATCH')
+
+    const wrongAuthor = structuredClone(state)
+    wrongAuthor.articles[0].revisions[0].author = 'g1attacker'
+    assert.equal(verifyPublicationTransaction({ tx, intent, renderedState: wrongAuthor, realmPath: intent.realmPath, chainId: 'dev' }).reason, 'AUTHOR_MISMATCH')
+  })
+
+  it('keeps missing transactions and absent revisions pending', () => {
+    assert.equal(verifyPublicationTransaction({ tx: null, intent, renderedState: state, realmPath: intent.realmPath, chainId: 'dev' }).status, 'pending')
+    assert.equal(verifyPublicationTransaction({ tx, intent, renderedState: { articles: [] }, realmPath: intent.realmPath, chainId: 'dev' }).status, 'pending')
   })
 })
 

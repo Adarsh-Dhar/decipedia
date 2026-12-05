@@ -143,7 +143,7 @@ export const preparePublicationRequestSchema = z.object({
   articleSlug: z.string().optional(),
   article: articleWriteInputSchema,
   revisionSummary: z.string().max(500).optional(),
-  idempotencyKey: z.string().min(8).max(160).optional(),
+  idempotencyKey: z.string().min(8).max(160),
 }).strict().superRefine((value, context) => {
   if (value.kind === 'article-revision' && !value.articleSlug) context.addIssue({ code: 'custom', path: ['articleSlug'], message: 'Required for article revisions.' })
   if (value.kind === 'article-revision' && !value.revisionSummary) context.addIssue({ code: 'custom', path: ['revisionSummary'], message: 'Required for article revisions.' })
@@ -153,7 +153,14 @@ export const preparedPublicationSchema = z.object({
   publicationId: z.string(),
   status: z.literal('awaiting-wallet'),
   contentHash: z.string(),
-  transaction: z.object({ chainId: z.string(), realmPath: z.string(), txLink: allowedTransactionUrl }).strict(),
+  transaction: z.object({
+    chainId: z.string().min(1),
+    rpcUrl: httpUrl,
+    realmPath: z.string().min(1),
+    functionName: z.literal('PublishArticle'),
+    args: z.array(z.string()),
+    memo: z.string(),
+  }).strict(),
   expiresAt: z.string().datetime({ offset: true }),
 }).strict()
 export const submitPublicationRequestSchema = z.object({ transactionHash: z.string().min(1), chainId: z.string().min(1) }).strict()
@@ -172,6 +179,8 @@ export const publicationStatusResponseSchema = z.object({
   updatedAt: z.string().datetime({ offset: true }),
 }).strict()
 
+export type PreparedPublication = z.infer<typeof preparedPublicationSchema>
+export type PublicationStatusResponse = z.infer<typeof publicationStatusResponseSchema>
 export type ApiArticle = z.infer<typeof articleSchema>
 export type ApiArticleSummary = z.infer<typeof articleSummarySchema>
 export type ApiTopic = z.infer<typeof topicSchema>

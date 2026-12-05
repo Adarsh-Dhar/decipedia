@@ -1,4 +1,11 @@
-import { recordChainConfirmation } from '../services/indexing-service.mjs'
+import { recordChainConfirmation, publishConfirmedPublication } from '../services/indexing-service.mjs'
+import { verifyPublicationTransaction } from './transaction-verifier.mjs'
+import {
+  listSubmittedPublicationIntents,
+  markPublicationIntentExpired,
+  markPublicationIntentFailed,
+  markPublicationIntentIndexing,
+} from '../repositories/publication-repository.mjs'
 
 // Chain confirmation processor.
 //
@@ -22,7 +29,16 @@ import { recordChainConfirmation } from '../services/indexing-service.mjs'
 // requires the revision's content_hash to appear in the queried state value.
 
 function txResultCandidates(tx) {
-  return [tx?.tx_result, tx?.TxResult, tx?.result, tx?.txResult, tx]
+  return [
+    tx?.tx_result,
+    tx?.TxResult,
+    tx?.result?.tx_result,
+    tx?.result?.TxResult,
+    tx?.result?.result,
+    tx?.result,
+    tx?.txResult,
+    tx,
+  ]
 }
 
 // True only when the node explicitly reports the transaction failed
@@ -33,7 +49,8 @@ export function transactionFailed(tx) {
   for (const candidate of txResultCandidates(tx)) {
     if (candidate && typeof candidate === 'object') {
       const code = candidate.code ?? candidate.Code ?? candidate.result?.code
-      if (typeof code === 'number') return code !== 0
+      const numeric = typeof code === 'number' ? code : typeof code === 'string' && code.trim() !== '' ? Number(code) : NaN
+      if (Number.isFinite(numeric)) return numeric !== 0
       if (candidate.error || candidate.Error) return true
     }
   }
@@ -46,7 +63,8 @@ export function transactionSucceeded(tx) {
   for (const candidate of txResultCandidates(tx)) {
     if (candidate && typeof candidate === 'object') {
       const code = candidate.code ?? candidate.Code ?? candidate.result?.code
-      if (typeof code === 'number') return code === 0
+      const numeric = typeof code === 'number' ? code : typeof code === 'string' && code.trim() !== '' ? Number(code) : NaN
+      if (Number.isFinite(numeric)) return numeric === 0
       if (candidate.error || candidate.Error) return false
     }
   }
@@ -140,6 +158,84 @@ export async function processPendingConfirmations(client, {
     } catch (error) {
       summary.failed += 1
       console.error(`indexer: confirmation failed for revision ${row.revisionId}:`, error?.message || error)
+    }
+  }
+
+  return summary
+}
+
+// Publication-intent processor. This is the Phase 2 trusted path: it only
+// marks content verified after independently checking the transaction message,
+// signer, realm path, function, arguments, execution result and Render() state.
+export async function processPublicationIntents(db, {
+  rpc,
+  realmPath,
+  chainId,
+  limit = 25,
+}) {
+  if (!rpc || typeof rpc.getTransaction !== 'function' || typeof rpc.renderRealm !== 'function') {
+    throw new Error('A Gno RPC client with getTransaction and renderRealm is required.')
+  }
+  if (typeof db.query !== 'function') throw new Error('A database query interface is required.')
+
+  const intents = await listSubmittedPublicationIntents(db, { limit })
+  const summary = { scanned: intents.length, confirmed: 0, rejected: 0, retried: 0, failed: 0, expired: 0 }
+
+  for (const intent of intents) {
+    if (new Date(intent.expiresAt).getTime() <= Date.now()) {
+      await markPublicationIntentExpired(db, intent.id)
+      summary.expired += 1
+      continue
+    }
+
+    await markPublicationIntentIndexing(db, intent.id)
+
+    let tx = null
+    try {
+      tx = await rpc.getTransaction(intent.transactionHash)
+    } catch {
+      summary.retried += 1
+      continue
+    }
+    if (tx == null) {
+      summary.retried += 1
+      continue
+    }
+
+    let renderedState = null
+    try {
+      renderedState = await rpc.renderRealm(intent.realmPath || realmPath)
+    } catch {
+      renderedState = null
+    }
+
+    const verification = verifyPublicationTransaction({
+      tx,
+      intent,
+      renderedState,
+      realmPath,
+      chainId,
+    })
+
+    try {
+      if (verification.status === 'confirmed') {
+        const run = typeof db.withTransaction === 'function'
+          ? db.withTransaction
+          : async (callback) => callback(db)
+        await run(async (client) => publishConfirmedPublication(client, {
+          intent,
+          transactionHash: intent.transactionHash,
+        }))
+        summary.confirmed += 1
+      } else if (verification.status === 'failed') {
+        await markPublicationIntentFailed(db, { id: intent.id, reason: verification.reason })
+        summary.rejected += 1
+      } else {
+        summary.retried += 1
+      }
+    } catch (error) {
+      summary.failed += 1
+      console.error(`indexer: publication ${intent.id} failed:`, error?.message || error)
     }
   }
 

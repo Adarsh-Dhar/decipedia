@@ -175,7 +175,7 @@ describe('Supabase ES256 access-token verification', () => {
     }
   })
 
-  it('keeps the unimplemented publication workflow behind authentication', async () => {
+  it('keeps the publication workflow behind authentication', async () => {
     const routes = [
       ['POST', '/v1/publications/prepare'],
       ['POST', '/v1/publications/p-123/submission'],
@@ -185,7 +185,7 @@ describe('Supabase ES256 access-token verification', () => {
       await assertUnauthorized(path, { method })
       const token = await sign()
       const response = await request(path, { method, headers: { Authorization: `Bearer ${token}` } })
-      assert.equal(response.status, 501, `${method} ${path} should pass auth before the unimplemented data handler`)
+      assert.equal(response.status, 503, `${method} ${path} should pass auth before reporting the missing content database`)
     }
   })
 

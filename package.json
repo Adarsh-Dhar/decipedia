@@ -12,11 +12,13 @@
     "test:db": "npx --yes supabase test db",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
+    "test:e2e:staging": "playwright test --config=playwright.staging.config.ts",
     "backend:dev": "pnpm --filter @decipedia/backend dev",
     "backend:test": "pnpm --filter @decipedia/backend test",
     "gno:fmt": "cd decipedia-gno && gno fmt ./...",
     "gno:test": "cd decipedia-gno && gno test -v ./...",
-    "gno:local": "node scripts/gno-local.mjs"
+    "gno:local": "node scripts/gno-local.mjs",
+    "gno:benchmark": "node scripts/gno-gas-benchmark.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.5.0",

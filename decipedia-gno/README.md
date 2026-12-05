@@ -17,7 +17,6 @@ func PublishArticle(
     title string,           // required, <= 200 chars
     summary string,         // <= 1000 chars
     topic string,           // topic label recorded on the revision
-    author string,          // required, <= 120 chars — contributor id/address
     tagsArg string,         // comma-separated; order irrelevant to the hash
     referencesArg string,   // comma-separated URLs; order irrelevant
     content string,         // required Markdown body, <= 200000 chars
@@ -28,8 +27,9 @@ func PublishArticle(
 - Re-publishing byte-identical canonical content is a no-op (returns the same
   hash, no new revision).
 - Failure = panic → transaction reverts, no state written.
-- No contributor wallet signature is enforced on-chain; `author` is a
-  recorded label. Access control, if wanted, must be added before mainnet.
+- The publisher is derived from `cur.Previous().Address()`; callers cannot
+  supply an author identity. PublishArticle requires a direct user call, and
+  only the original article author may append revisions.
 
 ### Query functions (not MsgCall)
 
@@ -60,9 +60,12 @@ Article IDs = slugs. Revisions are never mutated or deleted after publish.
 sorted+deduped tags/references, SHA-256 hex. The indexer
 (`backend/src/indexer/confirmation-processor.mjs`) confirms a revision by
 finding this hash in the realm value returned by
-`abci_query?path=<realm-path>` (the `Render` output). Non-ASCII NFC
-normalization is NOT implemented in Gno — normalize content before hashing
-on either side if exotic Unicode is expected.
+`abci_query?path=<realm-path>` (the `Render` output). The realm does not run
+Unicode normalization itself; the Decipedia backend NFC-normalizes every
+string before hashing and sends those NFC-normalized arguments on-chain, so
+prepared publications match byte-for-byte. Direct realm callers must supply
+NFC-normalized text to reproduce the same hashes. Tag/reference ordering uses
+JavaScript-compatible UTF-16 code unit ordering.
 
 ## Local RPC
 
@@ -80,10 +83,19 @@ gnodev local
 ```
 
 The RPC is `http://127.0.0.1:26657`, chain ID `dev`, and the pre-funded local
-signer is `devtest` (`g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5`). The repo's
-defaults use port `36657` when the MCP-managed local node is running; set
+signer is `devtest` (`g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5`). No faucet is
+needed for this local node: `gnodev` pre-funds its local keybase at startup.
+The repo's defaults use port `36657` when the MCP-managed local node is running; set
 `GNO_RPC_URL` and `NEXT_PUBLIC_GNO_RPC_URL` to `http://127.0.0.1:26657` when
 using the direct `gnodev local` defaults.
+
+From the repository root, the wrapper uses the repo's standard ports and lets
+`gnodev` create or import the local development account. It reuses an already
+running local RPC, so starting it twice is safe:
+
+```bash
+pnpm gno:local
+```
 
 `gnodev` deploys the working directory automatically. To call the realm with
 the direct CLI:
@@ -96,7 +108,7 @@ gnokey maketx call \
   -chainid dev -remote http://127.0.0.1:26657 \
   devtest \
   local-smoke-test "Local Smoke Test" "Local RPC validation" Testing \
-  g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5 gno,local \
+  gno,local \
   https://example.com/local "# Local Smoke Test"
 ```
 
@@ -114,7 +126,7 @@ gnokey maketx addpkg gno.land/r/<your-g1-address>/articles \
 # 3. Publish a test revision:
 gnokey maketx call gno.land/r/<your-g1-address>/articles \
   PublishArticle "test-slug" "Test Title" "Summary" "Topic" \
-  "g1YOURADDRESS" "tag1,tag2" "https://example.com/ref" \
+  "tag1,tag2" "https://example.com/ref" \
   "# Test\n\nBody" \
   --gas-wanted 30000000 --gas-fee 1000000ugnot \
   --broadcast-mode block -chain-id onyx-1 -home ~/.gno
@@ -129,15 +141,52 @@ the expected content hash (compute it with
 
 ## Indexer wiring
 
+The trusted indexer (`backend/scripts/gno-indexer.mjs`) polls
+`content.publication_intents`, fetches each submitted transaction with
+`GET /tx?hash=...`, decodes the realm `Render()` state through `vm/qrender`,
+and confirms only when the signer, realm path, `PublishArticle` function,
+arguments, execution result, revision number and content hash all match the
+frozen intent.
+
 ```
 GNO_RPC_URL=https://rpc.onyx.testnets.gno.land:443
+GNO_CHAIN_ID=onyx-1
 GNO_REALM_PATH=gno.land/r/<your-g1-address>/articles
-GNO_INDEXER_STATE_PATH=            # defaults to realm path; Render output
-                                   # already contains every content hash
+GNO_INDEXER_INTERVAL_MS=15000
 ```
 
 ## Tests
 
 `articles_test.gno` covers publish/idempotency/hash-stability. Run with
 `gno test -v ./...` once the gno toolchain is installed (not run in this
-repo's CI).
+repo's CI). From the repository root, `pnpm gno:test` runs the same suite and
+CI runs it in a source-backed Gno toolchain job.
+
+## Local gas benchmark
+
+The default benchmark is local and does not need a faucet, testnet account, or
+live transaction. Start `pnpm gno:local` first, then run:
+
+```bash
+pnpm gno:benchmark
+```
+
+It uses the local `dev` chain and `gno.land/r/dev/articles` by default. The
+benchmark also needs a `gnokey` key name in the local keybase (`GNO_KEY`), so
+use the key name printed by your local node or set it explicitly. To benchmark
+a shared network later, override all four values:
+
+```bash
+GNO_CHAIN_ID=onyx-1 \
+GNO_RPC_URL=https://rpc.onyx.testnets.gno.land:443 \
+GNO_REALM_PATH=gno.land/r/<your-g1-address>/articles \
+GNO_KEY=<your-gnokey-name> \
+pnpm gno:benchmark
+```
+
+It measures 1KB, 5KB, 10KB, 25KB and 50KB Markdown payloads using
+`gnokey ... -simulate only`; it does not broadcast or mutate the realm.
+
+Shared networks such as Onyx are separate: they require a funded wallet for
+real deployment or publication. That is intentionally not part of the local
+setup.

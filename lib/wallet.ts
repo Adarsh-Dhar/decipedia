@@ -1,3 +1,5 @@
+export * from './wallet/index'
+
 export type NetworkInfo = { chainId: string; rpcUrl?: string; label: string }
 export type TransactionState = 'not-connected' | 'wrong-network' | 'ready' | 'awaiting-confirmation' | 'submitted' | 'pending' | 'confirmed' | 'failed' | 'rejected' | 'expired'
 export type TransactionResult = { state: TransactionState; hash?: string; explorerUrl?: string; message?: string }

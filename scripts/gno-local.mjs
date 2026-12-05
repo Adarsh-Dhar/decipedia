@@ -32,6 +32,7 @@ const installedBinary = join(homedir(), '.gno', 'bin', 'gnodev')
 const binary = existsSync(installedBinary) ? installedBinary : 'gnodev'
 const child = spawn(binary, [
   'local',
+  '-chain-id', 'dev',
   '-node-rpc-listener', `${rpcHost}:${rpcPort}`,
   '-web-listener', `${webHost}:${webPort}`,
 ], { cwd: join(process.cwd(), 'decipedia-gno'), stdio: 'inherit' })

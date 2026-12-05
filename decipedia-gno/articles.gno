@@ -29,11 +29,11 @@ type Article struct {
 var Articles = map[string]Article{}
 
 const (
-	maxSlugLength     = 160
-	maxTitleLength    = 200
-	maxSummaryLength  = 1000
-	maxAuthorLength   = 120
-	maxContentLength  = 200000
+	maxSlugLength          = 160
+	maxTitleLength         = 200
+	maxSummaryLength       = 1000
+	maxAuthorLength        = 120
+	maxContentLength       = 200000
 	maxRevisionsPerArticle = 10000
 )
 
@@ -53,15 +53,18 @@ func validSlug(slug string) bool {
 // PublishArticle creates an article or appends a new immutable revision.
 // It is a crossing function: call it via MsgCall.
 //
-//   slug          — lowercase URL-safe article slug (a-z, 0-9, hyphens)
-//   title         — revision title (required, <= 200 chars)
-//   summary       — short summary (<= 1000 chars)
-//   topic         — topic label recorded on the revision
-//   author        — contributor identifier recorded on-chain (gno address
-//                   or stable username chosen by the publisher)
-//   tagsArg       — comma-separated tags; order is irrelevant to the hash
-//   referencesArg — comma-separated reference URLs; order is irrelevant
-//   content       — full article body in Markdown (required, <= 200k chars)
+//	slug          — lowercase URL-safe article slug (a-z, 0-9, hyphens)
+//	title         — revision title (required, <= 200 chars)
+//	summary       — short summary (<= 1000 chars)
+//	topic         — topic label recorded on the revision
+//	tagsArg       — comma-separated tags; order is irrelevant to the hash
+//	referencesArg — comma-separated reference URLs; order is irrelevant
+//	content       — full article body in Markdown (required, <= 200k chars)
+//
+// The publisher is never an argument. PublishArticle requires a direct user
+// call and records cur.Previous().Address() as both the article creator and
+// the revision author. Only the creator may append a revision, matching the
+// backend publication policy.
 //
 // Returns the decipedia-content-hash/v1 content hash of the resulting
 // current revision. If the submitted snapshot hashes identically to the
@@ -69,8 +72,15 @@ func validSlug(slug string) bool {
 //
 // Failure is represented by a panic: the transaction reverts and no state
 // is written.
-func PublishArticle(cur realm, slug, title, summary, topic, author, tagsArg, referencesArg, content string) string {
-	return publishArticle(slug, title, summary, topic, author, tagsArg, referencesArg, content)
+func PublishArticle(cur realm, slug, title, summary, topic, tagsArg, referencesArg, content string) string {
+	if !cur.IsCurrent() {
+		panic("PublishArticle: invalid realm context")
+	}
+	caller := cur.Previous()
+	if !caller.IsUserCall() {
+		panic("PublishArticle: direct user call required")
+	}
+	return publishArticle(slug, title, summary, topic, caller.Address().String(), tagsArg, referencesArg, content)
 }
 
 // publishArticle holds the state transition so it can be unit-tested
@@ -106,6 +116,8 @@ func publishArticle(slug, title, summary, topic, author, tagsArg, referencesArg,
 	article, exists := Articles[slug]
 	if !exists {
 		article = Article{Slug: slug, Author: author, CurrentRevision: 0, Revisions: []Revision{}}
+	} else if article.Author != author {
+		panic("PublishArticle: only the original author may publish revisions")
 	}
 	if len(article.Revisions) >= maxRevisionsPerArticle {
 		panic("PublishArticle: article revision limit reached")

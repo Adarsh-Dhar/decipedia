@@ -53,13 +53,13 @@ export function optionalParam(searchParams, name, maxLength = 200) {
   return trimmed
 }
 
-export function readJsonBody(request) {
+export function readJsonBody(request, maxBytes = 64 * 1024) {
   return new Promise((resolve, reject) => {
     let data = ''
     let size = 0
     request.on('data', (chunk) => {
       size += chunk.length
-      if (size > 64 * 1024) {
+      if (size > maxBytes) {
         reject(badRequest('The request body is too large.'))
         request.destroy()
         return

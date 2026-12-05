@@ -15,6 +15,7 @@ import dotenv from 'dotenv'
 import pg from 'pg'
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+dotenv.config({ path: path.join(projectRoot, '.env'), quiet: true })
 dotenv.config({ path: path.join(projectRoot, '.env.development.local'), quiet: true })
 dotenv.config({ path: path.join(projectRoot, 'backend', '.env.local'), quiet: true, override: true })
 

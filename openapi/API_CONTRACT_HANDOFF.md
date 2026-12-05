@@ -50,19 +50,17 @@ Before generating frontend HTTP repositories, the backend owner must approve:
 12. Publication preparation/submission/indexing workflow.
 13. Actual deployed Gno realm path, exported functions, message/argument formats, chain ID and RPC endpoint.
 
-## Publication workflow proposal
+## Publication workflow
 
-The spec deliberately avoids inventing Gno realm function names or transaction arguments. It proposes:
+The implemented workflow is:
 
 1. Authenticated frontend calls `POST /v1/publications/prepare` with the proposed article/revision content.
-2. Backend validates content, stores pending content as appropriate, computes the canonical content hash and prepares an opaque GnoConnect transaction link using the actual realm specification.
-3. User reviews and approves the transaction in a supported wallet.
+2. Backend validates content, freezes a private publication intent, computes the canonical content hash, and returns the exact `PublishArticle` arguments for the configured realm.
+3. User reviews and approves the transaction through a direct wallet contract call (Adena is the first provider).
 4. Frontend submits the resulting transaction hash to `POST /v1/publications/{publicationId}/submission`.
-5. Backend/indexer independently verifies the transaction, expected realm/state transition and content hash.
+5. The independent indexer fetches the transaction and realm `Render()` state, verifies signer/realm/function/arguments/execution/hash, then atomically indexes the confirmed article and revision.
 6. Frontend polls `GET /v1/publications/{publicationId}` until the backend reports a final state.
 7. Only independently confirmed/indexed publications become visible as verified articles/revisions.
-
-The backend owner may replace this workflow if the deployed realm or indexer architecture requires a different approach.
 
 ## Frontend integration guidance
 

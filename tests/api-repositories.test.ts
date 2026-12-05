@@ -72,7 +72,7 @@ describe('HTTP repositories', () => {
       publicationId: 'publication-1',
       status: 'awaiting-wallet',
       contentHash: 'sha256:opaque-backend-hash',
-      transaction: { chainId: 'test-chain', realmPath: 'gno.land/r/example', txLink: 'https://wallet.example/tx/opaque' },
+      transaction: { chainId: 'dev', rpcUrl: 'http://127.0.0.1:36657', realmPath: 'gno.land/r/dev/articles', functionName: 'PublishArticle', args: ['clear-contracts', 'API contracts', 'Explicit boundaries help teams.', 'Developer Tools', 'APIs', '', 'A clear contract.'], memo: 'Decipedia:publication-1' },
       expiresAt: '2026-11-28T13:00:00Z',
     }, 201))
     vi.stubGlobal('fetch', fetchMock)
@@ -85,7 +85,7 @@ describe('HTTP repositories', () => {
     })
 
     expect(publication.status).toBe('awaiting-wallet')
-    expect(publication.transaction.txLink).toBe('https://wallet.example/tx/opaque')
+    expect(publication.transaction.realmPath).toBe('gno.land/r/dev/articles')
     expect(String(fetchMock.mock.calls[0][0])).toBe(`${baseUrl}publications/prepare`)
     expect(JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body))).not.toHaveProperty('realmFunction')
   })

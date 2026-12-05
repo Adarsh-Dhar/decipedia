@@ -34,5 +34,15 @@ services:
         value: authenticated
       - key: CORS_ALLOWED_ORIGINS
         sync: false
+      - key: GNO_CHAIN_ID
+        value: onyx-1
+      - key: GNO_RPC_URL
+        value: https://rpc.onyx.testnets.gno.land:443
+      - key: GNO_REALM_PATH
+        sync: false
+      - key: GNO_ARTICLE_REALM
+        sync: false
+      - key: GNO_TX_EXPLORER_URL
+        sync: false
       # Render injects PORT automatically; server.mjs reads PORT as a
       # fallback when BACKEND_PORT is unset.

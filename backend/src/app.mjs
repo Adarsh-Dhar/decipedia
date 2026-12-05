@@ -8,6 +8,7 @@ import * as searchRoutes from './routes/search.mjs'
 import * as revisionRoutes from './routes/revisions.mjs'
 import * as activityRoutes from './routes/activity.mjs'
 import * as meRoutes from './routes/me.mjs'
+import * as publicationRoutes from './routes/publications.mjs'
 import { createArticleService } from './services/article-service.mjs'
 import { createTopicService } from './services/topic-service.mjs'
 import { createContributorService } from './services/contributor-service.mjs'
@@ -15,12 +16,13 @@ import { createSearchService } from './services/search-service.mjs'
 import { createRevisionService } from './services/revision-service.mjs'
 import { createActivityService } from './services/activity-service.mjs'
 import { createNotificationService } from './services/notification-service.mjs'
+import { createPublicationService } from './services/publication-service.mjs'
 
 const API_VERSION = '0.1.0'
 const NO_STORE = { 'Cache-Control': 'no-store' }
 
 const PUBLIC_ROUTES = [articleRoutes, topicRoutes, contributorRoutes, searchRoutes, revisionRoutes, activityRoutes]
-const PRIVATE_ROUTES = [meRoutes]
+const PRIVATE_ROUTES = [meRoutes, publicationRoutes]
 
 function json(response, status, body, headers = {}) {
   response.writeHead(status, {
@@ -38,15 +40,7 @@ function isPrivateNamespace(pathname) {
   return pathname === '/v1/me' || pathname.startsWith('/v1/me/') || pathname === '/v1/publications' || pathname.startsWith('/v1/publications/')
 }
 
-function isUnimplementedPublicationRoute(method, pathname) {
-  return (
-    (method === 'POST' && pathname === '/v1/publications/prepare') ||
-    (method === 'POST' && /^\/v1\/publications\/[^/]+\/submission$/.test(pathname)) ||
-    (method === 'GET' && /^\/v1\/publications\/[^/]+$/.test(pathname))
-  )
-}
-
-export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = null }) {
+export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = null, publication = {} }) {
   if (typeof verifyAccessToken !== 'function') throw new Error('A Supabase access-token verifier is required.')
   const originAllowlist = new Set(allowedOrigins)
 
@@ -59,14 +53,13 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = n
         revisions: createRevisionService(db),
         activity: createActivityService(db),
         notifications: createNotificationService(db),
+        publications: publication.chainId && publication.rpcUrl && publication.realmPath
+          ? createPublicationService(db, publication)
+          : null,
       }
     : null
 
   async function dispatch(request, response, { method, pathname, searchParams, segments, identity, corsHeaders }) {
-    if (isUnimplementedPublicationRoute(method, pathname)) {
-      return json(response, 501, { error: { code: 'NOT_IMPLEMENTED', message: 'The publication workflow is not implemented yet.' } }, corsHeaders)
-    }
-
     if (!services) {
       throw serviceUnavailable('The content database is not configured.')
     }

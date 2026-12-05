@@ -7,6 +7,35 @@ on:
     branches: [main]
 
 jobs:
+  gno:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.3.4
+
+      - name: Install Gno toolchain
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/gnolang/gno/master/misc/install.sh -o /tmp/gno-install.sh
+          sh /tmp/gno-install.sh
+          git clone --depth 1 https://github.com/gnolang/gno.git .gno-source
+
+      - name: Test Gno realm
+        run: |
+          export PATH="$GITHUB_WORKSPACE/.gno/bin:$PATH"
+          export GNOROOT="$GITHUB_WORKSPACE/.gno-source"
+          pnpm gno:test
+
   frontend-backend:
     runs-on: ubuntu-latest
 
@@ -175,3 +204,38 @@ jobs:
         env:
           E2E_CONTENT_MODE: api
         run: pnpm test:e2e
+
+  staging-e2e:
+    runs-on: ubuntu-latest
+    env:
+      STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+      STAGING_API_URL: ${{ secrets.STAGING_API_URL }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.3.4
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright browser
+        if: env.STAGING_BASE_URL != ''
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run staging smoke E2E
+        if: env.STAGING_BASE_URL != ''
+        run: pnpm test:e2e:staging
+
+      - name: Explain skipped staging E2E
+        if: env.STAGING_BASE_URL == ''
+        run: echo 'STAGING_BASE_URL is not configured; staging E2E was skipped.'

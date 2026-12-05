@@ -3,6 +3,7 @@ package articles
 import (
 	"crypto/sha256"
 	"strings"
+	"unicode/utf16"
 )
 
 // Content hash — decipedia-content-hash/v1.
@@ -10,9 +11,9 @@ import (
 // This MUST stay byte-for-byte compatible with backend/src/content-hash.mjs:
 //   canonical JSON object with fixed key order
 //     {"title","summary","topic","tags","content","references"}
-//   strings trimmed with CRLF/CR normalized to LF (NFC normalization is a
-//     no-op for ASCII content; non-ASCII input should be normalized before
-//     submission — see README),
+//   strings NFC-normalized by the caller, trimmed with CRLF/CR normalized to
+//     LF (the realm does not run Unicode normalization itself; the backend
+//     prepares every transaction argument in NFC form),
 //   tags/references deduplicated and sorted,
 //   compact JSON serialization,
 //   SHA-256 over UTF-8, lowercase hex.
@@ -26,13 +27,26 @@ func normalizeText(value string) string {
 	return strings.TrimSpace(value)
 }
 
+// utf16Less compares strings by UTF-16 code units, matching JavaScript's
+// default Array.prototype.sort() ordering. This keeps Gno hashes identical
+// to backend hashes for non-ASCII tags and references.
+func utf16Less(a, b string) bool {
+	au := utf16.Encode([]rune(a))
+	bu := utf16.Encode([]rune(b))
+	for i := 0; i < len(au) && i < len(bu); i++ {
+		if au[i] != bu[i] {
+			return au[i] < bu[i]
+		}
+	}
+	return len(au) < len(bu)
+}
+
 // sortStrings is an insertion sort: dependency-free and correct for the
 // small tag/reference lists articles carry. Ordering matches JS .sort()
-// (UTF-16 code units) for ASCII; non-ASCII ordering may differ from the
-// backend and should be normalized before hashing on either side.
+// (UTF-16 code units), including non-ASCII values.
 func sortStrings(values []string) {
 	for i := 1; i < len(values); i++ {
-		for j := i; j > 0 && values[j] < values[j-1]; j-- {
+		for j := i; j > 0 && utf16Less(values[j], values[j-1]); j-- {
 			values[j], values[j-1] = values[j-1], values[j]
 		}
 	}

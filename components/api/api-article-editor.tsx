@@ -4,7 +4,16 @@ import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
 import useSWR from 'swr'
-import { articleWriteInputSchema, preparedPublicationSchema, type ApiArticle } from '@/lib/api-schemas'
+import {
+  articleWriteInputSchema,
+  preparedPublicationSchema,
+  publicationStatusResponseSchema,
+  type ApiArticle,
+  type PreparedPublication,
+  type PublicationStatusResponse,
+} from '@/lib/api-schemas'
+import { appConfig } from '@/lib/app-config'
+import { getWalletAdapter, type GnoWalletAccount } from '@/lib/wallet'
 import { getCurrentUser } from '@/lib/supabase/auth'
 import { listUserDrafts, saveUserDraft } from '@/lib/supabase/data'
 
@@ -23,6 +32,13 @@ async function fetchApiHealth(): Promise<ApiHealth> {
   return body as ApiHealth
 }
 
+async function fetchPublicationStatus(publicationId: string): Promise<PublicationStatusResponse> {
+  const response = await fetch(`/api/content/publications/${encodeURIComponent(publicationId)}`, { cache: 'no-store' })
+  const body = await response.json().catch(() => null)
+  if (!response.ok) throw new Error(body?.error?.message || 'Publication status could not be loaded.')
+  return publicationStatusResponseSchema.parse(body)
+}
+
 export function ApiArticleEditor({ slug }: { slug?: string }) {
   const searchParams = useSearchParams()
   const requestedDraft = searchParams.get('draft')
@@ -37,7 +53,9 @@ export function ApiArticleEditor({ slug }: { slug?: string }) {
   const [revisionSummary, setRevisionSummary] = useState('')
   const [preview, setPreview] = useState(false)
   const [notice, setNotice] = useState('')
-  const [prepared, setPrepared] = useState<unknown>(null)
+  const [prepared, setPrepared] = useState<PreparedPublication | null>(null)
+  const [publicationStatus, setPublicationStatus] = useState<PublicationStatusResponse | null>(null)
+  const [walletAccount, setWalletAccount] = useState<GnoWalletAccount | null>(null)
   const [busy, setBusy] = useState(false)
   const idempotencyKey = useMemo(() => crypto.randomUUID(), [title, summary, topic, tags, references, content, revisionSummary])
   const currentUser = useSWR('api-editor-current-user', getCurrentUser)
@@ -53,6 +71,7 @@ export function ApiArticleEditor({ slug }: { slug?: string }) {
   const updateArticleField = (setter: (value: string) => void, value: string) => {
     setter(value)
     setPrepared(null)
+    setPublicationStatus(null)
     setNotice('')
   }
 
@@ -66,6 +85,36 @@ export function ApiArticleEditor({ slug }: { slug?: string }) {
     setReferences(source.references.join('\n'))
     setContent(source.content)
   }, [article.data, draft])
+
+  useEffect(() => {
+    const publicationId = publicationStatus?.publicationId
+    const status = publicationStatus?.status
+    if (!publicationId || !status || !['awaiting-wallet', 'submitted', 'indexing'].includes(status)) return
+    let cancelled = false
+    const poll = async () => {
+      try {
+        const next = await fetchPublicationStatus(publicationId)
+        if (!cancelled) setPublicationStatus(next)
+      } catch {
+        // Keep the last known status; the next interval can retry.
+      }
+    }
+    const timer = window.setInterval(() => void poll(), 4000)
+    void poll()
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [publicationStatus?.publicationId, publicationStatus?.status])
+
+  useEffect(() => {
+    if (publicationStatus?.status === 'confirmed') {
+      setNotice('Publication confirmed on-chain and indexed by Decipedia.')
+      if (slug) void article.mutate()
+      void drafts.mutate()
+    } else if (publicationStatus?.status === 'failed') {
+      setNotice(publicationStatus.failureMessage || 'Publication verification failed.')
+    } else if (publicationStatus?.status === 'expired') {
+      setNotice('The publication intent expired before the transaction was confirmed.')
+    }
+  }, [publicationStatus?.status]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const signInPrompt = !currentUser.isLoading && !currentUser.data
   if (currentUser.error) return <section className="api-mode-notice" role="alert"><h2>Account could not be loaded</h2><p>{currentUser.error.message}</p></section>
@@ -85,6 +134,7 @@ export function ApiArticleEditor({ slug }: { slug?: string }) {
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Your draft could not be saved.') }
     finally { setBusy(false) }
   }
+
   const preparePublication = async () => {
     if (apiHealth.error || !apiHealth.data?.healthy) {
       setNotice('Publication preparation is unavailable while the content API is unhealthy. Your draft can still be saved.')
@@ -111,18 +161,66 @@ export function ApiArticleEditor({ slug }: { slug?: string }) {
       const body = await response.json().catch(() => null)
       if (!response.ok) throw new Error(body?.error?.message || 'Publication preparation failed.')
       setPrepared(preparedPublicationSchema.parse(body))
-      setNotice('Review the prepared transaction. Wallet confirmation is not available in this version.')
+      setPublicationStatus(null)
+      setNotice('Review the transaction, then approve it in Adena.')
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Publication could not be prepared.') }
     finally { setBusy(false) }
   }
 
-  const publication = prepared as { publicationId: string; contentHash: string; transaction: { chainId: string; realmPath: string; txLink: string }; expiresAt: string } | null
+  const connectWallet = async () => {
+    setBusy(true)
+    setNotice('')
+    try {
+      const adapter = getWalletAdapter()
+      if (!adapter.isAvailable()) throw new Error('Adena wallet is not installed.')
+      setWalletAccount(await adapter.connect())
+      setNotice('Adena wallet connected.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'The wallet could not be connected.') }
+    finally { setBusy(false) }
+  }
+
+  const signAndBroadcast = async () => {
+    if (!prepared) return
+    setBusy(true)
+    setNotice('')
+    try {
+      const adapter = getWalletAdapter()
+      if (!adapter.isAvailable()) throw new Error('Adena wallet is not installed.')
+      const account = walletAccount || await adapter.connect()
+      setWalletAccount(account)
+      if (account.chainId !== prepared.transaction.chainId) {
+        throw new Error(`Wrong network. Expected ${prepared.transaction.chainId}, got ${account.chainId}.`)
+      }
+      const result = await adapter.publishArticle({
+        chainId: prepared.transaction.chainId,
+        rpcUrl: prepared.transaction.rpcUrl,
+        realmPath: prepared.transaction.realmPath,
+        functionName: prepared.transaction.functionName,
+        args: prepared.transaction.args,
+        memo: prepared.transaction.memo,
+      })
+      const response = await fetch(`/api/content/publications/${encodeURIComponent(prepared.publicationId)}/submission`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transactionHash: result.transactionHash, chainId: prepared.transaction.chainId }),
+      })
+      const body = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(body?.error?.message || 'The transaction hash could not be submitted.')
+      setPublicationStatus(publicationStatusResponseSchema.parse(body))
+      setNotice('Transaction submitted. Decipedia is waiting for independent chain verification.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'The wallet transaction could not be submitted.') }
+    finally { setBusy(false) }
+  }
+
+  const publicationSlug = prepared?.transaction.args[0] || publicationStatus?.articleSlug || slug || ''
+  const canPublish = Boolean(prepared && publicationStatus?.status !== 'confirmed')
   return <section className="article-editor"><div className="page-intro"><div className="page-heading"><span className="eyebrow">{slug ? 'PROPOSE A REVISION' : 'CONTRIBUTE'}</span><h1>{slug ? 'Edit article' : 'Create an article'}</h1><p>{slug ? 'Your changes remain a private draft until the publication flow is confirmed.' : 'Write a new contribution and save it privately before publication.'}</p></div></div>
     {notice && <p role="status" className="api-mode-notice">{notice}</p>}
     {(!apiHealth.data?.healthy || apiHealth.error) && <section className="api-mode-notice" role="status"><h2>Publication preparation unavailable</h2><p>{apiHealth.error?.message || (apiHealth.isLoading ? 'Checking content API health…' : 'The backend is not healthy. You can still save drafts.')}</p><button className="button button-outline" type="button" onClick={() => void apiHealth.mutate()}>Retry health check</button></section>}
     <div className="explore-controls"><label>Title<input value={title} onChange={(event) => updateArticleField(setTitle, event.target.value)} maxLength={160}/></label><label>Summary<input value={summary} onChange={(event) => updateArticleField(setSummary, event.target.value)} maxLength={320}/></label><label>Topic<input value={topic} onChange={(event) => updateArticleField(setTopic, event.target.value)}/></label><label>Tags<input value={tags} onChange={(event) => updateArticleField(setTags, event.target.value)} placeholder="comma, separated, tags"/></label><label>References<textarea value={references} onChange={(event) => updateArticleField(setReferences, event.target.value)} placeholder="One URL per line" rows={3}/></label>{slug && <label>Revision summary<input value={revisionSummary} onChange={(event) => updateArticleField(setRevisionSummary, event.target.value)} maxLength={500} required/></label>}</div>
     <div className="history-header"><button className="button button-outline" type="button" onClick={() => setPreview((current) => !current)}>{preview ? 'Edit markdown' : 'Preview'}</button><button className="button button-outline" type="button" disabled={busy} onClick={() => void saveDraft()}>{busy ? 'Saving…' : 'Save draft'}</button><button className="button button-dark" type="button" disabled={busy || apiHealth.isLoading || !apiHealth.data?.healthy || Boolean(apiHealth.error)} onClick={() => void preparePublication()}>{busy ? 'Preparing…' : 'Prepare publication'}</button></div>
     {preview ? <article className="article-body"><h2>{title || 'Untitled article'}</h2><p>{summary}</p><pre>{content || 'Markdown preview will appear here.'}</pre></article> : <label>Markdown content<textarea value={content} onChange={(event) => updateArticleField(setContent, event.target.value)} rows={18} placeholder="Write your article in Markdown…"/></label>}
-    {publication && <section className="api-mode-notice" aria-labelledby="publication-review-title"><span className="eyebrow">AWAITING WALLET</span><h2 id="publication-review-title">Review publication details</h2><p>Content hash: <code>{publication.contentHash}</code></p><p>Required chain: <code>{publication.transaction.chainId}</code></p><p>Realm: <code>{publication.transaction.realmPath}</code></p><p>Expires: {new Date(publication.expiresAt).toLocaleString()}</p><a className="button button-outline" href={publication.transaction.txLink} target="_blank" rel="noreferrer">View transaction details</a><p>Wallet signing is unavailable. No transaction was submitted and this content is not published.</p></section>}
+    {prepared && <section className="api-mode-notice" aria-labelledby="publication-review-title"><span className="eyebrow">REVIEW TRANSACTION</span><h2 id="publication-review-title">Approve publication in Adena</h2><dl><div><dt>Article</dt><dd>{title || 'Untitled article'} <code>/{publicationSlug}</code></dd></div><div><dt>Wallet</dt><dd>{walletAccount ? <code>{walletAccount.address}</code> : 'Not connected'}</dd></div><div><dt>Network</dt><dd><code>{prepared.transaction.chainId}</code>{appConfig.networkConfigured && appConfig.chainId ? ` · ${appConfig.network}` : ''}</dd></div><div><dt>Realm</dt><dd><code>{prepared.transaction.realmPath}</code></dd></div><div><dt>Function</dt><dd><code>PublishArticle</code> · {prepared.transaction.args.length} arguments</dd></div><div><dt>Content hash</dt><dd><code>{prepared.contentHash}</code></dd></div><div><dt>Expires</dt><dd>{new Date(prepared.expiresAt).toLocaleString()}</dd></div></dl><div className="history-header"><button className="button button-outline" type="button" disabled={busy} onClick={() => void connectWallet()}>{walletAccount ? 'Reconnect wallet' : 'Connect Adena wallet'}</button><button className="button button-dark" type="button" disabled={busy || !walletAccount} onClick={() => void signAndBroadcast()}>{busy ? 'Submitting…' : 'Sign and broadcast'}</button></div><details className="publication-args"><summary>Exact contract arguments</summary><pre>{prepared.transaction.args.map((arg, index) => `${index}: ${arg}`).join('\n')}</pre></details><p>Adena will ask you to approve the exact contract call. Publication is not confirmed until the indexer verifies the transaction and realm state.</p></section>}
+    {publicationStatus && <section className="api-mode-notice" aria-live="polite"><span className="eyebrow">PUBLICATION STATUS</span><h2>{publicationStatus.status}</h2><p>Transaction: <code>{publicationStatus.transactionHash || 'pending'}</code></p>{publicationStatus.revisionId && <p>Revision: <code>{publicationStatus.revisionId}</code></p>}{publicationStatus.explorerUrl && <a className="button button-outline" href={publicationStatus.explorerUrl} target="_blank" rel="noreferrer">View transaction</a>}</section>}
   </section>
 }

@@ -49,4 +49,14 @@ The Node.js content backend lives in `backend/` (`pnpm --filter @decipedia/backe
 
 `render.yaml` is a Render blueprint for the backend (`pnpm --filter @decipedia/backend start`, health check `/v1/health`). Fill in the `sync:false` env vars, apply `supabase/migrations/` to the staging database first, then set the frontend's `BACKEND_API_URL` to `https://<service>/v1/` and update `openapi/openapi.yaml`'s `servers:` entry.
 
+The staging smoke suite runs with `STAGING_BASE_URL` and optionally
+`STAGING_API_URL`: `pnpm test:e2e:staging`. CI skips that job's test step until
+those secrets are configured. Before mainnet, run
+`pnpm gno:benchmark` against the local realm; `gnodev` supplies the local
+account and no faucet is involved. Give the benchmark a local `gnokey` name
+with `GNO_KEY` when running it. It simulates 1KB, 5KB, 10KB, 25KB and 50KB
+`PublishArticle` calls and reports gas, storage delta and total transaction
+cost without broadcasting. Override the Gno environment variables only when
+deliberately benchmarking a shared network.
+
 See `.env.example` for supported configuration names. No wallet or backend credentials are required for demo content.

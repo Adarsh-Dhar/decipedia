@@ -57,6 +57,26 @@ export async function getTopicBySlug(db, slug) {
   return result.rows[0] || null
 }
 
+export async function findTopicBySlugOrName(db, slugOrName) {
+  const result = await db.query(
+    `${TOPIC_SELECT} where lower(t.slug) = lower($1) or lower(t.name) = lower($1) limit 1`,
+    [slugOrName],
+  )
+  return result.rows[0] || null
+}
+
+export async function createTopic(db, { slug, name, description = '' }) {
+  const inserted = await db.query(
+    `insert into content.topics (slug, name, description) values ($1, $2, $3)
+     on conflict (slug) do nothing
+     returning id, slug, name, description, icon, created_at as "createdAt"`,
+    [slug, name, description],
+  )
+  if (inserted.rows[0]) return inserted.rows[0]
+  const existing = await db.query(`${TOPIC_SELECT} where lower(t.slug) = lower($1) limit 1`, [slug])
+  return existing.rows[0] || null
+}
+
 // Related topics rule: other topics whose published articles share at least
 // one tag with this topic's published articles, ranked by shared-article count.
 export async function listRelatedTopics(db, topicId, limit = 4) {

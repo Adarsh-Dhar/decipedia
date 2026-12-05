@@ -7,14 +7,16 @@ import { createSupabaseJwtVerifier } from './auth/supabase-jwt.mjs'
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 // Environment must be loaded before ./db/pool.mjs is imported: that module
 // validates DATABASE_URL at module evaluation time. The backend reads the
-// repo-root .env.development.local (shared with the Next.js app) and then
-// backend/.env.local, which overrides it for backend-only settings.
+// repo-root .env (shared with the Next.js app), then .env.development.local,
+// and finally backend/.env.local, which overrides earlier files for
+// backend-only settings.
+dotenv.config({ path: path.join(projectRoot, '.env'), quiet: true })
 dotenv.config({ path: path.join(projectRoot, '.env.development.local'), quiet: true })
 dotenv.config({ path: path.join(projectRoot, 'backend', '.env.local'), quiet: true, override: true })
 
 const { checkDatabase, pool } = await import('./db/pool.mjs')
 
-const supabaseUrlValue = process.env.SUPABASE_URL
+const supabaseUrlValue = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL
 if (!supabaseUrlValue) throw new Error('SUPABASE_URL is required to start the backend.')
 
 const supabaseUrl = new URL(supabaseUrlValue)
@@ -41,6 +43,12 @@ await checkDatabase()
 const server = createApiServer({
   verifyAccessToken: createSupabaseJwtVerifier({ jwksUrl, issuer, audience }),
   allowedOrigins,
+  publication: {
+    chainId: process.env.GNO_CHAIN_ID,
+    rpcUrl: process.env.GNO_RPC_URL,
+    realmPath: process.env.GNO_REALM_PATH || process.env.GNO_ARTICLE_REALM,
+    explorerTransactionUrl: process.env.GNO_TX_EXPLORER_URL,
+  },
   db: { query: (text, values) => pool.query(text, values), withTransaction: async (callback) => {
     const client = await pool.connect()
     try {
