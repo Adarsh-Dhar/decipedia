@@ -66,6 +66,21 @@ img, video, canvas { max-width: 100%; }
 .search-overlay { overflow-y: auto; }
 .search-modal, .wallet-modal { max-height: calc(100dvh - 40px); overflow-y: auto; }
 .featured-grid .article-card:last-child, .featured-grid .article-card:not(:first-child) { display: block; }
+.search-category-results { display: flex; flex-wrap: wrap; gap: 16px 32px; margin: 20px 0; padding: 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.search-category-results > div { display: flex; flex: 1 1 200px; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; color: var(--muted); font-size: 14px; }
+.search-category-results .eyebrow { flex-basis: 100%; }
+.search-category-results a { color: var(--green); overflow-wrap: anywhere; }
+.search-category-results a:hover { text-decoration: underline; }
+.revision-selectors { display: flex; flex-wrap: wrap; gap: 12px; padding: 16px; border-bottom: 1px solid var(--line); }
+.revision-selectors label { display: flex; flex: 1 1 180px; min-width: 0; flex-direction: column; gap: 6px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.revision-selectors select { width: 100%; min-width: 0; min-height: 42px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: var(--ink); font-size: 14px; }
+.diff-line { gap: 10px; padding: 3px 12px; font-size: 13px; line-height: 1.6; }
+.diff-line > span { flex: 0 0 1em; }
+.diff-line code { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.revision-content { min-width: 0; }
+.revision-title { flex-wrap: wrap; }
+.revision-title b, .revision-content p { font-size: 14px; line-height: 1.5; }
+.current-tag { font-size: 11px; }
 
 @media (max-width: 1100px) {
   .featured-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -88,7 +103,7 @@ img, video, canvas { max-width: 100%; }
   .editor-tags label { flex-basis: 100%; }
   .editor-top, .history-header, .guest-banner { flex-wrap: wrap; }
   .editor-actions { gap: 8px; }
-  .settings-nav { padding-bottom: 4px; }
+  .settings-nav { flex-wrap: wrap; overflow: visible; padding-bottom: 4px; }
   .settings-nav a { flex: none; }
   .article-toolbar { flex-wrap: wrap; gap: 4px 12px; padding: 4px 0; }
   .article-toolbar > div { flex-wrap: wrap; }
