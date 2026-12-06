@@ -11,7 +11,7 @@ function asObject(value) {
 }
 
 function messageType(message) {
-  return String(message?.['@type'] || message?.type || message?.Type || '')
+  return String(message?.typeUrl || message?.type_url || message?.['@type'] || message?.type || message?.Type || '')
 }
 
 function messageValue(message) {
