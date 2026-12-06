@@ -85,7 +85,7 @@ gnodev local
 The RPC is `http://127.0.0.1:26657`, chain ID `dev`, and the pre-funded local
 signer is `devtest` (`g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5`). No faucet is
 needed for this local node: `gnodev` pre-funds its local keybase at startup.
-The repo's defaults use port `36657` when the MCP-managed local node is running; set
+The repo's defaults use port `26657`, matching Adena's built-in Local network. Set
 `GNO_RPC_URL` and `NEXT_PUBLIC_GNO_RPC_URL` to `http://127.0.0.1:26657` when
 using the direct `gnodev local` defaults.
 

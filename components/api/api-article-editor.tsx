@@ -39,17 +39,39 @@ async function fetchPublicationStatus(publicationId: string): Promise<Publicatio
   return publicationStatusResponseSchema.parse(body)
 }
 
-export function ApiArticleEditor({ slug }: { slug?: string }) {
-  const searchParams = useSearchParams()
-  const requestedDraft = searchParams.get('draft')
-  const [draftId] = useState(() => requestedDraft || crypto.randomUUID())
+function hashString(value: string) {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(36)
+}
+
+type EditorSource = {
+  title: string
+  summary: string
+  topic: string
+  tags: string[]
+  references: string[]
+  content: string
+}
+
+function ApiArticleEditorFields({ slug, draftId, draft, source, articleMutate, draftsMutate }: {
+  slug?: string
+  draftId: string
+  draft?: { id: string }
+  source?: EditorSource
+  articleMutate: () => Promise<unknown>
+  draftsMutate: () => Promise<unknown>
+}) {
   const apiHealth = useSWR<ApiHealth>('/api/content/status', fetchApiHealth)
-  const [title, setTitle] = useState('')
-  const [summary, setSummary] = useState('')
-  const [topic, setTopic] = useState('')
-  const [tags, setTags] = useState('')
-  const [references, setReferences] = useState('')
-  const [content, setContent] = useState('')
+  const [title, setTitle] = useState(source?.title || '')
+  const [summary, setSummary] = useState(source?.summary || '')
+  const [topic, setTopic] = useState(source?.topic || '')
+  const [tags, setTags] = useState(source?.tags.join(', ') || '')
+  const [references, setReferences] = useState(source?.references.join('\n') || '')
+  const [content, setContent] = useState(source?.content || '')
   const [revisionSummary, setRevisionSummary] = useState('')
   const [preview, setPreview] = useState(false)
   const [notice, setNotice] = useState('')
@@ -57,16 +79,8 @@ export function ApiArticleEditor({ slug }: { slug?: string }) {
   const [publicationStatus, setPublicationStatus] = useState<PublicationStatusResponse | null>(null)
   const [walletAccount, setWalletAccount] = useState<GnoWalletAccount | null>(null)
   const [busy, setBusy] = useState(false)
-  const idempotencyKey = useMemo(() => crypto.randomUUID(), [title, summary, topic, tags, references, content, revisionSummary])
-  const currentUser = useSWR('api-editor-current-user', getCurrentUser)
-  const drafts = useSWR(currentUser.data ? ['api-editor-drafts', currentUser.data.id] : null, listUserDrafts)
-  const article = useSWR(slug ? ['api-editor-article', slug] : null, () => fetchArticle(slug!))
-  const draft = useMemo(() => {
-    if (!drafts.data) return undefined
-    if (requestedDraft) return drafts.data.find((item) => item.id === requestedDraft)
-    if (slug) return drafts.data.find((item) => item.article_slug === slug)
-    return undefined
-  }, [drafts.data, requestedDraft, slug])
+  const [idempotencySalt] = useState(() => crypto.randomUUID())
+  const idempotencyKey = useMemo(() => `${idempotencySalt}-${hashString(JSON.stringify({ title, summary, topic, tags, references, content, revisionSummary }))}`, [title, summary, topic, tags, references, content, revisionSummary, idempotencySalt])
 
   const updateArticleField = (setter: (value: string) => void, value: string) => {
     setter(value)
@@ -76,17 +90,6 @@ export function ApiArticleEditor({ slug }: { slug?: string }) {
   }
 
   useEffect(() => {
-    const source = draft || article.data
-    if (!source) return
-    setTitle(source.title)
-    setSummary(source.summary)
-    setTopic(source.topic)
-    setTags(source.tags.join(', '))
-    setReferences(source.references.join('\n'))
-    setContent(source.content)
-  }, [article.data, draft])
-
-  useEffect(() => {
     const publicationId = publicationStatus?.publicationId
     const status = publicationStatus?.status
     if (!publicationId || !status || !['awaiting-wallet', 'submitted', 'indexing'].includes(status)) return
@@ -94,7 +97,17 @@ export function ApiArticleEditor({ slug }: { slug?: string }) {
     const poll = async () => {
       try {
         const next = await fetchPublicationStatus(publicationId)
-        if (!cancelled) setPublicationStatus(next)
+        if (cancelled) return
+        setPublicationStatus(next)
+        if (next.status === 'confirmed') {
+          setNotice('Publication confirmed on-chain and indexed by Decipedia.')
+          if (slug) void articleMutate()
+          void draftsMutate()
+        } else if (next.status === 'failed') {
+          setNotice(next.failureMessage || 'Publication verification failed.')
+        } else if (next.status === 'expired') {
+          setNotice('The publication intent expired before the transaction was confirmed.')
+        }
       } catch {
         // Keep the last known status; the next interval can retry.
       }
@@ -102,25 +115,7 @@ export function ApiArticleEditor({ slug }: { slug?: string }) {
     const timer = window.setInterval(() => void poll(), 4000)
     void poll()
     return () => { cancelled = true; window.clearInterval(timer) }
-  }, [publicationStatus?.publicationId, publicationStatus?.status])
-
-  useEffect(() => {
-    if (publicationStatus?.status === 'confirmed') {
-      setNotice('Publication confirmed on-chain and indexed by Decipedia.')
-      if (slug) void article.mutate()
-      void drafts.mutate()
-    } else if (publicationStatus?.status === 'failed') {
-      setNotice(publicationStatus.failureMessage || 'Publication verification failed.')
-    } else if (publicationStatus?.status === 'expired') {
-      setNotice('The publication intent expired before the transaction was confirmed.')
-    }
-  }, [publicationStatus?.status]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  const signInPrompt = !currentUser.isLoading && !currentUser.data
-  if (currentUser.error) return <section className="api-mode-notice" role="alert"><h2>Account could not be loaded</h2><p>{currentUser.error.message}</p></section>
-  if (signInPrompt) return <section className="api-mode-notice" role="status"><span className="eyebrow">SIGN IN REQUIRED</span><h2>Sign in to write</h2><p>Drafts are private and saved to your Supabase account.</p><Link className="button button-dark" href={`/auth/login?next=${encodeURIComponent(slug ? `/articles/${slug}/edit` : '/articles/new')}`}>Sign in</Link></section>
-  if (article.isLoading || drafts.isLoading) return <p className="page-loading" role="status">Loading your editor…</p>
-  if (article.error) return <section className="api-mode-notice" role="alert"><h2>Article could not be loaded</h2><p>{article.error.message}</p><button className="button button-outline" onClick={() => void article.mutate()}>Retry</button></section>
+  }, [articleMutate, draftsMutate, publicationStatus?.publicationId, publicationStatus?.status, slug])
 
   const values = { title, summary, topic, tags: tags.split(',').map((item) => item.trim()).filter(Boolean), references: references.split('\n').map((item) => item.trim()).filter(Boolean), content }
   const saveDraft = async () => {
@@ -129,7 +124,7 @@ export function ApiArticleEditor({ slug }: { slug?: string }) {
     setBusy(true)
     try {
       await saveUserDraft({ id: draft?.id || draftId, ...parsed.data, article_slug: slug || null })
-      await drafts.mutate()
+      await draftsMutate()
       setNotice('Draft saved privately to your account.')
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Your draft could not be saved.') }
     finally { setBusy(false) }
@@ -147,7 +142,7 @@ export function ApiArticleEditor({ slug }: { slug?: string }) {
     setNotice('')
     try {
       await saveUserDraft({ id: draft?.id || draftId, ...parsed.data, article_slug: slug || null })
-      await drafts.mutate()
+      await draftsMutate()
       const response = await fetch('/api/content/publications/prepare', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -226,4 +221,31 @@ export function ApiArticleEditor({ slug }: { slug?: string }) {
     {prepared && <section className="api-mode-notice" aria-labelledby="publication-review-title"><span className="eyebrow">REVIEW TRANSACTION</span><h2 id="publication-review-title">Approve publication in Adena</h2><dl><div><dt>Article</dt><dd>{title || 'Untitled article'} <code>/{publicationSlug}</code></dd></div><div><dt>Wallet</dt><dd>{walletAccount ? <code>{walletAccount.address}</code> : 'Not connected'}</dd></div><div><dt>Network</dt><dd><code>{prepared.transaction.chainId}</code>{appConfig.networkConfigured && appConfig.chainId ? ` · ${appConfig.network}` : ''}</dd></div><div><dt>Realm</dt><dd><code>{prepared.transaction.realmPath}</code></dd></div><div><dt>Function</dt><dd><code>PublishArticle</code> · {prepared.transaction.args.length} arguments</dd></div><div><dt>Content hash</dt><dd><code>{prepared.contentHash}</code></dd></div><div><dt>Expires</dt><dd>{new Date(prepared.expiresAt).toLocaleString()}</dd></div></dl><div className="history-header"><button className="button button-outline" type="button" disabled={busy} onClick={() => void connectWallet()}>{walletAccount ? 'Reconnect wallet' : 'Connect Adena wallet'}</button><button className="button button-dark" type="button" disabled={busy || !walletAccount} onClick={() => void signAndBroadcast()}>{busy ? 'Submitting…' : 'Sign and broadcast'}</button></div><details className="publication-args"><summary>Exact contract arguments</summary><pre>{prepared.transaction.args.map((arg, index) => `${index}: ${arg}`).join('\n')}</pre></details><p>Adena will ask you to approve the exact contract call. Publication is not confirmed until the indexer verifies the transaction and realm state.</p></section>}
     {publicationStatus && <section className="api-mode-notice" aria-live="polite"><span className="eyebrow">PUBLICATION STATUS</span><h2>{publicationStatus.status}</h2><p>Transaction: <code>{publicationStatus.transactionHash || 'pending'}</code></p>{publicationStatus.revisionId && <p>Revision: <code>{publicationStatus.revisionId}</code></p>}{publicationStatus.explorerUrl && <a className="button button-outline" href={publicationStatus.explorerUrl} target="_blank" rel="noreferrer">View transaction</a>}</section>}
   </section>
+}
+
+export function ApiArticleEditor({ slug }: { slug?: string }) {
+  const searchParams = useSearchParams()
+  const requestedDraft = searchParams.get('draft')
+  const [draftId] = useState(() => requestedDraft || crypto.randomUUID())
+  const currentUser = useSWR('api-editor-current-user', getCurrentUser)
+  const drafts = useSWR(currentUser.data ? ['api-editor-drafts', currentUser.data.id] : null, listUserDrafts)
+  const article = useSWR(slug ? ['api-editor-article', slug] : null, () => fetchArticle(slug!))
+  const draft = useMemo(() => {
+    if (!drafts.data) return undefined
+    if (requestedDraft) return drafts.data.find((item) => item.id === requestedDraft)
+    if (slug) return drafts.data.find((item) => item.article_slug === slug)
+    return undefined
+  }, [drafts.data, requestedDraft, slug])
+  const source = draft || article.data
+  const sourceKey = source
+    ? JSON.stringify({ kind: draft ? 'draft' : 'article', id: draft?.id || slug || '', title: source.title, summary: source.summary, topic: source.topic, tags: source.tags, references: source.references, content: source.content })
+    : 'empty'
+
+  const signInPrompt = !currentUser.isLoading && !currentUser.data
+  if (currentUser.error) return <section className="api-mode-notice" role="alert"><h2>Account could not be loaded</h2><p>{currentUser.error.message}</p></section>
+  if (signInPrompt) return <section className="api-mode-notice" role="status"><span className="eyebrow">SIGN IN REQUIRED</span><h2>Sign in to write</h2><p>Drafts are private and saved to your Supabase account.</p><Link className="button button-dark" href={`/auth/login?next=${encodeURIComponent(slug ? `/articles/${slug}/edit` : '/articles/new')}`}>Sign in</Link></section>
+  if (article.isLoading || drafts.isLoading) return <p className="page-loading" role="status">Loading your editor…</p>
+  if (article.error) return <section className="api-mode-notice" role="alert"><h2>Article could not be loaded</h2><p>{article.error.message}</p><button className="button button-outline" onClick={() => void article.mutate()}>Retry</button></section>
+
+  return <ApiArticleEditorFields key={sourceKey} slug={slug} draftId={draftId} draft={draft} source={source} articleMutate={article.mutate} draftsMutate={drafts.mutate} />
 }

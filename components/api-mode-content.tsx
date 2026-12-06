@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import useSWR from 'swr'
 import { ApiArticleEditor } from '@/components/api/api-article-editor'
 import { TopicIcon } from '@/components/topic-icon'
@@ -116,6 +116,19 @@ function SearchForm({ initialQuery, action }: { initialQuery: string; action: st
   return <form action={action} className="explore-search"><label className="sr-only" htmlFor="api-search-query">Search articles, topics, and contributors</label><input id="api-search-query" name="q" placeholder="Search the commons…" value={value} onChange={(event) => setValue(event.target.value)} /><button className="button button-outline" type="submit">Search</button></form>
 }
 
+function CompareRevisionForm({ historySlug, revisions, initialFrom, initialTo }: { historySlug: string; revisions: Array<{ id: string; number: number; author: string }>; initialFrom: string; initialTo: string }) {
+  const [compareFrom, setCompareFrom] = useState(initialFrom)
+  const [compareTo, setCompareTo] = useState(initialTo)
+  const effectiveFrom = compareFrom || revisions.at(-1)?.id || ''
+  const effectiveTo = compareTo || revisions[0]?.id || ''
+  return <form className="explore-controls" action={`/articles/${encodeURIComponent(historySlug)}/history/compare`}>
+    <label>Older revision<select name="fromRevisionId" value={effectiveFrom} onChange={(event) => setCompareFrom(event.target.value)}>{revisions.map((revision) => <option key={revision.id} value={revision.id}>Revision {revision.number} · {revision.author}</option>)}</select></label>
+    <label>Newer revision<select name="toRevisionId" value={effectiveTo} onChange={(event) => setCompareTo(event.target.value)}>{revisions.map((revision) => <option key={revision.id} value={revision.id}>Revision {revision.number} · {revision.author}</option>)}</select></label>
+    {effectiveFrom && effectiveTo && effectiveFrom === effectiveTo && <p role="alert">Choose two different revisions to compare.</p>}
+    <button className="button button-dark" type="submit" disabled={revisions.length < 2 || !effectiveFrom || !effectiveTo || effectiveFrom === effectiveTo}>Compare changes</button>
+  </form>
+}
+
 function SearchResults({ items }: { items: ApiSearchHit[] }) {
   if (!items.length) return <div className="empty-state"><h3>No matches found</h3><p>Try a different phrase or search category.</p></div>
   return <div className="recent-list">{items.map((hit) => {
@@ -136,8 +149,6 @@ export function ApiModeContent() {
   const [markingAll, setMarkingAll] = useState(false)
   const fromRevisionParam = searchParams.get('fromRevisionId') || ''
   const toRevisionParam = searchParams.get('toRevisionId') || ''
-  const [compareFrom, setCompareFrom] = useState(fromRevisionParam)
-  const [compareTo, setCompareTo] = useState(toRevisionParam)
   const [pendingSavedRemoval, setPendingSavedRemoval] = useState<string | null>(null)
   const [savedError, setSavedError] = useState('')
   const query = searchParams.get('q')?.trim() || ''
@@ -195,26 +206,6 @@ export function ApiModeContent() {
   const primary = useSWR<ApiPayload>(apiEnabled ? primaryUrl : null, fetchApiJson<ApiPayload>)
   const secondary = useSWR<ApiPayload>(apiEnabled ? secondaryUrl : null, fetchApiJson<ApiPayload>)
 
-  // Keep the compare selectors in sync with the URL and seed them from the
-  // loaded revision list so the Compare button is usable on first render.
-  useEffect(() => {
-    setCompareFrom(fromRevisionParam)
-    setCompareTo(toRevisionParam)
-  }, [fromRevisionParam, toRevisionParam])
-  const compareRevisionIds = page === 'history-compare'
-    ? (((secondary.data as ApiPage<{ id: string; number: number }> | undefined)?.items || [])
-        .slice()
-        .sort((left, right) => right.number - left.number)
-        .map((revision) => revision.id)
-        .join(','))
-    : ''
-  useEffect(() => {
-    if (!compareRevisionIds) return
-    const ids = compareRevisionIds.split(',')
-    setCompareFrom((current) => current || ids.at(-1) || '')
-    setCompareTo((current) => current || ids[0] || '')
-  }, [compareRevisionIds])
-
   if (page === 'article-new') return <ApiArticleEditor key={`new:${searchParams.get('draft') || 'fresh'}`} />
   if (page === 'article-edit') return <ApiArticleEditor key={`edit:${slug}:${searchParams.get('draft') || 'article'}`} slug={slug} />
   if (status.isLoading) return <p className="page-loading" role="status">Checking API configuration…</p>
@@ -266,7 +257,7 @@ export function ApiModeContent() {
       const revisions = ((secondary.data as ApiPage<{ id: string; number: number; author: string }> | undefined)?.items || [])
         .slice()
         .sort((left, right) => right.number - left.number)
-      return <><PageHeading eyebrow="REVISION COMPARISON" title="Choose two revisions" description="Select two different revision IDs from the article history to compare actual backend snapshots."/><form className="explore-controls" action={`/articles/${encodeURIComponent(historySlug || '')}/history/compare`}><label>Older revision<select name="fromRevisionId" value={compareFrom || revisions.at(-1)?.id || ''} onChange={(event) => setCompareFrom(event.target.value)}>{revisions.map((revision) => <option key={revision.id} value={revision.id}>Revision {revision.number} · {revision.author}</option>)}</select></label><label>Newer revision<select name="toRevisionId" value={compareTo || revisions[0]?.id || ''} onChange={(event) => setCompareTo(event.target.value)}>{revisions.map((revision) => <option key={revision.id} value={revision.id}>Revision {revision.number} · {revision.author}</option>)}</select></label>{compareFrom && compareTo && compareFrom === compareTo && <p role="alert">Choose two different revisions to compare.</p>}<button className="button button-dark" type="submit" disabled={revisions.length < 2 || !compareFrom || !compareTo || compareFrom === compareTo}>Compare changes</button></form><Link className="button button-outline" href={`/articles/${historySlug}/history`}>Open revision history</Link></>
+      return <><PageHeading eyebrow="REVISION COMPARISON" title="Choose two revisions" description="Select two different revision IDs from the article history to compare actual backend snapshots."/><CompareRevisionForm key={`${fromRevisionParam}:${toRevisionParam}`} historySlug={historySlug || ''} revisions={revisions} initialFrom={fromRevisionParam} initialTo={toRevisionParam}/><Link className="button button-outline" href={`/articles/${historySlug}/history`}>Open revision history</Link></>
     }
     const diff = diffLines(comparison.before.snapshot.content, comparison.after.snapshot.content)
     return <><PageHeading eyebrow="REVISION COMPARISON" title="Compare revisions" description={`Revision ${comparison.before.number} to revision ${comparison.after.number}`}/><p>{comparison.before.author} · {dateLabel(comparison.before.createdAt)} → {comparison.after.author} · {dateLabel(comparison.after.createdAt)}</p><pre className="article-body">{diff.map((line, index) => <span key={`${index}-${line.kind}`} className={line.kind === 'added' ? 'diff-added' : line.kind === 'removed' ? 'diff-removed' : ''}>{line.kind === 'added' ? '+ ' : line.kind === 'removed' ? '− ' : '  '}{line.value}{'\n'}</span>)}</pre></>
@@ -298,7 +289,7 @@ export function ApiModeContent() {
   if (page === 'article') {
     const article = (data as { article?: ApiArticle } | undefined)?.article
     if (!article) return <PageHeading eyebrow="NOT FOUND" title="Article not found" description="This article is not available in the API."/>
-    return <article className="article-reader"><div className="breadcrumbs"><Link href="/">Home</Link><span>/</span><Link href={`/topics/${article.topicSlug || article.topic.toLowerCase().replaceAll(' ', '-')}`}>{article.topic}</Link></div><span className="article-topic-pill">{article.topic}</span><span className="demo-note">{article.verificationStatus}</span><h1>{article.title}</h1><p className="article-deck">{article.summary}</p><div className="article-byline"><span>{article.author}</span><span>Updated {dateLabel(article.updatedAt)}</span><span className="read-time">{article.readingTime} min read</span><Link className="button button-outline" href={`/articles/${article.slug}/edit`}>Edit</Link><Link className="button button-outline" href={`/articles/${article.slug}/history`}>History</Link><button className="button button-outline" type="button" disabled={currentUser.isLoading || Boolean(accountError) || Boolean(currentUser.data && savedSlugs.isLoading)} aria-pressed={Boolean(savedSlugs.data?.includes(article.slug))} onClick={async () => { setBookmarkError(''); if (currentUser.error || savedSlugs.error) { setBookmarkError('Your reading list could not be verified. Try again later.'); return } if (currentUser.data === null) { window.location.assign(`/auth/login?next=${encodeURIComponent(pathname)}`); return } if (!currentUser.data) return; const isSaved = savedSlugs.data?.includes(article.slug) || false; try { await toggleSavedArticle(article.slug, isSaved); await savedSlugs.mutate((items = []) => isSaved ? items.filter((item) => item !== article.slug) : [...items, article.slug], { revalidate: false }) } catch { setBookmarkError('Your reading list could not be updated. Please try again.') } }}>{savedSlugs.data?.includes(article.slug) ? 'Saved' : 'Save article'}</button>{(accountError || bookmarkError) && <p className="api-mode-notice" role="alert">{bookmarkError || 'Your reading list is temporarily unavailable. Article content is still available.'}</p>}</div><div className="article-body"><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>{article.content}</ReactMarkdown></div><div className="article-tags">{article.tags.map((tag) => <Link key={tag} href={`/search?q=${encodeURIComponent(tag)}`}>{tag}</Link>)}</div>{article.references.length > 0 && <section className="article-references"><h2>References</h2><ol>{article.references.map((reference) => <li key={reference}><a href={reference} target="_blank" rel="noreferrer">{reference}</a></li>)}</ol></section>}</article>
+    return <article className="article-reader"><div className="breadcrumbs"><Link href="/">Home</Link><span>/</span><Link href={`/topics/${article.topicSlug || article.topic.toLowerCase().replaceAll(' ', '-')}`}>{article.topic}</Link></div><span className="article-topic-pill">{article.topic}</span><span className="demo-note">{article.verificationStatus}</span><h1>{article.title}</h1><p className="article-deck">{article.summary}</p><div className="article-byline"><span>{article.author}</span><span>Updated {dateLabel(article.updatedAt)}</span><span className="read-time">{article.readingTime} min read</span><Link className="button button-outline" href={`/articles/${article.slug}/edit`}>Edit</Link><Link className="button button-outline" href={`/articles/${article.slug}/history`}>History</Link><button className="button button-outline" type="button" disabled={currentUser.isLoading || Boolean(accountError) || Boolean(currentUser.data && savedSlugs.isLoading)} aria-pressed={Boolean(savedSlugs.data?.includes(article.slug))} onClick={async () => { setBookmarkError(''); if (currentUser.error || savedSlugs.error) { setBookmarkError('Your reading list could not be verified. Try again later.'); return } if (currentUser.data === null) { router.push(`/auth/login?next=${encodeURIComponent(pathname)}`); return } if (!currentUser.data) return; const isSaved = savedSlugs.data?.includes(article.slug) || false; try { await toggleSavedArticle(article.slug, isSaved); await savedSlugs.mutate((items = []) => isSaved ? items.filter((item) => item !== article.slug) : [...items, article.slug], { revalidate: false }) } catch { setBookmarkError('Your reading list could not be updated. Please try again.') } }}>{savedSlugs.data?.includes(article.slug) ? 'Saved' : 'Save article'}</button>{(accountError || bookmarkError) && <p className="api-mode-notice" role="alert">{bookmarkError || 'Your reading list is temporarily unavailable. Article content is still available.'}</p>}</div><div className="article-body"><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>{article.content}</ReactMarkdown></div><div className="article-tags">{article.tags.map((tag) => <Link key={tag} href={`/search?q=${encodeURIComponent(tag)}`}>{tag}</Link>)}</div>{article.references.length > 0 && <section className="article-references"><h2>References</h2><ol>{article.references.map((reference) => <li key={reference}><a href={reference} target="_blank" rel="noreferrer">{reference}</a></li>)}</ol></section>}</article>
   }
   if (page === 'history') {
     const revisionDetail = (data as { revision?: ApiRevisionDetail } | undefined)?.revision

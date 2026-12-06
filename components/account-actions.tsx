@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useSyncExternalStore } from 'react'
 import Link from 'next/link'
 import useSWR from 'swr'
 import { useSWRConfig } from 'swr'
@@ -8,9 +8,12 @@ import { createClient } from '@/lib/supabase/client'
 import { getCurrentUser } from '@/lib/supabase/auth'
 import { appConfig } from '@/lib/app-config'
 
+const subscribeToHydration = () => () => {}
+const getHydratedSnapshot = () => true
+const getServerHydratedSnapshot = () => false
+
 export function AccountActions() {
-  const [hydrated, setHydrated] = useState(false)
-  useEffect(() => setHydrated(true), [])
+  const hydrated = useSyncExternalStore(subscribeToHydration, getHydratedSnapshot, getServerHydratedSnapshot)
   const isLocal = appConfig.accountMode === 'local'
   const { data: user, error, isLoading } = useSWR(isLocal ? null : 'deci-current-user', getCurrentUser)
   const { mutate } = useSWRConfig()

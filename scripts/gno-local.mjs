@@ -4,7 +4,8 @@ import { spawn } from 'node:child_process'
 import { createConnection } from 'node:net'
 import { join } from 'node:path'
 
-const rpcPort = Number(process.env.GNO_RPC_PORT || 36657)
+// 26657 is Adena's built-in Local network endpoint.
+const rpcPort = Number(process.env.GNO_RPC_PORT || 26657)
 const webPort = Number(process.env.GNO_WEB_PORT || 8889)
 const rpcHost = process.env.GNO_RPC_HOST || '127.0.0.1'
 const webHost = process.env.GNO_WEB_HOST || '127.0.0.1'

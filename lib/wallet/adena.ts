@@ -1,4 +1,5 @@
 import type { GnoPublishCall, GnoPublishResult, GnoWalletAccount, GnoWalletAdapter } from './types'
+import { appConfig } from '@/lib/app-config'
 
 function adena() {
   if (typeof window === 'undefined') return undefined
@@ -11,6 +12,21 @@ function assertAdena() {
   return wallet
 }
 
+function isAlreadyConfigured(response: { type?: string; message?: string }) {
+  const type = String(response.type || '').toUpperCase()
+  const message = String(response.message || '').toLowerCase()
+  return type.includes('ALREADY') || type.includes('EXIST') || /already|exists|previously added/.test(message)
+}
+
+function walletDebug(stage: string, details: Record<string, unknown>) {
+  console.info(`[Adena] ${stage}`, details)
+}
+
+function responseError(operation: string, response: { code?: number; status?: string; type?: string; message?: string }) {
+  const detail = [response.type, response.message, `code=${response.code}`, response.status].filter(Boolean).join('; ')
+  return new Error(`Adena ${operation} failed: ${detail || 'unknown wallet response'}`)
+}
+
 export class AdenaWalletAdapter implements GnoWalletAdapter {
   isAvailable(): boolean {
     return typeof window !== 'undefined' && Boolean(window.adena)
@@ -18,25 +34,54 @@ export class AdenaWalletAdapter implements GnoWalletAdapter {
 
   async connect(): Promise<GnoWalletAccount> {
     const wallet = assertAdena()
-    const chainId = process.env.NEXT_PUBLIC_GNO_CHAIN_ID
-    const rpcUrl = process.env.NEXT_PUBLIC_GNO_RPC_URL
+    const chainId = appConfig.chainId
+    const rpcUrl = appConfig.rpcUrl
+    const startedAt = performance.now()
+    walletDebug('connect:start', { chainId, rpcUrl, network: appConfig.network })
+    // Establish the dApp/domain connection before any network or account call.
+    // Adena returns NOT_CONNECTED when AddNetwork is requested first.
+    walletDebug('connect:AddEstablish:request', { site: 'Decipedia' })
+    let connection
+    try {
+      connection = await wallet.AddEstablish('Decipedia')
+    } catch (error) {
+      walletDebug('connect:AddEstablish:throw', { elapsedMs: Math.round(performance.now() - startedAt), error: String(error) })
+      throw new Error(`Adena AddEstablish failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    walletDebug('connect:AddEstablish:response', { elapsedMs: Math.round(performance.now() - startedAt), code: connection.code, status: connection.status, type: connection.type, message: connection.message })
+    if (connection.code !== 0 && !isAlreadyConfigured(connection)) {
+      throw responseError('AddEstablish', connection)
+    }
+
+    // When Local/dev is already selected in Adena, do not re-register it on
+    // every connect. Adena validates the RPC during AddNetwork and can time
+    // out on a healthy loopback node even though the selected network works.
+    const selectedAccount = await this.getAccount()
+    walletDebug('connect:selected-account', { elapsedMs: Math.round(performance.now() - startedAt), address: selectedAccount.address, chainId: selectedAccount.chainId })
+    if (!chainId || selectedAccount.chainId === chainId) return selectedAccount
+
     if (chainId && rpcUrl) {
-      await ensureAdenaNetwork({ chainId, rpcUrl, chainName: process.env.NEXT_PUBLIC_GNO_NETWORK_LABEL || 'Decipedia Local' })
+      await ensureAdenaNetwork({ chainId, rpcUrl, chainName: appConfig.network === 'Network not configured' ? 'Decipedia Local' : appConfig.network })
     }
-    const connection = await wallet.AddEstablish('Decipedia', chainId ? [chainId] : undefined)
-    if (connection.code !== 0 && connection.type !== 'ALREADY_CONNECTED') {
-      throw new Error(connection.message || 'Adena could not connect to Decipedia.')
-    }
+    walletDebug('connect:complete', { elapsedMs: Math.round(performance.now() - startedAt) })
     return this.getAccount()
   }
 
   async getAccount(): Promise<GnoWalletAccount> {
     const wallet = assertAdena()
-    const response = await wallet.GetAccount()
+    walletDebug('GetAccount:request', {})
+    let response
+    try {
+      response = await wallet.GetAccount()
+    } catch (error) {
+      walletDebug('GetAccount:throw', { error: String(error) })
+      throw new Error(`Adena GetAccount failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    walletDebug('GetAccount:response', { code: response.code, status: response.status, type: response.type, message: response.message, chainId: response.data?.chainId })
     const address = response.data?.address
     const chainId = response.data?.chainId
     if (response.code !== 0 || !address || !chainId) {
-      throw new Error(response.message || 'Could not retrieve the Adena account.')
+      throw responseError('GetAccount', response)
     }
     return { address, chainId }
   }
@@ -82,8 +127,16 @@ export class AdenaWalletAdapter implements GnoWalletAdapter {
 
 export async function ensureAdenaNetwork(options: { chainId: string; rpcUrl: string; chainName: string }) {
   const wallet = assertAdena()
-  const response = await wallet.AddNetwork(options)
-  if (response.code !== 0 && response.type !== 'ALREADY_EXISTS') {
-    throw new Error(response.message || 'Adena could not add the Decipedia network.')
+  walletDebug('AddNetwork:request', options)
+  try {
+    const response = await wallet.AddNetwork(options)
+    walletDebug('AddNetwork:response', { code: response.code, status: response.status, type: response.type, message: response.message })
+    if (response.code !== 0 && !isAlreadyConfigured(response)) {
+      throw responseError('AddNetwork', response)
+    }
+  } catch (error) {
+    walletDebug('AddNetwork:throw', { error: String(error) })
+    if (error instanceof Error && /already|exists|previously added/i.test(error.message)) return
+    throw new Error(`Adena AddNetwork failed: ${error instanceof Error ? error.message : String(error)}`)
   }
 }

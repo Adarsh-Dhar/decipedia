@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
-const rpc = process.env.GNO_RPC_URL || 'http://127.0.0.1:36657'
+const rpc = process.env.GNO_RPC_URL || 'http://127.0.0.1:26657'
 const chainId = process.env.GNO_CHAIN_ID || 'dev'
 const realm = process.env.GNO_REALM_PATH || 'gno.land/r/dev/articles'
 const key = process.env.GNO_KEY || 'devtest'

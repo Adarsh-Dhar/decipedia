@@ -3,10 +3,7 @@ export {}
 declare global {
   interface Window {
     adena?: {
-      AddEstablish(
-        name: string,
-        chainIds?: string | string[],
-      ): Promise<{
+      AddEstablish(name: string): Promise<{
         code: number
         status: string
         type: string
