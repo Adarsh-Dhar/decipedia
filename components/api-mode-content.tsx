@@ -5,6 +5,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import useSWR from 'swr'
 import { ApiArticleEditor } from '@/components/api/api-article-editor'
+import { TopicIcon } from '@/components/topic-icon'
 import { getCurrentUser } from '@/lib/supabase/auth'
 import { getSavedArticleSlugs, listUserDrafts, toggleSavedArticle } from '@/lib/supabase/data'
 import { diffLines } from '@/lib/line-diff'
@@ -82,7 +83,7 @@ function ArticleCards({ items }: { items: ApiArticleSummary[] }) {
 function TopicGrid({ items }: { items: ApiTopic[] }) {
   if (!items.length) return <div className="empty-state"><h3>No topics found</h3><p>There are no topics available from the content API.</p></div>
   return <div className="topic-grid topic-directory">{items.map((topic, index) => <Link href={`/topics/${topic.slug}`} className="topic-tile topic-tile-large" key={topic.slug}>
-    <span className={`topic-icon topic-icon-${index % 4}`}>{topic.icon || topic.name.slice(0, 1)}</span><span className="topic-title">{topic.name}</span><span className="topic-count">{topic.articleCount} articles</span><span className="topic-description">{topic.description}</span>
+    <TopicIcon slug={topic.slug} index={index} /><span className="topic-title">{topic.name}</span><span className="topic-count">{topic.articleCount} {topic.articleCount === 1 ? 'article' : 'articles'}</span><span className="topic-description">{topic.description}</span>
   </Link>)}</div>
 }
 
@@ -284,7 +285,7 @@ export function ApiModeContent() {
     const topic = (data as { topic?: ApiTopic; relatedTopics?: ApiTopic[] } | undefined)?.topic
     const articles = (secondary.data as ApiPage<ApiArticleSummary> | undefined)?.items || []
     if (!topic) return <PageHeading eyebrow="NOT FOUND" title="Topic not found" description="This topic is not available in the API."/>
-    return <><PageHeading eyebrow="TOPIC" title={topic.name} description={topic.description}/><span className="topic-count">{topic.articleCount} articles</span><label>Sort articles<select aria-label="Sort topic articles" value={searchParams.get('sort') || 'updated'} onChange={(event) => { const params = new URLSearchParams(searchParams.toString()); params.set('sort', event.target.value); params.delete('cursor'); router.push(`${pathname}?${params}`) }}><option value="updated">Recently updated</option><option value="reading">Reading time</option><option value="revisions">Most revised</option></select></label><ArticleCards items={articles}/><CursorPagination nextCursor={(secondary.data as ApiPage<ApiArticleSummary> | undefined)?.nextCursor}/>{(data as { relatedTopics?: ApiTopic[] }).relatedTopics?.length ? <><PageHeading eyebrow="KEEP EXPLORING" title="Related topics" description="More areas connected to this subject."/><TopicGrid items={(data as { relatedTopics: ApiTopic[] }).relatedTopics}/></> : null}</>
+    return <><PageHeading eyebrow="TOPIC" title={topic.name} description={topic.description}/><span className="topic-count">{topic.articleCount} {topic.articleCount === 1 ? 'article' : 'articles'}</span><label>Sort articles<select aria-label="Sort topic articles" value={searchParams.get('sort') || 'updated'} onChange={(event) => { const params = new URLSearchParams(searchParams.toString()); params.set('sort', event.target.value); params.delete('cursor'); router.push(`${pathname}?${params}`) }}><option value="updated">Recently updated</option><option value="reading">Reading time</option><option value="revisions">Most revised</option></select></label><ArticleCards items={articles}/><CursorPagination nextCursor={(secondary.data as ApiPage<ApiArticleSummary> | undefined)?.nextCursor}/>{(data as { relatedTopics?: ApiTopic[] }).relatedTopics?.length ? <><PageHeading eyebrow="KEEP EXPLORING" title="Related topics" description="More areas connected to this subject."/><TopicGrid items={(data as { relatedTopics: ApiTopic[] }).relatedTopics}/></> : null}</>
   }
   if (page === 'contributors') return <><PageHeading eyebrow="THE PEOPLE BEHIND THE PAGES" title="Contributors" description="Meet public contributors indexed by the content API."/><SearchForm initialQuery={query} action="/contributors"/><label>Sort contributors<select aria-label="Sort contributors" value={searchParams.get('sort') || 'recent'} onChange={(event) => { const params = new URLSearchParams(searchParams.toString()); params.set('sort', event.target.value); params.delete('cursor'); router.push(`${pathname}?${params}`) }}><option value="recent">Recently active</option><option value="articles">Most articles</option><option value="revisions">Most revisions</option></select></label><ContributorList items={(data as ApiPage<ApiContributor> | undefined)?.items || []}/><CursorPagination nextCursor={(data as ApiPage<ApiContributor> | undefined)?.nextCursor}/></>
   if (page === 'contributor') {
