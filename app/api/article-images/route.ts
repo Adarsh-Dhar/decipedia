@@ -1,6 +1,6 @@
 import { put } from '@vercel/blob'
 import { NextResponse, type NextRequest } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { WALLET_HEADER } from '@/lib/api-auth'
 
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 const maxImageSize = 5 * 1024 * 1024
@@ -15,10 +15,8 @@ function matchesImageSignature(type: string, bytes: Uint8Array) {
 
 export async function POST(request: NextRequest) {
   try {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-
-    if (!user) return NextResponse.json({ error: 'Sign in to upload article images.' }, { status: 401 })
+    const wallet = request.headers.get(WALLET_HEADER)?.trim()
+    if (!wallet) return NextResponse.json({ error: 'Connect your wallet to upload article images.' }, { status: 401 })
 
     const formData = await request.formData()
     const file = formData.get('file')
@@ -31,7 +29,8 @@ export async function POST(request: NextRequest) {
     if (!matchesImageSignature(file.type, bytes)) return NextResponse.json({ error: 'The file content does not match a supported image format.' }, { status: 415 })
 
     const extension = file.type.split('/')[1].replace('jpeg', 'jpg')
-    const blob = await put(`article-images/${user.id}/${crypto.randomUUID()}.${extension}`, file, {
+    const walletSegment = wallet.replace(/^0x/i, '').toLowerCase().slice(0, 16)
+    const blob = await put(`article-images/${walletSegment}/${crypto.randomUUID()}.${extension}`, file, {
       access: 'public',
       addRandomSuffix: false,
       contentType: file.type,

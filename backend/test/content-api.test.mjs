@@ -145,7 +145,7 @@ async function seed(client) {
   // Notifications require a real auth.users row.
   await ensureAuthUser(client, TEST_USER_ID, 'test@example.com')
   await client.query(
-    `insert into content.notifications (recipient_user_id, title, body, target_url) values
+    `insert into content.notifications (recipient_address, title, body, target_url) values
        ($1, 'Welcome', 'Welcome to Decipedia.', '/dashboard'),
        ($1, 'Published', 'Your article was indexed.', null)`,
     [TEST_USER_ID],
@@ -163,7 +163,7 @@ suite('content API (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
       // the protection trigger is disabled for teardown only.
       await client.query(`alter table content.article_revisions disable trigger article_revisions_immutable`)
       try {
-        await client.query(`delete from content.notifications where recipient_user_id in ($1, $2)`, [TEST_USER_ID, OTHER_USER_ID])
+        await client.query(`delete from content.notifications where recipient_address in ($1, $2)`, [TEST_USER_ID, OTHER_USER_ID])
         await client.query(`delete from content.search_documents where resource_id in (select id from content.articles where slug like 'test-%') or title like 'Test %'`)
         await client.query(`delete from content.activity_events where article_id in (select id from content.articles where slug like 'test-%')`)
         await client.query(`delete from content.article_revisions where article_id in (select id from content.articles where slug like 'test-%')`)
@@ -198,7 +198,7 @@ suite('content API (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
       try {
         await client.query(`alter table content.article_revisions disable trigger article_revisions_immutable`)
         try {
-          await client.query(`delete from content.notifications where recipient_user_id in ($1, $2)`, [TEST_USER_ID, OTHER_USER_ID])
+          await client.query(`delete from content.notifications where recipient_address in ($1, $2)`, [TEST_USER_ID, OTHER_USER_ID])
           await client.query(`delete from content.search_documents where title like 'Test %'`)
           await client.query(`delete from content.activity_events where article_id in (select id from content.articles where slug like 'test-%')`)
           await client.query(`delete from content.article_revisions where article_id in (select id from content.articles where slug like 'test-%')`)
@@ -491,7 +491,7 @@ suite('content API (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
     })
 
     it('scopes /v1/me/contributions to the authenticated user', async () => {
-      // The test contributor has no auth_user_id link, so contributions are empty.
+      // The test contributor has no owner_address link, so contributions are empty.
       const { status, body } = await json('/v1/me/contributions', { headers: { Authorization: 'Bearer test-token' } })
       assert.equal(status, 200)
       assert.deepEqual(body.items, [])

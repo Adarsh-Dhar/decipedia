@@ -58,10 +58,15 @@ export async function apiRequest<T>({ path, schema, init = {}, auth, timeoutMs =
     })
     const requestId = response.headers.get('x-request-id') || headers.get('x-request-id') || undefined
     if (!response.ok) {
-      const message = response.status === 401 ? 'Authentication is required.'
+      const upstream = await response.json().catch(() => null) as { error?: { message?: string } } | null
+      const upstreamMessage = typeof upstream?.error?.message === 'string' && upstream.error.message.trim()
+        ? upstream.error.message
+        : undefined
+      const message = upstreamMessage
+        ?? (response.status === 401 ? 'Authentication is required.'
         : response.status === 403 ? 'You are not allowed to perform this request.'
         : response.status === 429 ? 'Too many requests. Please try again later.'
-        : `The request failed (${response.status}).`
+        : `The request failed (${response.status}).`)
       throw new ApiClientError(message, response.status, requestId)
     }
     if (response.status === 204 && allowNoContent) return undefined as T

@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { ApiClientError } from '@/lib/api-client'
 import { assertSameOriginMutation } from '@/lib/auth/request-security'
-import { supabaseApiAuth } from '@/lib/api-auth'
+import { walletApiAuth } from '@/lib/api-auth'
 import { createApiRepositories } from '@/lib/api-repositories'
 import { preparePublicationRequestSchema, submitPublicationRequestSchema } from '@/lib/api-schemas'
 
@@ -12,7 +12,7 @@ const listQuerySchema = z.object({
   tag: z.string().trim().max(80).optional(),
   author: z.string().trim().max(80).optional(),
   type: z.enum(['all', 'articles', 'topics', 'contributors', 'article-created', 'article-updated', 'revision-published']).optional(),
-  sort: z.enum(['updated', 'reading', 'revisions', 'articles', 'recent']).optional(),
+  sort: z.enum(['updated', 'reading', 'revisions', 'articles', 'contributions', 'recent']).optional(),
   cursor: z.string().max(2048).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
   unreadOnly: z.enum(['true', 'false']).optional(),
@@ -42,13 +42,17 @@ function apiError(error: unknown) {
 }
 
 const publicApi = createApiRepositories()
-const authenticatedApi = createApiRepositories(supabaseApiAuth)
+
+function authenticatedApi(request: NextRequest) {
+  return createApiRepositories(walletApiAuth(request))
+}
 
 export async function GET(request: NextRequest, context: { params: Promise<{ segments: string[] }> }) {
   try {
     const { segments } = await context.params
     const query = queryParams(request)
     const signal = request.signal
+    const auth = authenticatedApi(request)
     let result: unknown
 
     if (segments[0] === 'status' && segments.length === 1) {
@@ -85,7 +89,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
     } else if (segments[0] === 'topics' && segments[2] === 'articles' && segments.length === 3) {
       result = await publicApi.topics.articles(segments[1], { sort: query.sort as 'updated' | 'reading' | 'revisions' | undefined, cursor: query.cursor, limit: query.limit }, signal)
     } else if (segments[0] === 'contributors' && segments.length === 1) {
-      result = await publicApi.contributors.list({ query: query.q, sort: query.sort as 'articles' | 'revisions' | 'recent' | undefined, cursor: query.cursor, limit: query.limit }, signal)
+      result = await publicApi.contributors.list({ query: query.q, sort: query.sort as 'articles' | 'revisions' | 'contributions' | 'recent' | undefined, cursor: query.cursor, limit: query.limit }, signal)
     } else if (segments[0] === 'contributors' && segments[1] === 'by-wallet' && segments.length === 3) {
       result = await publicApi.contributors.byWallet(segments[2], signal)
     } else if (segments[0] === 'contributors' && segments[2] === 'articles' && segments.length === 3) {
@@ -97,13 +101,21 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
     } else if (segments[0] === 'activity' && segments.length === 1) {
       result = await publicApi.activity.list({ type: query.type as 'article-created' | 'article-updated' | 'revision-published' | undefined, actor: query.actor, articleSlug: query.articleSlug, cursor: query.cursor, limit: query.limit }, signal)
     } else if (segments[0] === 'me' && segments[1] === 'contributions' && segments.length === 2) {
-      result = await authenticatedApi.me.contributions({ cursor: query.cursor, limit: query.limit }, signal)
+      result = await auth.me.contributions({ cursor: query.cursor, limit: query.limit }, signal)
     } else if (segments[0] === 'me' && segments[1] === 'notifications' && segments.length === 2) {
-      result = await authenticatedApi.me.notifications({ unreadOnly: query.unreadOnly === 'true', cursor: query.cursor, limit: query.limit }, signal)
+      result = await auth.me.notifications({ unreadOnly: query.unreadOnly === 'true', cursor: query.cursor, limit: query.limit }, signal)
+    } else if (segments[0] === 'me' && segments[1] === 'profile' && segments.length === 2) {
+      result = { contributor: await auth.me.profile(signal) }
+    } else if (segments[0] === 'me' && segments[1] === 'drafts' && segments.length === 2) {
+      result = await auth.me.drafts(signal)
+    } else if (segments[0] === 'me' && segments[1] === 'bookmarks' && segments.length === 2) {
+      result = await auth.me.bookmarks(signal)
+    } else if (segments[0] === 'me' && segments[1] === 'preferences' && segments.length === 2) {
+      result = { theme: await auth.me.preferences(signal) }
     } else if (segments[0] === 'me' && segments.length === 1) {
-      result = await authenticatedApi.me.current(signal)
+      result = await auth.me.current(signal)
     } else if (segments[0] === 'publications' && segments.length === 2) {
-      result = await authenticatedApi.publications.status(segments[1], signal)
+      result = await auth.publications.status(segments[1], signal)
     } else {
       return apiError(new ApiClientError('The requested content resource does not exist.', 404))
     }
@@ -120,16 +132,40 @@ const contributorLinkSchema = z.object({
   username: z.string().trim().min(1).max(80),
   claimToken: z.string().min(16).max(256),
 }).strict()
+const profileUpdateSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  bio: z.string().trim().max(500),
+}).strict()
+const draftWriteSchema = z.object({
+  title: z.string().max(160),
+  summary: z.string().max(320),
+  topic: z.string().max(120),
+  tags: z.array(z.string().max(80)).max(30),
+  references: z.array(z.string().max(500)).max(30),
+  content: z.string().max(200_000),
+  articleSlug: z.string().max(160).nullable().optional(),
+}).passthrough()
+const bookmarkWriteSchema = z.object({ articleSlug: z.string().trim().min(1).max(160) }).strict()
+const preferencesWriteSchema = z.object({ theme: z.enum(['light', 'dark', 'system']) }).strict()
 
 export async function PATCH(request: NextRequest, context: { params: Promise<{ segments: string[] }> }) {
   try {
     assertSameOriginMutation(request)
     const { segments } = await context.params
-    if (segments[0] !== 'me' || segments[1] !== 'notifications' || segments.length !== 3) return apiError(new ApiClientError('The requested content resource does not exist.', 404))
-    const parsed = markReadSchema.safeParse(await requestJson(request))
-    if (!parsed.success) return apiError(new ApiClientError('The notification read state is invalid.', 400))
-    const result = await authenticatedApi.me.markNotificationRead(segments[2], parsed.data.read, request.signal)
-    return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    const auth = authenticatedApi(request)
+    if (segments[0] === 'me' && segments[1] === 'notifications' && segments.length === 3) {
+      const parsed = markReadSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The notification read state is invalid.', 400))
+      const result = await auth.me.markNotificationRead(segments[2], parsed.data.read, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'profile' && segments.length === 2) {
+      const parsed = profileUpdateSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The profile update is invalid.', 400))
+      const result = await auth.me.updateProfile(parsed.data, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    return apiError(new ApiClientError('The requested content resource does not exist.', 404))
   } catch (error) {
     return apiError(error)
   }
@@ -139,27 +175,76 @@ export async function POST(request: NextRequest, context: { params: Promise<{ se
   try {
     assertSameOriginMutation(request)
     const { segments } = await context.params
+    const auth = authenticatedApi(request)
     if (segments[0] === 'publications' && segments[1] === 'prepare' && segments.length === 2) {
       const input = preparePublicationRequestSchema.safeParse(await requestJson(request))
       if (!input.success) return apiError(new ApiClientError('The publication details are invalid.', 400))
-      const result = await authenticatedApi.publications.prepare(input.data, request.signal)
+      const result = await auth.publications.prepare(input.data, request.signal)
       return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
     }
     if (segments[0] === 'publications' && segments[2] === 'submission' && segments.length === 3) {
       const input = submitPublicationRequestSchema.safeParse(await requestJson(request))
       if (!input.success) return apiError(new ApiClientError('The submitted transaction details are invalid.', 400))
-      const result = await authenticatedApi.publications.submit(segments[1], input.data, request.signal)
+      const result = await auth.publications.submit(segments[1], input.data, request.signal)
       return NextResponse.json(result, { status: 200, headers: { 'Cache-Control': 'private, no-store' } })
     }
     if (segments[0] === 'me' && segments[1] === 'contributor-link' && segments.length === 2) {
       const input = contributorLinkSchema.safeParse(await requestJson(request))
       if (!input.success) return apiError(new ApiClientError('The contributor link request is invalid.', 400))
-      const result = await authenticatedApi.me.linkContributor(input.data, request.signal)
+      const result = await auth.me.linkContributor(input.data, request.signal)
       return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
     }
     if (segments[0] !== 'me' || segments[1] !== 'notifications' || segments[2] !== 'read-all' || segments.length !== 3) return apiError(new ApiClientError('The requested content resource does not exist.', 404))
-    const result = await authenticatedApi.me.markAllNotificationsRead(request.signal)
+    const result = await auth.me.markAllNotificationsRead(request.signal)
     return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+  } catch (error) {
+    return apiError(error)
+  }
+}
+
+export async function PUT(request: NextRequest, context: { params: Promise<{ segments: string[] }> }) {
+  try {
+    assertSameOriginMutation(request)
+    const { segments } = await context.params
+    const auth = authenticatedApi(request)
+    if (segments[0] === 'me' && segments[1] === 'drafts' && segments.length === 3) {
+      const parsed = draftWriteSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The draft is invalid.', 400))
+      const result = await auth.me.saveDraft(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'bookmarks' && segments.length === 2) {
+      const parsed = bookmarkWriteSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The bookmark is invalid.', 400))
+      const result = await auth.me.addBookmark(parsed.data.articleSlug, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'preferences' && segments.length === 2) {
+      const parsed = preferencesWriteSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The preferences are invalid.', 400))
+      const result = await auth.me.setPreferences(parsed.data.theme, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    return apiError(new ApiClientError('The requested content resource does not exist.', 404))
+  } catch (error) {
+    return apiError(error)
+  }
+}
+
+export async function DELETE(request: NextRequest, context: { params: Promise<{ segments: string[] }> }) {
+  try {
+    assertSameOriginMutation(request)
+    const { segments } = await context.params
+    const auth = authenticatedApi(request)
+    if (segments[0] === 'me' && segments[1] === 'drafts' && segments.length === 3) {
+      const result = await auth.me.deleteDraft(segments[2], request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'bookmarks' && segments.length === 3) {
+      const result = await auth.me.removeBookmark(segments[2], request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    return apiError(new ApiClientError('The requested content resource does not exist.', 404))
   } catch (error) {
     return apiError(error)
   }

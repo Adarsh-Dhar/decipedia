@@ -6,6 +6,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 
 export function match(method, segments) {
   if (segments[0] !== 'me') return null
+  if (method === 'GET' && segments.length === 1) return { name: 'current' }
   if (method === 'GET' && segments[1] === 'contributions' && segments.length === 2) return { name: 'contributions' }
   if (method === 'GET' && segments[1] === 'notifications' && segments.length === 2) return { name: 'notifications' }
   if (method === 'PATCH' && segments[1] === 'notifications' && segments.length === 3) {
@@ -17,6 +18,22 @@ export function match(method, segments) {
   if (method === 'POST' && segments[1] === 'contributor-link' && segments.length === 2) {
     return { name: 'linkContributor' }
   }
+  if (method === 'GET' && segments[1] === 'profile' && segments.length === 2) return { name: 'getProfile' }
+  if (method === 'PATCH' && segments[1] === 'profile' && segments.length === 2) return { name: 'updateProfile' }
+  if (method === 'GET' && segments[1] === 'drafts' && segments.length === 2) return { name: 'listDrafts' }
+  if (method === 'PUT' && segments[1] === 'drafts' && segments.length === 3) {
+    return { name: 'saveDraft', draftId: segments[2] }
+  }
+  if (method === 'DELETE' && segments[1] === 'drafts' && segments.length === 3) {
+    return { name: 'deleteDraft', draftId: segments[2] }
+  }
+  if (method === 'GET' && segments[1] === 'bookmarks' && segments.length === 2) return { name: 'listBookmarks' }
+  if (method === 'PUT' && segments[1] === 'bookmarks' && segments.length === 2) return { name: 'addBookmark' }
+  if (method === 'DELETE' && segments[1] === 'bookmarks' && segments.length === 3) {
+    return { name: 'removeBookmark', articleSlug: segments[2] }
+  }
+  if (method === 'GET' && segments[1] === 'preferences' && segments.length === 2) return { name: 'getPreferences' }
+  if (method === 'PUT' && segments[1] === 'preferences' && segments.length === 2) return { name: 'setPreferences' }
   return null
 }
 
@@ -30,9 +47,10 @@ function notificationId(raw) {
 export async function handle(ctx, matched) {
   const { services, searchParams, identity } = ctx
   const userId = identity.userId
+  const ownerAddress = identity.walletAddress || identity.userId
 
   if (matched.name === 'contributions') {
-    const contributor = await services.contributors.getByAuthUserId(userId)
+    const contributor = await services.contributors.getByOwnerAddress(ownerAddress)
     if (!contributor) return { status: 200, body: { items: [], nextCursor: null, total: 0 } }
     return {
       status: 200,
@@ -48,7 +66,7 @@ export async function handle(ctx, matched) {
     const unreadOnly = unreadRaw === 'true' || unreadRaw === '1'
     return {
       status: 200,
-      body: await services.notifications.list(userId, {
+      body: await services.notifications.list(ownerAddress, {
         unreadOnly,
         cursor: searchParams.get('cursor') || undefined,
         limit: parseLimit(searchParams),
@@ -61,7 +79,7 @@ export async function handle(ctx, matched) {
     if (typeof body.read !== 'boolean') throw badRequest('read must be a boolean.')
     return {
       status: 200,
-      body: await services.notifications.markRead(userId, notificationId(matched.notificationId), body.read),
+      body: await services.notifications.markRead(ownerAddress, notificationId(matched.notificationId), body.read),
     }
   }
 
@@ -72,9 +90,61 @@ export async function handle(ctx, matched) {
     if (typeof body.claimToken !== 'string') throw badRequest('claimToken is required.')
     return {
       status: 200,
-      body: await services.contributors.linkToAuthUser({ userId, username, claimToken: body.claimToken }),
+      body: await services.contributors.linkToWallet({ walletAddress: ownerAddress, username, claimToken: body.claimToken }),
     }
   }
 
-  return { status: 200, body: await services.notifications.markAllRead(userId) }
+  if (matched.name === 'getProfile') {
+    const contributor = await services.contributors.getProfile(ownerAddress)
+    return { status: 200, body: { contributor: contributor || null } }
+  }
+
+  if (matched.name === 'updateProfile') {
+    const body = await readJsonBody(ctx.request)
+    const name = typeof body.name === 'string' ? body.name.trim() : ''
+    const bio = typeof body.bio === 'string' ? body.bio.trim() : ''
+    if (!name || name.length > 80) throw badRequest('name is required and must be 80 characters or fewer.')
+    if (bio.length > 500) throw badRequest('bio must be 500 characters or fewer.')
+    return {
+      status: 200,
+      body: await services.contributors.updateProfile({ ownerAddress, name, bio }),
+    }
+  }
+
+  if (matched.name === 'listDrafts') {
+    return { status: 200, body: await services.account.listDrafts(ownerAddress) }
+  }
+
+  if (matched.name === 'saveDraft') {
+    const body = await readJsonBody(ctx.request, 1_000_000)
+    return { status: 200, body: await services.account.saveDraft(ownerAddress, matched.draftId, body) }
+  }
+
+  if (matched.name === 'deleteDraft') {
+    return { status: 200, body: await services.account.deleteDraft(ownerAddress, matched.draftId) }
+  }
+
+  if (matched.name === 'listBookmarks') {
+    return { status: 200, body: await services.account.listBookmarks(ownerAddress) }
+  }
+
+  if (matched.name === 'addBookmark') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.account.addBookmark(ownerAddress, body) }
+  }
+
+  if (matched.name === 'removeBookmark') {
+    return { status: 200, body: await services.account.removeBookmark(ownerAddress, matched.articleSlug) }
+  }
+
+  if (matched.name === 'getPreferences') {
+    return { status: 200, body: await services.account.getPreferences(ownerAddress) }
+  }
+
+  if (matched.name === 'setPreferences') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.account.setPreferences(ownerAddress, body) }
+  }
+
+  return { status: 200, body: await services.notifications.markAllRead(ownerAddress) }
 }

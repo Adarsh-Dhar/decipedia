@@ -1,5 +1,5 @@
 import { createServer } from 'node:http'
-import { InvalidAccessTokenError, JwksUnavailableError } from './auth/supabase-jwt.mjs'
+import { InvalidAccessTokenError } from './auth/wallet-identity.mjs'
 import { HttpError, serviceUnavailable } from './http.mjs'
 import * as articleRoutes from './routes/articles.mjs'
 import * as topicRoutes from './routes/topics.mjs'
@@ -17,6 +17,7 @@ import { createRevisionService } from './services/revision-service.mjs'
 import { createActivityService } from './services/activity-service.mjs'
 import { createNotificationService } from './services/notification-service.mjs'
 import { createPublicationService } from './services/publication-service.mjs'
+import { createAccountService } from './services/account-service.mjs'
 
 const API_VERSION = '0.1.0'
 const NO_STORE = { 'Cache-Control': 'no-store' }
@@ -41,7 +42,7 @@ function isPrivateNamespace(pathname) {
 }
 
 export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = null, publication = {} }) {
-  if (typeof verifyAccessToken !== 'function') throw new Error('A Supabase access-token verifier is required.')
+  if (typeof verifyAccessToken !== 'function') throw new Error('A wallet access-token verifier is required.')
   const originAllowlist = new Set(allowedOrigins)
 
   const services = db
@@ -53,6 +54,7 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = n
         revisions: createRevisionService(db),
         activity: createActivityService(db),
         notifications: createNotificationService(db),
+        account: createAccountService(db),
         publications: publication.chainId && publication.rpcUrl && publication.realmPath
           ? createPublicationService(db, publication)
           : null,
@@ -91,7 +93,7 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = n
   return createServer(async (request, response) => {
     const origin = request.headers.origin
     const corsHeaders = origin && originAllowlist.has(origin)
-      ? { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS', Vary: 'Origin' }
+      ? { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS', Vary: 'Origin' }
       : {}
 
     if (origin && !originAllowlist.has(origin)) {
@@ -138,9 +140,6 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = n
       try {
         identity = await verifyAccessToken(match[1])
       } catch (error) {
-        if (error instanceof JwksUnavailableError) {
-          return json(response, 503, { error: { code: 'AUTH_UNAVAILABLE', message: 'Authentication is temporarily unavailable.' } }, corsHeaders)
-        }
         if (error instanceof InvalidAccessTokenError) {
           return json(response, 401, { error: { code: 'UNAUTHORIZED', message: 'The bearer token is invalid or expired.' } }, corsHeaders)
         }
@@ -150,9 +149,9 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = n
 
     try {
       if (method === 'GET' && pathname === '/v1/me') {
-        let user = { id: identity.userId, username: null, displayName: null, walletAddress: null }
+        let user = { id: identity.userId, username: null, displayName: null, walletAddress: identity.walletAddress || null }
         if (services) {
-          const contributor = await services.contributors.getByAuthUserId(identity.userId)
+          const contributor = await services.contributors.getByOwnerAddress(identity.walletAddress || identity.userId)
           if (contributor) {
             user = {
               id: identity.userId,

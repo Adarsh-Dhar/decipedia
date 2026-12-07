@@ -12,6 +12,14 @@ import {
   contributorDetailSchema,
   contributorLinkResponseSchema,
   contributorPageSchema,
+  accountDraftListSchema,
+  accountDraftResponseSchema,
+  accountDraftDeleteSchema,
+  bookmarkListSchema,
+  bookmarkResponseSchema,
+  preferencesSchema,
+  profileResponseSchema,
+  profileUpdateResponseSchema,
   healthSchema,
   contributionPageSchema,
   currentUserResponseSchema,
@@ -52,6 +60,8 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
   const get = <T>(path: string, schema: z.ZodType<T>, signal?: AbortSignal) => apiRequest({ path, schema, auth, init: { method: 'GET', signal } })
   const post = <T>(path: string, schema: z.ZodType<T>, body: unknown, signal?: AbortSignal) => apiRequest({ path, schema, auth, init: { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body), signal } })
   const patch = <T>(path: string, schema: z.ZodType<T>, body: unknown, signal?: AbortSignal) => apiRequest({ path, schema, auth, init: { method: 'PATCH', body: JSON.stringify(body), signal } })
+  const put = <T>(path: string, schema: z.ZodType<T>, body: unknown, signal?: AbortSignal) => apiRequest({ path, schema, auth, init: { method: 'PUT', body: JSON.stringify(body), signal } })
+  const del = <T>(path: string, schema: z.ZodType<T>, signal?: AbortSignal) => apiRequest({ path, schema, auth, init: { method: 'DELETE', signal } })
 
   return {
     health: (signal?: AbortSignal) => get('health', healthSchema, signal),
@@ -74,7 +84,7 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
       articles: (slug: string, query: ApiListQuery & { sort?: ApiArticleQuery['sort'] } = {}, signal?: AbortSignal): Promise<ApiPage<ApiArticleSummary>> => get(`topics/${pathSegment(slug)}/articles${queryString({ sort: query.sort, cursor: query.cursor, limit: query.limit })}`, articlePageSchema, signal),
     },
     contributors: {
-      list: (query: ApiListQuery & { query?: string; sort?: 'articles' | 'revisions' | 'recent' } = {}, signal?: AbortSignal): Promise<ApiPage<ApiContributor>> => get(`contributors${queryString({ q: query.query, sort: query.sort, cursor: query.cursor, limit: query.limit })}`, contributorPageSchema, signal),
+      list: (query: ApiListQuery & { query?: string; sort?: 'articles' | 'revisions' | 'contributions' | 'recent' } = {}, signal?: AbortSignal): Promise<ApiPage<ApiContributor>> => get(`contributors${queryString({ q: query.query, sort: query.sort, cursor: query.cursor, limit: query.limit })}`, contributorPageSchema, signal),
       async get(username: string, signal?: AbortSignal): Promise<{ contributor: ApiContributor; recentArticles?: ApiArticleSummary[] } | undefined> {
         try { return await get(`contributors/${pathSegment(username)}`, contributorDetailSchema, signal) }
         catch (error) { if (isNotFound(error)) return undefined; throw error }
@@ -110,6 +120,22 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
       },
       linkContributor: (input: { username: string; claimToken: string }, signal?: AbortSignal) =>
         post('me/contributor-link', contributorLinkResponseSchema, input, signal),
+      profile: async (signal?: AbortSignal) => (await get('me/profile', profileResponseSchema, signal)).contributor ?? null,
+      updateProfile: (input: { name: string; bio: string }, signal?: AbortSignal) =>
+        patch('me/profile', profileUpdateResponseSchema, input, signal),
+      drafts: (signal?: AbortSignal) => get('me/drafts', accountDraftListSchema, signal),
+      saveDraft: (draftId: string, body: Record<string, unknown>, signal?: AbortSignal) =>
+        put(`me/drafts/${pathSegment(draftId)}`, accountDraftResponseSchema, body, signal),
+      deleteDraft: (draftId: string, signal?: AbortSignal) =>
+        del(`me/drafts/${pathSegment(draftId)}`, accountDraftDeleteSchema, signal),
+      bookmarks: (signal?: AbortSignal) => get('me/bookmarks', bookmarkListSchema, signal),
+      addBookmark: (articleSlug: string, signal?: AbortSignal) =>
+        put('me/bookmarks', bookmarkResponseSchema, { articleSlug }, signal),
+      removeBookmark: (articleSlug: string, signal?: AbortSignal) =>
+        del(`me/bookmarks/${pathSegment(articleSlug)}`, bookmarkResponseSchema, signal),
+      preferences: async (signal?: AbortSignal) => (await get('me/preferences', preferencesSchema, signal)).theme,
+      setPreferences: (theme: 'light' | 'dark' | 'system', signal?: AbortSignal) =>
+        put('me/preferences', preferencesSchema, { theme }, signal),
     },
   }
 }

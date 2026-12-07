@@ -41,18 +41,47 @@ function txResultCandidates(tx) {
   ]
 }
 
+function responseBase(candidate) {
+  if (!candidate || typeof candidate !== 'object') return null
+  return candidate.ResponseBase
+    || candidate.response_base
+    || candidate.responseBase
+    || candidate.result?.ResponseBase
+    || candidate.result?.response_base
+    || candidate.result?.responseBase
+    || null
+}
+
+function responseBaseError(base) {
+  if (!base || typeof base !== 'object') return null
+  return base.Error ?? base.error ?? base.Err ?? null
+}
+
+function responseBaseLog(base) {
+  if (!base || typeof base !== 'object') return ''
+  return typeof base.Log === 'string' ? base.Log : typeof base.log === 'string' ? base.log : ''
+}
+
+function resultCode(candidate) {
+  if (!candidate || typeof candidate !== 'object') return NaN
+  const code = candidate.code ?? candidate.Code ?? candidate.result?.code
+  return typeof code === 'number' ? code : typeof code === 'string' && code.trim() !== '' ? Number(code) : NaN
+}
+
 // True only when the node explicitly reports the transaction failed
 // (non-zero result code or an error payload). Unknown/missing transactions
 // are NOT failures — they may simply not be indexed yet.
 export function transactionFailed(tx) {
   if (tx == null || typeof tx !== 'object') return false
   for (const candidate of txResultCandidates(tx)) {
-    if (candidate && typeof candidate === 'object') {
-      const code = candidate.code ?? candidate.Code ?? candidate.result?.code
-      const numeric = typeof code === 'number' ? code : typeof code === 'string' && code.trim() !== '' ? Number(code) : NaN
-      if (Number.isFinite(numeric)) return numeric !== 0
-      if (candidate.error || candidate.Error) return true
-    }
+    if (!candidate || typeof candidate !== 'object') continue
+    const code = resultCode(candidate)
+    if (Number.isFinite(code)) return code !== 0
+    if (candidate.error || candidate.Error) return true
+    const base = responseBase(candidate)
+    const baseError = responseBaseError(base)
+    if (baseError != null && baseError !== '' && baseError !== false) return true
+    if (/success:false/.test(responseBaseLog(base))) return true
   }
   return false
 }
@@ -61,14 +90,15 @@ export function transactionSucceeded(tx) {
   if (tx == null || typeof tx !== 'object') return false
   if (transactionFailed(tx)) return false
   for (const candidate of txResultCandidates(tx)) {
-    if (candidate && typeof candidate === 'object') {
-      const code = candidate.code ?? candidate.Code ?? candidate.result?.code
-      const numeric = typeof code === 'number' ? code : typeof code === 'string' && code.trim() !== '' ? Number(code) : NaN
-      if (Number.isFinite(numeric)) return numeric === 0
-      if (candidate.error || candidate.Error) return false
-    }
+    if (!candidate || typeof candidate !== 'object') continue
+    const code = resultCode(candidate)
+    if (Number.isFinite(code)) return code === 0
+    const base = responseBase(candidate)
+    const baseError = responseBaseError(base)
+    if ((baseError == null || baseError === '') && /success:true/.test(responseBaseLog(base))) return true
   }
-  // A node response without an explicit result code is not proof of execution.
+  // A node response without an explicit result code or success log is not
+  // proof of execution.
   return false
 }
 

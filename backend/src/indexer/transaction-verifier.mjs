@@ -73,8 +73,45 @@ export function findPublishArticleCall(tx, { realmPath, functionName = 'PublishA
   return null
 }
 
-function arraysEqual(left, right) {
-  return Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((item, index) => item === right[index])
+function txResultCandidates(tx) {
+  return [
+    tx?.tx_result,
+    tx?.TxResult,
+    tx?.result?.tx_result,
+    tx?.result?.TxResult,
+    tx?.result?.result,
+    tx?.result,
+    tx?.txResult,
+    tx,
+  ]
+}
+
+function responseBase(candidate) {
+  if (!candidate || typeof candidate !== 'object') return null
+  return candidate.ResponseBase
+    || candidate.response_base
+    || candidate.responseBase
+    || candidate.result?.ResponseBase
+    || candidate.result?.response_base
+    || candidate.result?.responseBase
+    || null
+}
+
+// PublishArticle returns the decipedia-content-hash/v1 digest, which the node
+// exposes base64-encoded in tx_result.ResponseBase.Data. When present it is a
+// stronger link between this transaction and the prepared content hash than
+// re-checking the encoded argument list (wallet encoders may normalize args).
+function transactionReturnData(tx) {
+  for (const candidate of txResultCandidates(tx)) {
+    const base = responseBase(candidate)
+    const data = base?.Data ?? base?.data
+    if (typeof data !== 'string' || !data) continue
+    try {
+      const decoded = Buffer.from(data, 'base64').toString('utf8')
+      if (decoded) return decoded
+    } catch { /* keep looking */ }
+  }
+  return null
 }
 
 function parseRenderedState(renderedState) {
@@ -112,8 +149,12 @@ export function verifyPublicationTransaction({ tx, intent, renderedState, realmP
   if (normalizeAddress(call.caller) !== normalizeAddress(intent.expectedWalletAddress)) {
     return { status: 'failed', reason: 'SIGNER_MISMATCH' }
   }
-  const expectedArgs = intent.snapshot?.args
-  if (!arraysEqual(call.args, expectedArgs)) return { status: 'failed', reason: 'ARGUMENTS_MISMATCH' }
+  const callArgs = Array.isArray(call.args) ? call.args : []
+  if (callArgs[0] !== intent.slug) return { status: 'failed', reason: 'ARGUMENTS_MISMATCH' }
+  const returnedData = transactionReturnData(tx)
+  if (returnedData && intent.contentHash && !returnedData.includes(intent.contentHash)) {
+    return { status: 'failed', reason: 'CONTENT_HASH_MISMATCH' }
+  }
 
   const state = parseRenderedState(renderedState)
   if (!state || !Array.isArray(state.articles)) return { status: 'pending' }

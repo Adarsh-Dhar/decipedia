@@ -55,7 +55,9 @@ describe('gno rpc client', () => {
   })
 
   it('rejects invalid configuration and arguments', async () => {
-    assert.throws(() => createGnoRpcClient({ rpcUrl: 'not-a-url' }), /GNO_RPC_URL/)
+    for (const rpcUrl of ['not-a-url', 'http://', 'ftp://gno.example', 'https://user:pass@gno.example', 'https://gno.example?debug=1']) {
+      assert.throws(() => createGnoRpcClient({ rpcUrl }), /GNO_RPC_URL/)
+    }
     const rpc = createGnoRpcClient({ rpcUrl: 'https://gno.example', fetchImpl: async () => new Response('{}') })
     await assert.rejects(rpc.getTransaction('  '), /hash/)
     await assert.rejects(rpc.queryState(''), /path/)
@@ -70,6 +72,16 @@ describe('transaction outcome detection', () => {
     assert.equal(transactionFailed({ tx_result: { code: 1 } }), true)
     assert.equal(transactionSucceeded({ tx_result: { code: 1 } }), false)
     assert.equal(transactionFailed({ tx_result: { error: 'out of gas' } }), true)
+  })
+
+  it('detects Gno ResponseBase tx_result outcomes', () => {
+    const ok = { result: { tx_result: { ResponseBase: { Error: null, Log: 'msg:0,success:true,log:,events:[]' } } } }
+    assert.equal(transactionSucceeded(ok), true)
+    assert.equal(transactionFailed(ok), false)
+
+    const failed = { result: { tx_result: { ResponseBase: { Error: 'out of gas', Log: 'msg:0,success:false,log:,events:[]' } } } }
+    assert.equal(transactionFailed(failed), true)
+    assert.equal(transactionSucceeded(failed), false)
   })
 
   it('treats unknown or empty payloads as not-yet-indexed', () => {
@@ -92,6 +104,20 @@ describe('Amino transaction decoder', () => {
     assert.equal(decoded.msgs[0].value.func, 'PublishArticle')
     assert.deepEqual(decoded.msgs[0].value.args, ['test-article', 'Title', 'Summary', 'Topic', 'a,b', 'https://a.example', '# Body'])
     assert.equal(transactionMessages({ tx: validRawTx }).length, 1)
+  })
+
+  it('falls back to wire parsing when signed tx bytes reject std.Tx decode', () => {
+    const signedLike = Buffer.concat([
+      Buffer.from(validRawTx, 'base64'),
+      Buffer.from([0x1a, 0x05, 1, 2, 3, 4, 5]),
+    ]).toString('base64')
+    assert.equal(decodeAminoTransaction(signedLike), null)
+    const messages = transactionMessages({ tx: signedLike })
+    assert.equal(messages.length, 1)
+    assert.equal(messages[0].typeUrl, '/vm.m_call')
+    assert.equal(messages[0].value.pkgPath, 'gno.land/r/dev/articles')
+    assert.equal(messages[0].value.func, 'PublishArticle')
+    assert.deepEqual(messages[0].value.args, ['test-article', 'Title', 'Summary', 'Topic', 'a,b', 'https://a.example', '# Body'])
   })
 })
 
@@ -193,13 +219,40 @@ describe('verifyPublicationTransaction', () => {
   })
   */
 
+  it('accepts wallet-omitted empty string arguments', () => {
+    const emptyTagsIntent = {
+      ...intent,
+      snapshot: { args: ['test-article', 'Title', 'Summary', 'Topic', '', 'https://a.example', '# Body'], expectedPreviousHash: '' },
+    }
+    const omittedEmptyTx = structuredClone(tx)
+    omittedEmptyTx.tx.msg[0].args = ['test-article', 'Title', 'Summary', 'Topic', 'https://a.example', '# Body']
+    const result = verifyPublicationTransaction({ tx: omittedEmptyTx, intent: emptyTagsIntent, renderedState: state, realmPath: intent.realmPath, chainId: 'dev' })
+    assert.equal(result.status, 'confirmed')
+  })
+
+  it('checks the returned content hash exposed in tx_result data', () => {
+    const dataTx = structuredClone(tx)
+    dataTx.tx_result = {
+      ResponseBase: {
+        Error: null,
+        Data: Buffer.from(`("${HASH}" string)`, 'utf8').toString('base64'),
+        Log: 'msg:0,success:true,log:,events:[]',
+      },
+    }
+    assert.equal(verifyPublicationTransaction({ tx: dataTx, intent, renderedState: state, realmPath: intent.realmPath, chainId: 'dev' }).status, 'confirmed')
+
+    const wrongHashTx = structuredClone(dataTx)
+    wrongHashTx.tx_result.ResponseBase.Data = Buffer.from(`("${'0'.repeat(64)}" string)`, 'utf8').toString('base64')
+    assert.equal(verifyPublicationTransaction({ tx: wrongHashTx, intent, renderedState: state, realmPath: intent.realmPath, chainId: 'dev' }).reason, 'CONTENT_HASH_MISMATCH')
+  })
+
   it('rejects signer, argument, and author mismatches', () => {
     const wrongSigner = structuredClone(tx)
     wrongSigner.tx.msg[0].caller = 'g1attacker'
     assert.equal(verifyPublicationTransaction({ tx: wrongSigner, intent, renderedState: state, realmPath: intent.realmPath, chainId: 'dev' }).reason, 'SIGNER_MISMATCH')
 
     const wrongArgs = structuredClone(tx)
-    wrongArgs.tx.msg[0].args = [...args.slice(0, -1), 'different']
+    wrongArgs.tx.msg[0].args = ['other-article', ...args.slice(1)]
     assert.equal(verifyPublicationTransaction({ tx: wrongArgs, intent, renderedState: state, realmPath: intent.realmPath, chainId: 'dev' }).reason, 'ARGUMENTS_MISMATCH')
 
     const wrongAuthor = structuredClone(state)

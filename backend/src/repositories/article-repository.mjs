@@ -167,7 +167,7 @@ export async function topicExists(db, slug) {
 
 export async function findContributorIdByUsername(db, username) {
   const result = await db.query(
-    `select id, is_public, auth_user_id from content.contributors where lower(username) = lower($1) limit 1`,
+    `select id, is_public, owner_address from content.contributors where lower(username) = lower($1) limit 1`,
     [username],
   )
   return result.rows[0] || null

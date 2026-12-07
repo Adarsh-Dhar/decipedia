@@ -1,16 +1,19 @@
 import { z } from 'zod'
 import { appConfig } from '@/lib/app-config'
 
-const httpUrl = z.string().url().refine((value) => {
-  const protocol = new URL(value).protocol
-  return protocol === 'http:' || protocol === 'https:'
-}, 'URL must use HTTP or HTTPS.')
+function parseUrl(value: string) {
+  try { return new URL(value) } catch { return null }
+}
+
+const httpUrl = z.url({ protocol: /^https?$/, error: 'URL must be a valid HTTP or HTTPS URL.' })
 const nullableString = z.string().nullable().optional()
 const nullableUrl = httpUrl.nullable().optional()
-const allowedTransactionUrl = httpUrl.refine((value) => {
-  const url = new URL(value)
-  return url.protocol === 'https:' && appConfig.transactionDomains.some((domain) => {
-    const normalized = domain.toLowerCase().replace(/^\\.+|\\.+$/g, '')
+const allowedTransactionUrl = z.url({ protocol: /^https$/, error: 'Transaction URL must be a valid HTTPS URL.' }).refine((value) => {
+  const url = parseUrl(value)
+  if (!url) return false
+  return appConfig.transactionDomains.some((domain) => {
+    const normalized = domain.toLowerCase().replace(/^\.+|\.+$/g, '')
+    if (!normalized) return false
     const host = url.hostname.toLowerCase()
     return host === normalized || host.endsWith(`.${normalized}`)
   })
@@ -103,7 +106,7 @@ export const revisionSchema = z.object({
 })
 export const revisionDetailSchema = revisionSchema.extend({
   content: z.string(),
-  snapshot: z.object({ title: z.string(), summary: z.string(), topic: z.string(), tags: z.array(z.string()), content: z.string(), references: z.array(z.string().url()) }).strict(),
+  snapshot: z.object({ title: z.string(), summary: z.string(), topic: z.string(), tags: z.array(z.string()), content: z.string(), references: z.array(httpUrl) }).strict(),
 })
 export const revisionPageSchema = z.object({ items: z.array(revisionSchema), ...pageFields }).strict()
 export const revisionDetailResponseSchema = z.object({ revision: revisionDetailSchema }).strict()
@@ -130,6 +133,27 @@ export const notificationSchema = z.object({ id: z.string(), title: z.string(), 
 export const notificationPageSchema = z.object({ items: z.array(notificationSchema), ...pageFields }).strict()
 export const notificationResponseSchema = z.object({ notification: notificationSchema }).strict()
 
+export const accountDraftSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  summary: z.string(),
+  topic: z.string(),
+  tags: z.array(z.string()),
+  references: z.array(z.string()),
+  content: z.string(),
+  articleSlug: nullableString,
+  savedAt: nullableString,
+  updatedAt: nullableString,
+}).strict()
+export const accountDraftListSchema = z.object({ items: z.array(accountDraftSchema) }).strict()
+export const accountDraftResponseSchema = z.object({ draft: accountDraftSchema }).strict()
+export const accountDraftDeleteSchema = z.object({ deleted: z.boolean() }).strict()
+export const bookmarkListSchema = z.object({ items: z.array(z.string()) }).strict()
+export const bookmarkResponseSchema = z.object({ articleSlug: z.string(), saved: z.boolean() }).strict()
+export const preferencesSchema = z.object({ theme: z.enum(['light', 'dark', 'system']) }).strict()
+export const profileResponseSchema = z.object({ contributor: contributorSchema.nullable() }).strict()
+export const profileUpdateResponseSchema = z.object({ contributor: contributorSchema }).strict()
+
 export const articleWriteInputSchema = z.object({
   title: z.string().trim().min(1).max(160),
   summary: z.string().trim().min(1).max(320),
@@ -140,6 +164,7 @@ export const articleWriteInputSchema = z.object({
 }).strict()
 export const preparePublicationRequestSchema = z.object({
   kind: z.enum(['article-create', 'article-revision']),
+  walletAddress: z.string().trim().min(3).max(160),
   articleSlug: z.string().optional(),
   article: articleWriteInputSchema,
   revisionSummary: z.string().max(500).optional(),
@@ -173,7 +198,7 @@ export const publicationStatusResponseSchema = z.object({
   transactionHash: nullableString,
   articleSlug: nullableString,
   revisionId: nullableString,
-  verificationStatus: verificationStatusSchema.optional(),
+  verificationStatus: verificationStatusSchema.nullable().optional(),
   explorerUrl: allowedTransactionUrl.nullable().optional(),
   failureCode: nullableString,
   failureMessage: nullableString,

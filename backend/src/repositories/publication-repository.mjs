@@ -1,7 +1,7 @@
 const PUBLICATION_SELECT = `
   select
     p.id,
-    p.owner_user_id as "ownerUserId",
+    p.owner_address as "ownerAddress",
     p.contributor_id as "contributorId",
     p.kind,
     p.slug,
@@ -26,12 +26,12 @@ const PUBLICATION_SELECT = `
 export async function createPublicationIntent(db, intent) {
   const result = await db.query(
     `insert into content.publication_intents
-       (owner_user_id, contributor_id, kind, slug, snapshot, content_hash,
+       (owner_address, contributor_id, kind, slug, snapshot, content_hash,
         expected_wallet_address, expected_revision_number, chain_id, realm_path,
         status, idempotency_key, expires_at)
-     values ($1::uuid, $2::uuid, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, 'awaiting-wallet', $11, $12)
+     values ($1, $2::uuid, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, 'awaiting-wallet', $11, $12)
      returning
-       id, owner_user_id as "ownerUserId", contributor_id as "contributorId", kind, slug,
+       id, owner_address as "ownerAddress", contributor_id as "contributorId", kind, slug,
        snapshot, content_hash as "contentHash", expected_wallet_address as "expectedWalletAddress",
        expected_revision_number as "expectedRevisionNumber", chain_id as "chainId",
        realm_path as "realmPath", status, transaction_hash as "transactionHash",
@@ -62,14 +62,38 @@ export async function getPublicationIntentById(db, id) {
 }
 
 export async function getOwnedPublicationIntent(db, { id, ownerUserId }) {
-  const result = await db.query(`${PUBLICATION_SELECT} where p.id = $1::uuid and p.owner_user_id = $2::uuid limit 1`, [id, ownerUserId])
+  const result = await db.query(`${PUBLICATION_SELECT} where p.id = $1::uuid and p.owner_address = $2 limit 1`, [id, ownerUserId])
   return result.rows[0] || null
 }
 
 export async function findPublicationIntentByIdempotencyKey(db, { ownerUserId, idempotencyKey }) {
   const result = await db.query(
-    `${PUBLICATION_SELECT} where p.owner_user_id = $1::uuid and p.idempotency_key = $2 limit 1`,
+    `${PUBLICATION_SELECT} where p.owner_address = $1 and p.idempotency_key = $2 limit 1`,
     [ownerUserId, idempotencyKey],
+  )
+  return result.rows[0] || null
+}
+
+// Refreshes the signer bound to an in-flight intent. Used when the owner's
+// contributor wallet changes between prepare calls; the idempotency key is
+// unique forever, so the row is updated in place rather than replaced.
+export async function updatePublicationIntentExpectedWallet(db, { id, ownerUserId, expectedWalletAddress }) {
+  const result = await db.query(
+    `update content.publication_intents
+        set expected_wallet_address = $3, updated_at = now()
+      where id = $1::uuid
+        and owner_address = $2
+        and status = 'awaiting-wallet'
+        and expires_at > now()
+      returning
+        id, owner_address as "ownerAddress", contributor_id as "contributorId", kind, slug,
+        snapshot, content_hash as "contentHash", expected_wallet_address as "expectedWalletAddress",
+        expected_revision_number as "expectedRevisionNumber", chain_id as "chainId",
+        realm_path as "realmPath", status, transaction_hash as "transactionHash",
+        article_id as "articleId", revision_id as "revisionId",
+        idempotency_key as "idempotencyKey", expires_at as "expiresAt",
+        failure_reason as "failureReason", created_at as "createdAt", updated_at as "updatedAt"`,
+    [id, ownerUserId, expectedWalletAddress],
   )
   return result.rows[0] || null
 }
@@ -80,13 +104,13 @@ export async function submitPublicationIntent(db, { id, ownerUserId, chainId, tr
         set status = 'submitted', transaction_hash = $4, failure_reason = null,
             expires_at = now() + interval '24 hours', updated_at = now()
       where id = $1::uuid
-        and owner_user_id = $2::uuid
+        and owner_address = $2
         and chain_id = $3
         and status = 'awaiting-wallet'
         and expires_at > now()
         and transaction_hash is null
       returning
-        id, owner_user_id as "ownerUserId", contributor_id as "contributorId", kind, slug,
+        id, owner_address as "ownerAddress", contributor_id as "contributorId", kind, slug,
         snapshot, content_hash as "contentHash", expected_wallet_address as "expectedWalletAddress",
         expected_revision_number as "expectedRevisionNumber", chain_id as "chainId",
         realm_path as "realmPath", status, transaction_hash as "transactionHash",

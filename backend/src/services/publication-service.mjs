@@ -7,6 +7,7 @@ import {
   getOwnedPublicationIntent,
   markPublicationIntentExpired,
   submitPublicationIntent,
+  updatePublicationIntentExpectedWallet,
 } from '../repositories/publication-repository.mjs'
 import { findTopicBySlugOrName } from '../repositories/topic-repository.mjs'
 
@@ -121,6 +122,23 @@ async function originalAuthorWallet(db, articleId) {
   return normalizeWalletAddress(result.rows[0]?.walletAddress)
 }
 
+// The wallet that published an article's first revision. Prefers the confirmed
+// publication intent (the actual on-chain signer); falls back to the original
+// author's profile wallet for articles published before intents existed.
+async function articlePublisherWallet(db, slug, articleId) {
+  const intent = await db.query(
+    `select expected_wallet_address as "walletAddress"
+       from content.publication_intents
+      where slug = $1 and status = 'confirmed'
+      order by updated_at desc
+      limit 1`,
+    [slug],
+  )
+  const fromIntent = normalizeWalletAddress(intent.rows[0]?.walletAddress)
+  if (fromIntent) return fromIntent
+  return originalAuthorWallet(db, articleId)
+}
+
 function preparedResponse(intent, config) {
   const snapshot = intent.snapshot || {}
   return {
@@ -200,13 +218,20 @@ export function createPublicationService(db, config = {}) {
 
       const contributor = await db.query(
         `select id, username, name, wallet_address as "walletAddress"
-           from content.contributors where auth_user_id = $1::uuid limit 1`,
+           from content.contributors where lower(owner_address) = $1 limit 1`,
         [userId],
       )
       const contributorRow = contributor.rows[0]
       if (!contributorRow) throw forbidden('Link a contributor profile before publishing.')
-      const walletAddress = normalizeWalletAddress(contributorRow.walletAddress)
-      if (!walletAddress) throw forbidden('A verified wallet address is required before publishing.')
+      // The expected signer is the wallet that owns this account — the same
+      // address presented as the bearer token. The on-chain transaction is
+      // what proves control of the key.
+      const walletAddress = normalizeWalletAddress(userId)
+      if (!walletAddress) throw badRequest('walletAddress is invalid.')
+      if (input.walletAddress !== undefined && input.walletAddress !== null && input.walletAddress !== '') {
+        const requested = normalizeWalletAddress(input.walletAddress)
+        if (requested !== walletAddress) throw forbidden('The connected wallet does not match this account.')
+      }
 
       const article = input.article && typeof input.article === 'object' ? input.article : {}
       const title = cleanString(article.title, 'title', { required: true, max: 160, maxBytes: 200 })
@@ -245,7 +270,17 @@ export function createPublicationService(db, config = {}) {
           if (!sameRequest || existing.status !== 'awaiting-wallet' || isExpired(existing)) {
             throw conflict('The idempotency key has already been used.')
           }
-          return preparedResponse(existing, publicationConfig)
+          // The contributor's linked wallet may have changed since the intent
+          // was created; rebind the expected signer so the owner can still
+          // sign with their current wallet.
+          const refreshed = existing.expectedWalletAddress === walletAddress
+            ? existing
+            : await updatePublicationIntentExpectedWallet(client, {
+                id: existing.id,
+                ownerUserId: userId,
+                expectedWalletAddress: walletAddress,
+              }) || existing
+          return preparedResponse(refreshed, publicationConfig)
         }
 
         let slug
@@ -263,8 +298,8 @@ export function createPublicationService(db, config = {}) {
           const context = await articlePublicationContext(client, slug)
           if (!context) throw notFound('The requested article does not exist.')
           if (context.status !== 'published') throw notFound('The requested article does not exist.')
-          const creatorWallet = await originalAuthorWallet(client, context.id)
-          if (!creatorWallet || creatorWallet !== walletAddress) {
+          const creatorWallet = await articlePublisherWallet(client, slug, context.id)
+          if (creatorWallet && creatorWallet !== walletAddress) {
             throw forbidden('Only the original article author may prepare a revision.')
           }
           expectedRevisionNumber = Number(context.currentRevisionNumber) + 1

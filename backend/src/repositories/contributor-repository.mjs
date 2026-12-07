@@ -2,9 +2,10 @@ import { badRequest } from '../http.mjs'
 import { decodeCursor, encodeCursor } from '../pagination/cursor.mjs'
 
 const SORTS = {
-  articles: { expr: 'stats.articles', direction: 'desc' },
-  revisions: { expr: 'stats.revisions', direction: 'desc' },
-  recent: { expr: 'stats.last_activity', direction: 'desc' },
+  articles: { column: 'articles', cast: '::int' },
+  revisions: { column: 'revisions', cast: '::int' },
+  contributions: { column: 'contributions', cast: '::int' },
+  recent: { column: 'lastActivity', cast: '::timestamptz' },
 }
 
 const CONTRIBUTOR_SELECT = `
@@ -18,9 +19,10 @@ const CONTRIBUTOR_SELECT = `
     c.website_url as "websiteUrl",
     c.joined_at as "joinedAt",
     c.is_public as "isPublic",
-    c.auth_user_id as "authUserId",
+    c.owner_address as "ownerAddress",
     stats.articles,
     stats.revisions,
+    (stats.articles + stats.revisions)::int as contributions,
     stats.last_activity as "lastActivity",
     stats.last_activity::text as "lastActivityCursor"
   from content.contributors c
@@ -37,7 +39,7 @@ const CONTRIBUTOR_SELECT = `
 
 export async function listContributors(db, { q, sort = 'recent', cursor: rawCursor, limit = 20 }) {
   const sortKey = SORTS[sort]
-  if (!sortKey) throw badRequest('sort must be one of: articles, revisions, recent.')
+  if (!sortKey) throw badRequest('sort must be one of: articles, revisions, contributions, recent.')
   const cursor = decodeCursor(rawCursor, 'contributors')
   if (cursor && cursor.sort !== sort) throw badRequest('The cursor does not match the requested sort order.')
 
@@ -51,16 +53,15 @@ export async function listContributors(db, { q, sort = 'recent', cursor: rawCurs
   }
   if (cursor) {
     params.push(cursor.v, cursor.id)
-    const keyColumn = sort === 'articles' ? 'articles' : sort === 'revisions' ? 'revisions' : '"lastActivity"'
-    const cast = sort === 'recent' ? '::timestamptz' : '::int'
-    clauses.push(`(s.${keyColumn} < $${params.length - 1}${cast} or (s.${keyColumn} = $${params.length - 1}${cast} and s.id < $${params.length}::uuid))`)
+    const keyColumn = `"${sortKey.column}"`
+    clauses.push(`(s.${keyColumn} < $${params.length - 1}${sortKey.cast} or (s.${keyColumn} = $${params.length - 1}${sortKey.cast} and s.id < $${params.length}::uuid))`)
   }
   const where = clauses.length ? ` where ${clauses.join(' and ')}` : ''
   params.push(limit + 1)
 
   const result = await db.query(
     `select * from (${CONTRIBUTOR_SELECT}) s${where}
-     order by s."${sort === 'articles' ? 'articles' : sort === 'revisions' ? 'revisions' : 'lastActivity'}" ${sortKey.direction} nulls last, s.id ${sortKey.direction}
+     order by s."${sortKey.column}" desc nulls last, s.id desc
      limit $${params.length}`,
     params,
   )
@@ -68,7 +69,7 @@ export async function listContributors(db, { q, sort = 'recent', cursor: rawCurs
   const last = rows[rows.length - 1]
   let nextCursor = null
   if (result.rows.length > limit && last) {
-    const value = sort === 'recent' ? last.lastActivityCursor : (sort === 'articles' ? last.articles : last.revisions)
+    const value = sort === 'recent' ? last.lastActivityCursor : last[sort]
     nextCursor = encodeCursor({ k: 'contributors', sort, v: value, id: last.id })
   }
   return { rows, nextCursor }
@@ -110,11 +111,13 @@ export async function getContributorByWallet(db, address) {
   return result.rows[0] || null
 }
 
-export async function getContributorByAuthUserId(db, authUserId) {
+export async function getContributorByOwnerAddress(db, ownerAddress) {
+  const normalized = normalizeWalletAddress(ownerAddress)
+  if (!normalized) return null
   const result = await db.query(
-    `select id, username, name, wallet_address as "walletAddress", auth_user_id as "authUserId"
-       from content.contributors where auth_user_id = $1::uuid limit 1`,
-    [authUserId],
+    `select id, username, name, bio, wallet_address as "walletAddress", owner_address as "ownerAddress"
+       from content.contributors where lower(owner_address) = $1 limit 1`,
+    [normalized],
   )
   return result.rows[0] || null
 }
@@ -123,7 +126,7 @@ export async function getContributorByAuthUserId(db, authUserId) {
 // the claim token hash; the hash must never leave the service layer.
 export async function getContributorClaimTarget(db, username) {
   const result = await db.query(
-    `select id, username, name, auth_user_id as "authUserId", is_public as "isPublic",
+    `select id, username, name, owner_address as "ownerAddress", is_public as "isPublic",
             claim_token_hash as "claimTokenHash"
        from content.contributors where lower(username) = lower($1) limit 1`,
     [username],
@@ -131,16 +134,29 @@ export async function getContributorClaimTarget(db, username) {
   return result.rows[0] || null
 }
 
-// Atomically links an unclaimed contributor to an auth user. The
-// `auth_user_id is null` predicate makes the claim single-use: a second
-// account can never take over an already-linked profile.
-export async function claimContributor(db, { contributorId, authUserId, claimTokenHash }) {
+export async function updateContributorProfile(db, { ownerAddress, name, bio }) {
+  const normalized = normalizeWalletAddress(ownerAddress)
+  if (!normalized) return null
   const result = await db.query(
     `update content.contributors
-        set auth_user_id = $2::uuid
-      where id = $1::uuid and auth_user_id is null and claim_token_hash = $3
+        set name = $2, bio = $3
+      where lower(owner_address) = $1
+      returning id, username, name, bio, wallet_address as "walletAddress", owner_address as "ownerAddress"`,
+    [normalized, name, bio],
+  )
+  return result.rows[0] || null
+}
+
+// Atomically links an unclaimed contributor to a wallet address. The
+// `owner_address is null` predicate makes the claim single-use: a second
+// wallet can never take over an already-linked profile.
+export async function claimContributor(db, { contributorId, ownerAddress, claimTokenHash }) {
+  const result = await db.query(
+    `update content.contributors
+        set owner_address = $2
+      where id = $1::uuid and owner_address is null and claim_token_hash = $3
       returning id`,
-    [contributorId, authUserId, claimTokenHash],
+    [contributorId, ownerAddress, claimTokenHash],
   )
   return result.rows[0] || null
 }
