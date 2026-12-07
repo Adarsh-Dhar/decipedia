@@ -27,6 +27,16 @@ function responseError(operation: string, response: { code?: number; status?: st
   return new Error(`Adena ${operation} failed: ${detail || 'unknown wallet response'}`)
 }
 
+function isWalletLocked(response: { code?: number; type?: string; message?: string }) {
+  return response.code === 2000 || /wallet_locked|is locked|wallet is locked/i.test(`${response.type || ''} ${response.message || ''}`)
+}
+
+const WALLET_LOCKED_MESSAGE = 'Adena is locked. Unlock your wallet in the extension and try again.'
+
+function lockedAwareError(operation: string, response: { code?: number; status?: string; type?: string; message?: string }) {
+  return isWalletLocked(response) ? new Error(WALLET_LOCKED_MESSAGE) : responseError(operation, response)
+}
+
 export class AdenaWalletAdapter implements GnoWalletAdapter {
   isAvailable(): boolean {
     return typeof window !== 'undefined' && Boolean(window.adena)
@@ -46,7 +56,8 @@ export class AdenaWalletAdapter implements GnoWalletAdapter {
       connection = await wallet.AddEstablish('Decipedia')
     } catch (error) {
       walletDebug('connect:AddEstablish:throw', { elapsedMs: Math.round(performance.now() - startedAt), error: String(error) })
-      throw new Error(`Adena AddEstablish failed: ${error instanceof Error ? error.message : String(error)}`)
+      const message = error instanceof Error ? error.message : String(error)
+      throw new Error(/wallet_locked|is locked/i.test(message) ? WALLET_LOCKED_MESSAGE : `Adena AddEstablish failed: ${message}`)
     }
     walletDebug('connect:AddEstablish:response', { elapsedMs: Math.round(performance.now() - startedAt), code: connection.code, status: connection.status, type: connection.type, message: connection.message })
     if (connection.code !== 0 && !isAlreadyConfigured(connection)) {
@@ -75,13 +86,14 @@ export class AdenaWalletAdapter implements GnoWalletAdapter {
       response = await wallet.GetAccount()
     } catch (error) {
       walletDebug('GetAccount:throw', { error: String(error) })
-      throw new Error(`Adena GetAccount failed: ${error instanceof Error ? error.message : String(error)}`)
+      const message = error instanceof Error ? error.message : String(error)
+      throw new Error(/wallet_locked|is locked/i.test(message) ? WALLET_LOCKED_MESSAGE : `Adena GetAccount failed: ${message}`)
     }
     walletDebug('GetAccount:response', { code: response.code, status: response.status, type: response.type, message: response.message, chainId: response.data?.chainId })
     const address = response.data?.address
     const chainId = response.data?.chainId
     if (response.code !== 0 || !address || !chainId) {
-      throw responseError('GetAccount', response)
+      throw lockedAwareError('GetAccount', response)
     }
     return { address, chainId }
   }
@@ -111,11 +123,14 @@ export class AdenaWalletAdapter implements GnoWalletAdapter {
         chainId: call.chainId,
         rpcUrl: call.rpcUrl,
       },
-    }, { withNotification: true, isVisibleResult: true })
+    // Keep the approval notification, but do not let Adena redirect the tab
+    // to its optional localhost transaction-details UI (usually port 3000).
+    // Decipedia receives the hash and renders publication status itself.
+    }, { withNotification: true, isVisibleResult: false })
 
     const hash = response.data?.hash
     if (response.code !== 0 || response.status !== 'success' || !hash) {
-      throw new Error(response.message || 'The transaction was not submitted.')
+      throw isWalletLocked(response) ? new Error(WALLET_LOCKED_MESSAGE) : new Error(response.message || 'The transaction was not submitted.')
     }
     return { transactionHash: hash, height: response.data?.height }
   }
@@ -136,7 +151,8 @@ export async function ensureAdenaNetwork(options: { chainId: string; rpcUrl: str
     }
   } catch (error) {
     walletDebug('AddNetwork:throw', { error: String(error) })
-    if (error instanceof Error && /already|exists|previously added/i.test(error.message)) return
-    throw new Error(`Adena AddNetwork failed: ${error instanceof Error ? error.message : String(error)}`)
+    const message = error instanceof Error ? error.message : String(error)
+    if (/already|exists|previously added/i.test(message)) return
+    throw new Error(/wallet_locked|is locked/i.test(message) ? WALLET_LOCKED_MESSAGE : `Adena AddNetwork failed: ${message}`)
   }
 }

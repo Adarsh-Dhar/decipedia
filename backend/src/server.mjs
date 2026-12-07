@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import dotenv from 'dotenv'
 import { createApiServer } from './app.mjs'
-import { createSupabaseJwtVerifier } from './auth/supabase-jwt.mjs'
+import { createWalletIdentityVerifier } from './auth/wallet-identity.mjs'
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 // Environment must be loaded before ./db/pool.mjs is imported: that module
@@ -16,17 +16,6 @@ dotenv.config({ path: path.join(projectRoot, 'backend', '.env.local'), quiet: tr
 
 const { checkDatabase, pool } = await import('./db/pool.mjs')
 
-const supabaseUrlValue = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL
-if (!supabaseUrlValue) throw new Error('SUPABASE_URL is required to start the backend.')
-
-const supabaseUrl = new URL(supabaseUrlValue)
-if (supabaseUrl.protocol !== 'https:' && supabaseUrl.hostname !== '127.0.0.1' && supabaseUrl.hostname !== 'localhost') {
-  throw new Error('SUPABASE_URL must use HTTPS.')
-}
-
-const issuer = process.env.SUPABASE_JWT_ISSUER || new URL('/auth/v1', supabaseUrl).toString().replace(/\/$/, '')
-const audience = process.env.SUPABASE_JWT_AUDIENCE || 'authenticated'
-const jwksUrl = new URL('/auth/v1/.well-known/jwks.json', supabaseUrl).toString()
 const port = Number(process.env.BACKEND_PORT || process.env.PORT || 4100)
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('BACKEND_PORT must be a valid TCP port.')
 
@@ -41,7 +30,7 @@ if (!databaseUrl) throw new Error('DATABASE_URL is required to start the backend
 await checkDatabase()
 
 const server = createApiServer({
-  verifyAccessToken: createSupabaseJwtVerifier({ jwksUrl, issuer, audience }),
+  verifyAccessToken: createWalletIdentityVerifier(),
   allowedOrigins,
   publication: {
     chainId: process.env.GNO_CHAIN_ID,

@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto'
 import {
   claimContributor,
-  getContributorByAuthUserId,
+  getContributorById,
+  getContributorByOwnerAddress,
   getContributorByUsername,
   getContributorByWallet,
-  getContributorById,
   getContributorClaimTarget,
   listContributors,
   listContributorsByIds,
+  normalizeWalletAddress,
+  updateContributorProfile,
 } from '../repositories/contributor-repository.mjs'
 import { listArticles } from '../repositories/article-repository.mjs'
 import { listActivity } from '../repositories/activity-repository.mjs'
@@ -48,15 +50,28 @@ export function createContributorService(db) {
       return getContributorById(db, id)
     },
 
-    async getByAuthUserId(authUserId) {
-      return getContributorByAuthUserId(db, authUserId)
+    async getByOwnerAddress(ownerAddress) {
+      return getContributorByOwnerAddress(db, ownerAddress)
     },
 
-    // Links an existing contributor profile to the authenticated account.
+    async getProfile(ownerAddress) {
+      return getContributorByOwnerAddress(db, ownerAddress)
+    },
+
+    async updateProfile({ ownerAddress, name, bio }) {
+      const row = await updateContributorProfile(db, { ownerAddress, name, bio })
+      if (!row) throw notFound('Link a contributor profile before editing it.')
+      const full = await getContributorById(db, row.id)
+      return { contributor: toContributor(full || row) }
+    },
+
+    // Links an existing contributor profile to the connected wallet.
     // Ownership is proven by an out-of-band claim token whose SHA-256 digest
     // was stored on the profile (see backend/scripts/issue-claim-token.mjs);
-    // the authenticated user id always comes from the verified JWT.
-    async linkToAuthUser({ userId, username, claimToken }) {
+    // the wallet address always comes from the verified bearer token.
+    async linkToWallet({ walletAddress, username, claimToken }) {
+      const ownerAddress = normalizeWalletAddress(walletAddress)
+      if (!ownerAddress) throw badRequest('walletAddress is invalid.')
       if (typeof username !== 'string' || !USERNAME_PATTERN.test(username)) {
         throw badRequest('username is invalid.')
       }
@@ -67,17 +82,17 @@ export function createContributorService(db) {
       const target = await getContributorClaimTarget(db, username)
       // Only public profiles can be claimed; private profiles are not linkable.
       if (!target || !target.isPublic) throw notFound('The requested contributor does not exist.')
-      if (target.authUserId === userId) {
+      if (target.ownerAddress && target.ownerAddress.toLowerCase() === ownerAddress) {
         const row = await getContributorById(db, target.id)
         return { contributor: toContributor(row) }
       }
-      if (target.authUserId) throw conflict('This contributor profile is already linked to an account.')
-      if (await getContributorByAuthUserId(db, userId)) {
-        throw conflict('This account is already linked to a contributor profile.')
+      if (target.ownerAddress) throw conflict('This contributor profile is already linked to a wallet.')
+      if (await getContributorByOwnerAddress(db, ownerAddress)) {
+        throw conflict('This wallet is already linked to a contributor profile.')
       }
 
       const claimTokenHash = createHash('sha256').update(claimToken, 'utf8').digest('hex')
-      const claimed = await claimContributor(db, { contributorId: target.id, authUserId: userId, claimTokenHash })
+      const claimed = await claimContributor(db, { contributorId: target.id, ownerAddress, claimTokenHash })
       if (!claimed) throw forbidden('The claim token is invalid.')
 
       const row = await getContributorById(db, target.id)

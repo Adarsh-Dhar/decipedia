@@ -1,6 +1,6 @@
 import { badRequest, notFound, optionalParam, parseLimit } from '../http.mjs'
 
-const SORTS = ['articles', 'revisions', 'recent']
+const SORTS = ['articles', 'revisions', 'contributions', 'recent']
 const USERNAME_PATTERN = /^[a-zA-Z0-9_.-]{1,80}$/
 
 export function match(method, segments) {
@@ -30,7 +30,7 @@ export async function handle(ctx, matched) {
   const { services, searchParams } = ctx
   if (matched.name === 'list') {
     const sort = optionalParam(searchParams, 'sort', 20) || 'recent'
-    if (!SORTS.includes(sort)) throw badRequest('sort must be one of: articles, revisions, recent.')
+    if (!SORTS.includes(sort)) throw badRequest('sort must be one of: articles, revisions, contributions, recent.')
     return {
       status: 200,
       body: await services.contributors.list({

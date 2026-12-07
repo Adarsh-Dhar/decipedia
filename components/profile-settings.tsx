@@ -1,15 +1,10 @@
 'use client'
 
-import { useState, useSyncExternalStore, type FormEvent } from 'react'
-import Link from 'next/link'
+import { useState, type FormEvent } from 'react'
 import useSWR from 'swr'
-import { getCurrentUser } from '@/lib/supabase/auth'
-import { getOwnProfile, saveOwnProfile } from '@/lib/supabase/data'
+import { useWalletUser } from '@/lib/account'
+import { getOwnProfile, saveOwnProfile } from '@/lib/account-data'
 import { appConfig } from '@/lib/app-config'
-
-const subscribeToHydration = () => () => {}
-const getHydratedSnapshot = () => true
-const getServerHydratedSnapshot = () => false
 
 function getDemoProfile() {
   try {
@@ -49,15 +44,12 @@ function ProfileForm({ initialDisplayName, initialBio, isLocal, onSave }: { init
 }
 
 export function ProfileSettings() {
-  const hydrated = useSyncExternalStore(subscribeToHydration, getHydratedSnapshot, getServerHydratedSnapshot)
   const isLocal = appConfig.accountMode === 'local'
-  const { data: user, error: userError, isLoading: userLoading } = useSWR(isLocal ? null : 'deci-current-user', getCurrentUser)
+  const user = useWalletUser()
   const { data: profile, error: profileError, mutate, isLoading: profileLoading } = useSWR(isLocal ? 'demo-profile' : user ? ['own-profile', user.id] : null, () => isLocal ? getDemoProfile() : getOwnProfile())
 
-  if (!isLocal && !hydrated) return <p role="status">Checking your account…</p>
-  if (userError) return <p className="settings-feedback" role="alert">Your account could not be checked. Refresh the page and try again.</p>
   if (profileError) return <p className="settings-feedback" role="alert">Your profile could not be loaded. Refresh the page and try again.</p>
-  if (!isLocal && (userLoading || !user)) return <div className="profile-signin">{userLoading ? <p role="status">Checking your account…</p> : <><p>Sign in to keep your profile private and synced across devices.</p><Link className="button button-dark" href="/auth/login?next=%2Fsettings%2Fprofile">Sign in</Link></>}</div>
+  if (!isLocal && !user) return <div className="profile-signin"><p>Connect your wallet to keep your profile synced to your address.</p></div>
   if (profileLoading) return <p role="status">Loading your profile…</p>
 
   const saveProfile = async (displayName: string, bio: string) => {

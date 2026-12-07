@@ -8,7 +8,7 @@ describe('API content route resolution', () => {
     ['/activity', 'activity'], ['/articles/new', 'article-new'], ['/articles/alice/edit', 'article-edit'],
     ['/articles/alice/history', 'history'], ['/articles/alice/history/compare', 'history-compare'],
     ['/articles/alice', 'article'], ['/dashboard', 'dashboard'], ['/contributions', 'contributions'],
-    ['/saved', 'saved'], ['/notifications', 'notifications'],
+    ['/saved', 'saved'], ['/notifications', 'notifications'], ['/leaderboard', 'leaderboard'],
   ] as const)('resolves %s to %s', (path, expected) => {
     expect(resolveApiContentRoute(path).page).toBe(expected)
     expect(shouldUseApiContent(path)).toBe(true)

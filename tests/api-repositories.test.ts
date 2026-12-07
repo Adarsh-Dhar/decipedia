@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiClientError } from '../lib/api-client'
 import { createApiRepositories } from '../lib/api-repositories'
+import { articleWriteInputSchema, publicationStatusResponseSchema } from '../lib/api-schemas'
 
 vi.mock('../lib/app-config', () => ({ appConfig: { transactionDomains: ['wallet.example'] } }))
 
@@ -81,6 +82,7 @@ describe('HTTP repositories', () => {
 
     const publication = await repositories.publications.prepare({
       kind: 'article-create',
+      walletAddress: 'g1publisher',
       idempotencyKey: 'publication-attempt-001',
       article: { title: 'API contracts', summary: 'Explicit boundaries help teams.', topic: 'Developer Tools', tags: ['APIs'], content: 'A clear contract.', references: [] },
     })
@@ -94,5 +96,49 @@ describe('HTTP repositories', () => {
   it('rejects invalid contract payloads rather than returning untyped data', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ items: [{ ...articleSummary, verificationStatus: 'maybe' }] })))
     await expect(createApiRepositories().articles.list()).rejects.toBeInstanceOf(ApiClientError)
+  })
+
+  it('rejects malformed URLs as validation failures instead of runtime URL errors', () => {
+    const article = {
+      title: 'API contracts',
+      summary: 'Explicit boundaries help teams.',
+      topic: 'Developer Tools',
+      tags: ['APIs'],
+      content: 'A clear contract.',
+      references: ['not a url'],
+    }
+    expect(articleWriteInputSchema.safeParse(article).success).toBe(false)
+
+    const publication = {
+      publicationId: 'publication-1',
+      status: 'confirmed',
+      contentHash: 'sha256:opaque-backend-hash',
+      transactionHash: 'tx-1',
+      articleSlug: 'clear-contracts',
+      revisionId: 'revision-1',
+      explorerUrl: 'not a url',
+      failureCode: null,
+      failureMessage: null,
+      updatedAt: '2026-11-28T12:00:00Z',
+    }
+    expect(publicationStatusResponseSchema.safeParse(publication).success).toBe(false)
+  })
+
+  it('keeps transaction explorer URLs HTTPS-only and limited to configured domains', () => {
+    const publication = {
+      publicationId: 'publication-1',
+      status: 'confirmed',
+      contentHash: 'sha256:opaque-backend-hash',
+      transactionHash: 'tx-1',
+      articleSlug: 'clear-contracts',
+      revisionId: 'revision-1',
+      failureCode: null,
+      failureMessage: null,
+      updatedAt: '2026-11-28T12:00:00Z',
+    }
+
+    expect(publicationStatusResponseSchema.safeParse({ ...publication, explorerUrl: 'https://tx.wallet.example/tx/1' }).success).toBe(true)
+    expect(publicationStatusResponseSchema.safeParse({ ...publication, explorerUrl: 'http://tx.wallet.example/tx/1' }).success).toBe(false)
+    expect(publicationStatusResponseSchema.safeParse({ ...publication, explorerUrl: 'https://evil.example/tx/1' }).success).toBe(false)
   })
 })

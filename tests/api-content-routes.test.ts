@@ -1,20 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { createClient } = vi.hoisted(() => ({ createClient: vi.fn() }))
-vi.mock('@/lib/supabase/server', () => ({ createClient }))
-
 import { GET, POST } from '../app/api/content/[...segments]/route'
+
+const WALLET = 'g1us8428u2a5satrlxzagqqa5m6vmuze025anjlj'
 
 function makeRequest(path: string, init: ConstructorParameters<typeof NextRequest>[1] = {}) {
   return new NextRequest(`https://app.example/api/content/${path}`, init)
 }
 
-function anonymousSupabase() {
-  createClient.mockResolvedValue({ auth: {
-    getUser: vi.fn().mockResolvedValue({ data: { user: null }, error: null }),
-    getSession: vi.fn().mockResolvedValue({ data: { session: null }, error: null }),
-  } })
+function walletRequest(path: string, init: ConstructorParameters<typeof NextRequest>[1] = {}) {
+  const headers = new Headers(init.headers)
+  headers.set('x-decipedia-wallet', WALLET)
+  return makeRequest(path, { ...init, headers })
 }
 
 afterEach(() => {
@@ -54,18 +52,25 @@ describe('content Route Handler authentication boundary', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('serves a public article listing without asking for a Supabase session', async () => {
+  it('serves a public article listing without a wallet session', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ items: [], nextCursor: null, total: 0 }), { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
     const response = await GET(makeRequest('articles'), { params: Promise.resolve({ segments: ['articles'] }) })
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ items: [] })
-    expect(createClient).not.toHaveBeenCalled()
     expect(String(fetchMock.mock.calls[0][0])).toBe('https://api.example.test/v1/articles')
   })
 
-  it('rejects protected requests locally for anonymous users', async () => {
-    anonymousSupabase()
+  it('forwards the wallet address as the bearer token on protected requests', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ user: { id: WALLET } }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const response = await GET(walletRequest('me'), { params: Promise.resolve({ segments: ['me'] }) })
+    expect(response.status).toBe(200)
+    const init = fetchMock.mock.calls[0][1] as RequestInit
+    expect(new Headers(init.headers).get('authorization')).toBe(`Bearer ${WALLET}`)
+  })
+
+  it('rejects protected requests locally without a wallet header', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
     const response = await GET(makeRequest('me'), { params: Promise.resolve({ segments: ['me'] }) })
@@ -76,18 +81,17 @@ describe('content Route Handler authentication boundary', () => {
   it('rejects cross-origin mutations before forwarding them', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
-    const response = await POST(makeRequest('me/notifications/read-all', {
+    const response = await POST(walletRequest('me/notifications/read-all', {
       method: 'POST',
       headers: { origin: 'https://attacker.example', 'content-type': 'application/json' },
       body: '{}',
     }), { params: Promise.resolve({ segments: ['me', 'notifications', 'read-all'] }) })
     expect(response.status).toBe(403)
     expect(fetchMock).not.toHaveBeenCalled()
-    expect(createClient).not.toHaveBeenCalled()
   })
 
   it('rejects mutation requests with a non-JSON content type', async () => {
-    const response = await POST(makeRequest('me/notifications/read-all', {
+    const response = await POST(walletRequest('me/notifications/read-all', {
       method: 'POST',
       headers: { origin: 'https://app.example', 'content-type': 'text/plain' },
       body: 'not json',
@@ -95,8 +99,7 @@ describe('content Route Handler authentication boundary', () => {
     expect(response.status).toBe(415)
   })
 
-  it('does not forward protected mutations when authentication is missing', async () => {
-    anonymousSupabase()
+  it('does not forward protected mutations when the wallet header is missing', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
     const response = await POST(makeRequest('me/notifications/read-all', {

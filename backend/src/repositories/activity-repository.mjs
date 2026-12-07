@@ -12,7 +12,7 @@ const ACTIVITY_SELECT = `
     e.revision_id as "revisionId",
     e.summary,
     e.transaction_hash as "transactionHash",
-    e.verification_status as "verificationStatus",
+    coalesce(rv.verification_status, e.verification_status) as "verificationStatus",
     e.created_at as "createdAt",
     e.created_at::text as "createdCursor",
     a.slug as "articleSlug",
@@ -21,6 +21,7 @@ const ACTIVITY_SELECT = `
   from content.activity_events e
   join content.articles a on a.id = e.article_id
   join content.contributors c on c.id = e.actor_id
+  left join content.article_revisions rv on rv.id = e.revision_id
 `
 
 export async function listActivity(db, { type, actorId, actorUsername, articleSlug, cursor: rawCursor, limit = 20 }) {

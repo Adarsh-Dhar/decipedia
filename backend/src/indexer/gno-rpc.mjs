@@ -51,10 +51,16 @@ export function decodeAbciResponseData(response) {
 }
 
 export function createGnoRpcClient({ rpcUrl, fetchImpl = fetch, timeoutMs = 10_000 } = {}) {
-  if (typeof rpcUrl !== 'string' || !/^https?:\/\//.test(rpcUrl)) {
-    throw new Error('GNO_RPC_URL must be an http(s) URL.')
+  if (typeof rpcUrl !== 'string') throw new Error('GNO_RPC_URL must be an http(s) URL.')
+  let parsedBase
+  try { parsedBase = new URL(rpcUrl) } catch { throw new Error('GNO_RPC_URL must be a valid http(s) URL.') }
+  if (
+    (parsedBase.protocol !== 'http:' && parsedBase.protocol !== 'https:') ||
+    parsedBase.username || parsedBase.password || parsedBase.search || parsedBase.hash
+  ) {
+    throw new Error('GNO_RPC_URL must be a valid http(s) URL without credentials, query parameters, or fragments.')
   }
-  const base = rpcUrl.replace(/\/+$/, '')
+  const base = `${parsedBase.origin}${parsedBase.pathname.replace(/\/+$/, '')}`
 
   async function getJson(route) {
     const controller = new AbortController()

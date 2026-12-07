@@ -231,7 +231,7 @@ export async function recordChainConfirmation(client, { revisionId, transactionH
 
   const revision = await client.query(
     `select rv.id, rv.article_id, rv.title, rv.verification_status, rv.transaction_hash, a.slug as article_slug,
-            rv.author_id, c.auth_user_id
+            rv.author_id, c.owner_address
        from content.article_revisions rv
        join content.articles a on a.id = rv.article_id
        left join content.contributors c on c.id = rv.author_id
@@ -286,9 +286,9 @@ export async function recordChainConfirmation(client, { revisionId, transactionH
     verificationStatus,
   })
 
-  if (verificationStatus === 'verified' && row.auth_user_id && eventId) {
+  if (verificationStatus === 'verified' && row.owner_address && eventId) {
     await insertConfirmationNotification(client, {
-      recipientUserId: row.auth_user_id,
+      recipientAddress: row.owner_address,
       title: 'Article verified',
       body: `"${row.title}" was verified on-chain.`,
       targetUrl: `/articles/${row.article_slug}`,

@@ -1,7 +1,7 @@
 export type ApiContentPage =
   | 'home' | 'explore' | 'search' | 'topics' | 'topic' | 'contributors' | 'contributor'
   | 'activity' | 'article' | 'article-new' | 'article-edit' | 'history' | 'history-compare'
-  | 'dashboard' | 'contributions' | 'saved' | 'notifications' | 'unsupported'
+  | 'dashboard' | 'contributions' | 'saved' | 'notifications' | 'leaderboard' | 'unsupported'
 
 export function resolveApiContentRoute(pathname: string) {
   const compareMatch = pathname.match(/^\/articles\/([^/]+)\/history\/compare$/)
@@ -19,6 +19,7 @@ export function resolveApiContentRoute(pathname: string) {
     : pathname === '/topics' ? 'topics'
     : topicMatch ? 'topic'
     : pathname === '/contributors' ? 'contributors'
+    : pathname === '/leaderboard' ? 'leaderboard'
     : contributorMatch ? 'contributor'
     : pathname === '/activity' ? 'activity'
     : isNewArticle ? 'article-new'

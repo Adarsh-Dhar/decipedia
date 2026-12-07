@@ -14,7 +14,6 @@
   "dependencies": {
     "@gnolang/amino-ts": "^0.3.0",
     "dotenv": "^18.0.10",
-    "jose": "^6.1.0",
     "pg": "^8.23.1",
     "zod": "^4.6.7"
   }

@@ -274,7 +274,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [articles, revisions, recent]
+            enum: [articles, revisions, contributions, recent]
             default: recent
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
