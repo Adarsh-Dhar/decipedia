@@ -50,6 +50,22 @@ test.describe('API content mode', () => {
     await expect(page.getByText('Initial editorial publication')).toBeVisible({ timeout: 30_000 })
   })
 
+  test('API page headings do not push content down the viewport', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 })
+    for (const route of ['/topics', '/contributors']) {
+      await page.goto(route)
+      const intro = page.locator('main > .page-intro').first()
+      const search = page.locator('main > form.explore-search').first()
+      await expect(search).toBeVisible({ timeout: 30_000 })
+      const introBox = await intro.boundingBox()
+      const searchBox = await search.boundingBox()
+      expect(introBox).not.toBeNull()
+      expect(searchBox).not.toBeNull()
+      expect(introBox!.height).toBeLessThan(260)
+      expect(searchBox!.y - (introBox!.y + introBox!.height)).toBeLessThan(40)
+    }
+  })
+
   test('backend health endpoint is reachable through the app proxy', async ({ request }) => {
     const response = await request.get('/api/content/status')
     expect(response.ok()).toBeTruthy()
