@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // pnpm setup — provisions everything needed before `pnpm dev`:
 //   1. pnpm install
-//   2. .env sanity checks (DATABASE_URL, SESSION_SECRET — generated if missing)
+//   2. .env sanity checks (DATABASE_URL, SESSION_SECRET, INTERNAL_API_KEY — generated if missing)
 //   3. Supabase local stack (docker) + pending migrations
 //   4. Starter editorial content import (idempotent)
 //   5. Local Gno realm node (gnodev) on http://127.0.0.1:26657
@@ -56,6 +56,18 @@ function ensureSessionSecret() {
   })
 }
 
+function ensureInternalKey() {
+  return envValue('.env', 'INTERNAL_API_KEY').then(async (existing) => {
+    if (existing && Buffer.byteLength(existing) >= 32) return
+    const key = existing || randomBytes(48).toString('base64')
+    const line = `\n# Shared secret that authorizes the Next.js server to call backend /v1/auth/* endpoints.\nINTERNAL_API_KEY=${key}\n`
+    await appendFile(join(root, '.env'), line)
+    console.log(existing
+      ? 'INTERNAL_API_KEY in .env was too short — replaced with a new 64-byte secret.'
+      : 'Generated INTERNAL_API_KEY and appended it to .env.')
+  })
+}
+
 async function waitForHttp(url, timeoutMs, label) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -89,6 +101,7 @@ async function main() {
     console.warn('Warning: DATABASE_URL is not set in .env or .env.development.local — the backend will not start.')
   }
   await ensureSessionSecret()
+  await ensureInternalKey()
 
   // 3. Supabase local stack + migrations.
   log('3/5 Supabase', 'Starting the local Supabase stack (first run pulls images and can take a while)')

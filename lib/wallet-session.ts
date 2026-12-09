@@ -44,6 +44,7 @@ function postJson<T>(url: string, body: unknown): Promise<T> {
 async function checkSessionCookie(address: string) {
   try {
     const res = await fetch('/api/auth/session', { cache: 'no-store' })
+    if (res.status === 503) return
     const data = await res.json().catch(() => null) as { address?: string | null } | null
     const sessionAddress = data?.address || null
     if (sessionAddress && sessionAddress.toLowerCase() === address.toLowerCase()) {
@@ -145,8 +146,7 @@ export async function signInWithWallet() {
   setState({ address: account.address, chainId: account.chainId, status: 'connected', authenticated: true, error: null })
 }
 
-export async function signOutWallet() {
-  await fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => undefined)
+export function signOutWallet() {
   disconnectWalletSession()
 }
 

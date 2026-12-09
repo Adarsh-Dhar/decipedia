@@ -21,17 +21,9 @@ Use `../openapi/openapi.yaml` as a proposal for the backend team to review. Do n
 - Authenticated in-app notifications
 - A proposed publication preparation/submission/status workflow
 
-## What remains owned by Supabase in the current frontend architecture
+## Account data
 
-Unless the product team changes the ownership model, keep these account records in Supabase:
-
-- Authentication and sessions
-- Private user profiles/account preferences
-- Drafts
-- Bookmarks
-- Reading preferences
-
-The content API should not duplicate these resources by default.
+Profiles, drafts, bookmarks, preferences and notifications are owned by the backend (`/v1/me/*`), keyed by the wallet address in the session token. There is no separate account service.
 
 ## Required backend-owner decisions
 
@@ -39,7 +31,7 @@ Before generating frontend HTTP repositories, the backend owner must approve:
 
 1. Actual staging and production base URLs.
 2. API versioning policy.
-3. ~~Whether Supabase access tokens are accepted as Bearer JWTs~~ Resolved: authentication is wallet-challenge based. `POST /v1/auth/challenge` returns a nonce/secret plus the exact `Login(nonce)` realm call; the wallet signs it; `POST /v1/auth/verify` checks the confirmed transaction and returns an HMAC session token (7-day TTL) sent as `Authorization: Bearer`. The wallet address is the account identity.
+3. ~~Whether Supabase access tokens are accepted as Bearer JWTs~~ Resolved: authentication is wallet-challenge based. `POST /v1/auth/challenge` returns a nonce/secret plus the exact `Login(nonce)` realm call; the wallet signs it; `POST /v1/auth/verify` checks the confirmed transaction and returns an HMAC session token (7-day TTL) backed by a revocable `content.auth_sessions` row. `/v1/auth/*` calls require the Next.js server's `x-internal-key` header. The wallet address is the account identity.
 4. Error response format and request ID policy.
 5. Cursor pagination semantics.
 6. Article sort and filtering behavior.
@@ -55,10 +47,10 @@ Before generating frontend HTTP repositories, the backend owner must approve:
 
 The implemented sign-in flow:
 
-1. Browser calls `POST /api/auth/challenge` (same-origin Next.js route), which proxies `POST /v1/auth/challenge {address}` to the backend. The backend stores a nonce, a secret hash, chain ID and realm path in `content.auth_challenges` (5-minute expiry, single use, rate limited).
+1. Browser calls `POST /api/auth/challenge` (same-origin Next.js route), which rate-limits the caller and proxies `POST /v1/auth/challenge {address}` to the backend with the `x-internal-key` header. The backend stores a nonce and a secret hash, chain ID and realm path in `content.auth_challenges` (5-minute expiry, single use).
 2. The wallet adapter calls the realm's `Login(nonce)` function via `DoContract`, producing a transaction hash. The `secret` stays in the browser and is never sent on-chain, so a chain observer cannot replay the nonce.
 3. Browser calls `POST /api/auth/verify`, which proxies `POST /v1/auth/verify`. The backend polls the Gno RPC for the transaction, requires it to have succeeded, and checks signer, realm, function and nonce before consuming the challenge and issuing the session token.
-4. The session token is stored in the httpOnly `deci_session` cookie (7 days). All private calls authenticate with it; there is no client-side bearer header.
+4. The session token is stored in the httpOnly `deci_session` cookie (7 days) and backed by a row in `content.auth_sessions`. All private calls authenticate with it; `POST /v1/me/logout` revokes the server-side session and the cookie is deleted.
 
 If Adena later exposes a free message-signing method, only the backend's `src/auth/login-proof.mjs` proof check needs to change; the challenge/session machinery stays.
 
@@ -78,7 +70,7 @@ The implemented workflow is:
 
 - Keep `lib/api-client.ts` server-only.
 - Implement HTTP calls behind Next.js Route Handlers or another approved server-only boundary.
-- Do not expose `BACKEND_API_URL` credentials or Supabase secret/service-role keys to the browser.
+- Do not expose `BACKEND_API_URL` credentials to the browser.
 - Wallet sign-in runs through the same-origin `/api/auth/*` route handlers, which store the session token in an httpOnly cookie; private `/api/content/*` calls forward it as the backend bearer token.
 - Derive the user identity from verified token claims; never trust a user ID supplied by the client.
 - Keep demo and API repositories behind the same asynchronous contracts.
@@ -110,7 +102,7 @@ The OpenAPI server uses `api.example.invalid`, a deliberately non-routable place
 | `notifications.list()` | `GET /v1/me/notifications` | Protected and paginated. |
 | `notifications.markRead(id)` | `PATCH /v1/me/notifications/{notificationId}` | Protected; map to the backend's agreed read-state semantics. |
 | `notifications.markAllRead()` | `POST /v1/me/notifications/read-all` | Protected. |
-| Drafts/bookmarks/preferences | Supabase tables and current Supabase data functions | Intentionally excluded from the content API in this proposal. |
+| Drafts/bookmarks/preferences | GET/PUT/DELETE /v1/me/drafts, /v1/me/bookmarks, /v1/me/preferences | Protected; owner derived from the session token. |
 
 ### Required frontend contract adjustments
 
@@ -120,7 +112,6 @@ The current repository types are not yet aligned with the proposed API paginatio
 - Change topic and revision listing to return a page or explicitly document that the adapter fetches all pages.
 - Add a dedicated `PublicationService` rather than treating `ArticleRepository.create/update` as immediately published writes.
 - Add a typed `SearchRepository` if global search returns mixed article/topic/contributor results.
-- Keep Supabase draft, bookmark, and preference repositories separate from the content API.
 - Normalize API DTOs at the repository boundary, including `topicSlug`, author identifiers, timestamps and verification fields.
 
 ## Contract status and change control

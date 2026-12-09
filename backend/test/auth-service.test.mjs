@@ -2,27 +2,31 @@ import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { describe, it } from 'node:test'
 import { createAuthService } from '../src/services/auth-service.mjs'
-import { createSessionVerifier } from '../src/auth/session-token.mjs'
+import { InvalidAccessTokenError } from '../src/auth/wallet-identity.mjs'
+import { createSessionVerifier, issueSessionToken } from '../src/auth/session-token.mjs'
 
 const WALLET = 'g1us8428u2a5satrlxzagqqa5m6vmuze025anjlj'
 const OTHER_WALLET = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5'
 const REALM = 'gno.land/r/dev/articles'
 const CHAIN = 'dev'
 const SESSION_SECRET = 'x'.repeat(48)
+const INTERNAL_KEY = 'k'.repeat(40)
 const sha256hex = (value) => createHash('sha256').update(value).digest('hex')
 
-// In-memory stand-in for the content.auth_challenges table. query() routes on
-// the SQL text the same way the service issues it.
+function decodeClaims(token) {
+  return JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString('utf8'))
+}
+
+// In-memory stand-in for the content.auth_challenges and
+// content.auth_sessions tables. query() routes on the SQL text the same way
+// the service issues it.
 function fakeDb() {
   const rows = []
+  const sessions = []
   return {
     rows,
+    sessions,
     async query(text, values = []) {
-      if (text.includes('count(*)::int as n')) {
-        const [address] = values
-        const n = rows.filter((row) => row.address === address && row.createdAt.getTime() > Date.now() - 10 * 60 * 1000).length
-        return { rows: [{ n }] }
-      }
       if (text.startsWith('delete from content.auth_challenges')) {
         const cutoff = Date.now() - 24 * 60 * 60 * 1000
         for (let i = rows.length - 1; i >= 0; i -= 1) if (rows[i].expiresAt.getTime() < cutoff) rows.splice(i, 1)
@@ -45,6 +49,24 @@ function fakeDb() {
         if (!row) return { rows: [] }
         row.consumedAt = new Date()
         return { rows: [{ nonce: row.nonce }] }
+      }
+      if (text.startsWith('insert into content.auth_sessions')) {
+        const [id, address, expiresAt] = values
+        sessions.push({ id, address, expiresAt, revokedAt: null })
+        return { rows: [] }
+      }
+      if (text.startsWith('select 1 from content.auth_sessions')) {
+        const [id, address] = values
+        const row = sessions.find((item) => item.id === id && item.address === address
+          && item.revokedAt === null && new Date(item.expiresAt).getTime() > Date.now())
+        return { rows: row ? [{ '?column?': 1 }] : [] }
+      }
+      if (text.startsWith('update content.auth_sessions')) {
+        const [id] = values
+        const row = sessions.find((item) => item.id === id && item.revokedAt === null)
+        if (!row) return { rows: [] }
+        row.revokedAt = new Date()
+        return { rows: [{ id: row.id }] }
       }
       throw new Error(`unexpected query: ${text}`)
     },
@@ -74,23 +96,32 @@ function makeService({ db = fakeDb(), txs = new Map() } = {}) {
       realmPath: REALM,
       chainId: CHAIN,
       sessionSecret: SESSION_SECRET,
+      internalKey: INTERNAL_KEY,
       sleep: async () => {},
     }),
   }
 }
 
+async function completeLogin(service, txs, address = WALLET) {
+  const challenge = await service.createChallenge({ address })
+  const hash = `tx-${challenge.nonce}`
+  txs.set(hash, loginTx({ nonce: challenge.nonce }))
+  const result = await service.verify({ address, nonce: challenge.nonce, secret: challenge.secret, transactionHash: hash })
+  return { challenge, result }
+}
+
 describe('auth service', () => {
   it('completes a valid login and returns a session token', async () => {
     const txs = new Map()
-    const { service } = makeService({ txs })
-    const challenge = await service.createChallenge({ address: WALLET })
-    const hash = 'tx-valid'
-    txs.set(hash, loginTx({ nonce: challenge.nonce }))
-    const result = await service.verify({ address: WALLET, nonce: challenge.nonce, secret: challenge.secret, transactionHash: hash })
+    const { db, service } = makeService({ txs })
+    const { challenge, result } = await completeLogin(service, txs)
     assert.equal(result.address, WALLET)
     assert.ok(result.token.includes('.'))
+    const claims = decodeClaims(result.token)
+    assert.equal(claims.sid, db.sessions[0].id)
     const identity = await createSessionVerifier({ secret: SESSION_SECRET })(result.token)
     assert.equal(identity.userId, WALLET)
+    assert.equal(identity.sessionId, claims.sid)
     assert.equal(challenge.transaction.functionName, 'Login')
     assert.deepEqual(challenge.transaction.args, [challenge.nonce])
   })
@@ -175,12 +206,10 @@ describe('auth service', () => {
     )
   })
 
-  it('rate limits challenge creation', async () => {
+  it('never locks an address out of creating challenges', async () => {
     const { service } = makeService()
-    for (let i = 0; i < 20; i += 1) await service.createChallenge({ address: WALLET })
-    await assert.rejects(() => service.createChallenge({ address: WALLET }), (error) => error.status === 409)
-    // A different wallet is unaffected.
-    await service.createChallenge({ address: OTHER_WALLET })
+    for (let i = 0; i < 50; i += 1) await service.createChallenge({ address: WALLET })
+    await service.createChallenge({ address: WALLET })
   })
 
   it('rejects invalid addresses and missing fields', async () => {
@@ -190,5 +219,32 @@ describe('auth service', () => {
       () => service.verify({ address: WALLET, nonce: 'x', secret: 'y', transactionHash: '' }),
       (error) => error.status === 400,
     )
+  })
+
+  it('revokes a session so its token is rejected', async () => {
+    const txs = new Map()
+    const { db, service } = makeService({ txs })
+    const { result } = await completeLogin(service, txs)
+    const claims = decodeClaims(result.token)
+    const isSessionActive = async (id, address) => db.sessions.some((session) => session.id === id
+      && session.address === address && session.revokedAt === null
+      && new Date(session.expiresAt).getTime() > Date.now())
+    const verify = createSessionVerifier({ secret: SESSION_SECRET, isSessionActive })
+    await verify(result.token)
+    await service.revokeSession(claims.sid)
+    await assert.rejects(() => verify(result.token), InvalidAccessTokenError)
+  })
+
+  it('rejects a token without a session id when session checks are enabled', async () => {
+    const { token } = issueSessionToken({ address: WALLET, secret: SESSION_SECRET })
+    const verify = createSessionVerifier({ secret: SESSION_SECRET, isSessionActive: async () => true })
+    await assert.rejects(() => verify(token), InvalidAccessTokenError)
+  })
+
+  it('only accepts the configured internal key', () => {
+    const { service } = makeService()
+    assert.equal(service.isInternalCaller(INTERNAL_KEY), true)
+    assert.equal(service.isInternalCaller('wrong-key'), false)
+    assert.equal(service.isInternalCaller(undefined), false)
   })
 })

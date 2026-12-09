@@ -33,6 +33,8 @@ const nextEnv: Record<string, string> = {
   NEXT_PUBLIC_CONTENT_MODE: contentMode,
   NEXT_PUBLIC_ACCOUNT_MODE: e2eEnv.NEXT_PUBLIC_ACCOUNT_MODE?.trim() || 'wallet',
 }
+const internalApiKey = e2eEnv.INTERNAL_API_KEY?.trim() || 'e2e-internal-key-0123456789abcdef0123456789'
+nextEnv.INTERNAL_API_KEY = internalApiKey
 if (apiMode) nextEnv.BACKEND_API_URL = backendApiUrl
 
 const webServers = [
@@ -46,7 +48,7 @@ const webServers = [
 
 if (apiMode) {
   webServers.push({
-    command: `env -i PATH=${JSON.stringify(process.env.PATH ?? '')} HOME=${JSON.stringify(process.env.HOME ?? '')} DATABASE_URL=${JSON.stringify(databaseUrl)} BACKEND_PORT=${JSON.stringify(backendPort)} CORS_ALLOWED_ORIGINS=${JSON.stringify(baseURL)} SESSION_SECRET=${JSON.stringify(e2eEnv.SESSION_SECRET?.trim() || 'e2e-session-secret-0123456789abcdef0123456789')} pnpm --filter @decipedia/backend start`,
+    command: `env -i PATH=${JSON.stringify(process.env.PATH ?? '')} HOME=${JSON.stringify(process.env.HOME ?? '')} DATABASE_URL=${JSON.stringify(databaseUrl)} BACKEND_PORT=${JSON.stringify(backendPort)} CORS_ALLOWED_ORIGINS=${JSON.stringify(baseURL)} SESSION_SECRET=${JSON.stringify(e2eEnv.SESSION_SECRET?.trim() || 'e2e-session-secret-0123456789abcdef0123456789')} INTERNAL_API_KEY=${JSON.stringify(internalApiKey)} pnpm --filter @decipedia/backend start`,
     url: `${backendOrigin}/v1/health`,
     reuseExistingServer: false,
     timeout: 60_000,

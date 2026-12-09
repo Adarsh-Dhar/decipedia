@@ -1,4 +1,4 @@
-import { badRequest, notFound, parseLimit, readJsonBody } from '../http.mjs'
+import { badRequest, notFound, parseLimit, readJsonBody, serviceUnavailable } from '../http.mjs'
 
 const USERNAME_PATTERN = /^[a-zA-Z0-9_.-]{1,80}$/
 
@@ -7,6 +7,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 export function match(method, segments) {
   if (segments[0] !== 'me') return null
   if (method === 'GET' && segments.length === 1) return { name: 'current' }
+  if (method === 'POST' && segments[1] === 'logout' && segments.length === 2) return { name: 'logout' }
   if (method === 'GET' && segments[1] === 'contributions' && segments.length === 2) return { name: 'contributions' }
   if (method === 'GET' && segments[1] === 'notifications' && segments.length === 2) return { name: 'notifications' }
   if (method === 'PATCH' && segments[1] === 'notifications' && segments.length === 3) {
@@ -48,6 +49,12 @@ export async function handle(ctx, matched) {
   const { services, searchParams, identity } = ctx
   const userId = identity.userId
   const ownerAddress = identity.walletAddress || identity.userId
+
+  if (matched.name === 'logout') {
+    if (!ctx.services?.auth) throw serviceUnavailable('Wallet login is not configured.')
+    if (ctx.identity.sessionId) await ctx.services.auth.revokeSession(ctx.identity.sessionId)
+    return { status: 200, body: { ok: true } }
+  }
 
   if (matched.name === 'contributions') {
     const contributor = await services.contributors.getByOwnerAddress(ownerAddress)

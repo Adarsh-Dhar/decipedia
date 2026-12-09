@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { ApiClientError, apiRequest } from '@/lib/api-client'
 import { walletApiAuth } from '@/lib/api-auth'
+import { rateLimit } from '@/lib/auth/rate-limit'
 
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 const maxImageSize = 5 * 1024 * 1024
@@ -30,6 +31,12 @@ export async function POST(request: NextRequest) {
       throw error
     }
 
+    const blobToken = process.env.BLOB_READ_WRITE_TOKEN
+    if (!blobToken) return NextResponse.json({ error: 'Image uploads are not configured.' }, { status: 503 })
+    if (!rateLimit(`upload:${wallet}`, { windowMs: 60 * 60_000, max: 30 })) {
+      return NextResponse.json({ error: 'Upload limit reached. Try again later.' }, { status: 429 })
+    }
+
     const formData = await request.formData()
     const file = formData.get('file')
 
@@ -46,7 +53,7 @@ export async function POST(request: NextRequest) {
       access: 'public',
       addRandomSuffix: false,
       contentType: file.type,
-      token: process.env.BLOB_READ_WRITE_TOKEN,
+      token: blobToken,
     })
 
     return NextResponse.json({ url: blob.url }, { status: 201 })

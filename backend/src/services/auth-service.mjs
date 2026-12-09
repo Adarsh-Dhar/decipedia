@@ -1,11 +1,10 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { badRequest, conflict, unauthorized } from '../http.mjs'
 import { normalizeWalletAddress } from '../auth/wallet-identity.mjs'
 import { issueSessionToken } from '../auth/session-token.mjs'
 import { verifyLoginTransaction } from '../auth/login-proof.mjs'
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000
-const MAX_RECENT_CHALLENGES = 20
 const sha256hex = (value) => createHash('sha256').update(value).digest('hex')
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -15,8 +14,9 @@ function sameHash(a, b) {
   return x.length === y.length && timingSafeEqual(x, y)
 }
 
-export function createAuthService(db, { rpc, realmPath, chainId, sessionSecret, sleep = defaultSleep }) {
-  if (!rpc || !realmPath || !chainId || !sessionSecret) throw new Error('Auth requires rpc, realmPath, chainId and sessionSecret.')
+export function createAuthService(db, { rpc, realmPath, chainId, sessionSecret, internalKey, sleep = defaultSleep }) {
+  if (!rpc || !realmPath || !chainId || !sessionSecret || !internalKey) throw new Error('Auth requires rpc, realmPath, chainId, sessionSecret and internalKey.')
+  if (typeof internalKey !== 'string' || Buffer.byteLength(internalKey) < 32) throw new Error('INTERNAL_API_KEY must be at least 32 bytes.')
 
   async function fetchTransaction(hash) {
     for (let attempt = 0; attempt < 6; attempt += 1) {
@@ -30,13 +30,16 @@ export function createAuthService(db, { rpc, realmPath, chainId, sessionSecret, 
   }
 
   return {
+    isInternalCaller(value) {
+      if (typeof value !== 'string') return false
+      const given = Buffer.from(value)
+      const expected = Buffer.from(internalKey)
+      return given.length === expected.length && timingSafeEqual(given, expected)
+    },
+
     async createChallenge({ address }) {
       const wallet = normalizeWalletAddress(address)
       if (!wallet) throw badRequest('address is invalid.')
-      const recent = await db.query(
-        `select count(*)::int as n from content.auth_challenges
-          where address = $1 and created_at > now() - interval '10 minutes'`, [wallet])
-      if (recent.rows[0].n >= MAX_RECENT_CHALLENGES) throw conflict('Too many login attempts. Try again shortly.')
 
       const nonce = randomBytes(24).toString('base64url')
       const secret = randomBytes(32).toString('base64url')
@@ -78,8 +81,17 @@ export function createAuthService(db, { rpc, realmPath, chainId, sessionSecret, 
           where nonce = $1 and consumed_at is null returning nonce`, [nonce])
       if (!consumed.rows[0]) throw unauthorized('The login challenge was already used.')
 
-      const { token, expiresAt } = issueSessionToken({ address: wallet, secret: sessionSecret })
+      const sessionId = randomUUID()
+      const { token, expiresAt } = issueSessionToken({ address: wallet, sessionId, secret: sessionSecret })
+      await db.query(
+        `insert into content.auth_sessions (id, address, expires_at) values ($1, $2, $3)`,
+        [sessionId, wallet, expiresAt])
       return { token, address: wallet, expiresAt }
+    },
+
+    async revokeSession(sessionId) {
+      await db.query(
+        `update content.auth_sessions set revoked_at = now() where id = $1 and revoked_at is null`, [sessionId])
     },
   }
 }

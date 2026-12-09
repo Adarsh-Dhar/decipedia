@@ -3,6 +3,7 @@ import path from 'node:path'
 import dotenv from 'dotenv'
 import { createApiServer } from './app.mjs'
 import { createSessionVerifier } from './auth/session-token.mjs'
+import { createSessionStore } from './auth/session-store.mjs'
 import { createGnoRpcClient } from './indexer/gno-rpc.mjs'
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -16,6 +17,7 @@ dotenv.config({ path: path.join(projectRoot, '.env.development.local'), quiet: t
 dotenv.config({ path: path.join(projectRoot, 'backend', '.env.local'), quiet: true, override: true })
 
 const { checkDatabase, pool } = await import('./db/pool.mjs')
+const sessions = createSessionStore({ query: (text, values) => pool.query(text, values) })
 
 const port = Number(process.env.BACKEND_PORT || process.env.PORT || 4100)
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('BACKEND_PORT must be a valid TCP port.')
@@ -32,13 +34,19 @@ await checkDatabase()
 
 const sessionSecret = process.env.SESSION_SECRET
 if (!sessionSecret) throw new Error('SESSION_SECRET is required (>= 32 bytes).')
+const internalKey = process.env.INTERNAL_API_KEY
+if (!internalKey) throw new Error('INTERNAL_API_KEY is required (>= 32 bytes).')
 const realmPath = process.env.GNO_REALM_PATH || process.env.GNO_ARTICLE_REALM
 
 const server = createApiServer({
-  verifyAccessToken: createSessionVerifier({ secret: sessionSecret }),
+  verifyAccessToken: createSessionVerifier({
+    secret: sessionSecret,
+    isSessionActive: (id, address) => sessions.isActive(id, address),
+  }),
   allowedOrigins,
   auth: {
     sessionSecret,
+    internalKey,
     chainId: process.env.GNO_CHAIN_ID,
     realmPath,
     rpc: createGnoRpcClient({ rpcUrl: process.env.GNO_RPC_URL }),

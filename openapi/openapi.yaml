@@ -14,24 +14,26 @@ info:
     details are supported by a live deployment. The staging base URL and backend
     conformance still need to be confirmed before live integration.
 
-    Account-owned profiles, drafts, bookmarks, and preferences are assumed to
-    remain in Supabase. This API owns public knowledge content, search, topics,
-    contributors, revisions, activity, notifications, and publication indexing.
+    Profiles, drafts, bookmarks, preferences, notifications and publication
+    indexing are owned by this API.
 
-    Authentication for protected operations is specified as a Supabase access
-    token carried as a Bearer JWT. The backend must independently verify the token
-    and derive the user identity from its validated subject claim. Never trust a
-    user ID supplied in a request body or query parameter.
+    Protected operations use a session token issued by POST /v1/auth/verify
+    after a wallet-signed Login(nonce) realm call. The backend derives identity
+    from the validated token and its server-side session; it never trusts a user
+    ID in a body or query. The /v1/auth/* endpoints additionally require the
+    x-internal-key header and are intended for the Next.js server only.
   license:
     name: To be determined
   x-contract-status: frontend-approved-backend-unverified
 servers:
+  - url: http://127.0.0.1:4100
+    description: Local backend (pnpm backend:dev).
   - url: https://{host}
-    description: Placeholder only. Replace with the actual staging or production API hostname before use.
+    description: Staging or production. Replace the host after deploy.
     variables:
       host:
         default: api.example.invalid
-        description: Replace with the backend-owned API hostname. The .invalid domain is intentionally non-routable.
+        description: Replace with the backend-owned API hostname.
 tags:
   - name: Health
     description: Service readiness and API version information.
@@ -524,7 +526,9 @@ paths:
         client must call `Login(nonce)` on the configured article realm with
         the connected wallet, then submit the transaction hash to
         `/v1/auth/verify`. Challenges expire after 5 minutes and are single-use.
-      security: []
+        This endpoint is for the Next.js server only and requires `x-internal-key`.
+      security:
+        - InternalApiKey: []
       requestBody:
         required: true
         content:
@@ -574,8 +578,8 @@ paths:
                           type: string
         '400':
           $ref: '#/components/responses/BadRequest'
-        '409':
-          description: Too many login challenges were requested recently.
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -589,8 +593,10 @@ paths:
         the configured realm signed by `address`, that `secret` matches the
         challenge, and consumes the challenge. On success returns an HMAC
         session token (7-day TTL) to be sent as `Authorization: Bearer` on
-        private routes.
-      security: []
+        private routes. This endpoint is for the Next.js server only and
+        requires `x-internal-key`.
+      security:
+        - InternalApiKey: []
       requestBody:
         required: true
         content:
@@ -636,6 +642,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           description: The login transaction is not visible on-chain yet; retry shortly.
         '500':
@@ -646,7 +654,7 @@ paths:
       tags: [Me]
       operationId: getCurrentBackendUser
       summary: Get the authenticated backend contributor identity
-      description: Returns the backend's contributor projection for the authenticated Supabase identity. Private account profile data remains in Supabase unless the teams explicitly change ownership.
+      description: Returns the backend's contributor projection for the authenticated wallet identity. Private account data is keyed by the wallet address from the session token.
       security:
         - WalletSessionBearer: []
       responses:
@@ -662,6 +670,28 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
+
+  /v1/me/logout:
+    post:
+      tags: [Me]
+      operationId: logoutCurrentSession
+      summary: Revoke the current wallet session
+      security:
+        - WalletSessionBearer: []
+      responses:
+        '200':
+          description: Session revoked.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ok]
+                properties:
+                  ok:
+                    type: boolean
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
   /v1/me/contributor-link:
     post:
@@ -946,7 +976,12 @@ components:
       type: http
       scheme: bearer
       bearerFormat: opaque
-      description: Wallet session token issued by `POST /v1/auth/verify` after the wallet signs a `Login(nonce)` realm call. HMAC-signed by the backend, 7-day TTL; the verified wallet address is the subject.
+      description: Wallet session token issued by `POST /v1/auth/verify` after the wallet signs a `Login(nonce)` realm call. HMAC-signed by the backend, 7-day TTL; the verified wallet address is the subject and the token is backed by a revocable server-side session.
+    InternalApiKey:
+      type: apiKey
+      in: header
+      name: x-internal-key
+      description: Shared secret (`INTERNAL_API_KEY`) sent only by the Next.js server for `/v1/auth/*` calls.
   parameters:
     Query:
       name: q
@@ -1491,7 +1526,7 @@ components:
       properties:
         id:
           type: string
-          description: Backend identity linked to the verified Supabase auth subject.
+          description: Backend identity linked to the verified wallet session subject.
         username:
           type: [string, 'null']
         displayName:
@@ -1769,12 +1804,10 @@ x-decipedia-contract-notes:
   stagingUrlProvided: false
   decisionsRequiringBackendApproval:
     - Confirm real API base URL and versioning policy.
-    - Confirm whether Supabase access tokens are the backend authentication mechanism.
     - Confirm pagination cursor semantics and maximum page size.
     - Confirm sort/filter query parameter names and meanings.
     - Confirm whether topic is represented by canonical slug, display name, or both.
     - Confirm public contributor fields and privacy rules.
-    - Confirm whether notifications are backend-owned or Supabase-owned.
     - Confirm article content storage and canonicalization rules used for content hashes.
     - Confirm article and revision identifiers.
     - Confirm publication preparation and transaction indexing workflow.
