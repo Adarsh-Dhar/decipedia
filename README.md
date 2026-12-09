@@ -9,6 +9,12 @@ pnpm install
 pnpm dev
 ```
 
+For a full local environment (dependencies, `.env` secrets, the Supabase
+Docker stack with all migrations, starter content, and the local Gno realm
+node), run `pnpm setup` once — or again any time; it is idempotent. It leaves
+`gnodev` running detached on port 26657 but does not start the dev servers:
+run `pnpm dev`, `pnpm backend:dev` and optionally `pnpm gno:indexer` yourself.
+
 Useful checks:
 
 ```bash
@@ -25,13 +31,17 @@ The App Router owns navigation and 404 behavior. The shared shell is in `app/dec
 
 Content and account storage are configured independently. `NEXT_PUBLIC_CONTENT_MODE` selects `demo` or `api` content and must be set explicitly for production. `NEXT_PUBLIC_ACCOUNT_MODE` selects `local` or `supabase`; it defaults to Supabase when the Supabase public URL and key are configured, and to local demo-account storage otherwise. This lets demo articles run with real Supabase authentication, profiles, drafts, bookmarks, and reading preferences.
 
-Demo content mode keeps demo article revisions, activity, and notifications in browser demo storage. API content mode uses the approved contract in `openapi/openapi.yaml`, server-only HTTP repositories in `lib/api-repositories.ts`, and same-origin Next.js route handlers under `/api/content/*`; public pages never fall back to demo fixtures after an API error. Configure the server-only `BACKEND_API_URL` to the approved backend base URL ending in `/v1/`. Protected identity, contribution, and notification calls validate the Supabase session server-side and forward its access JWT for independent backend verification. Drafts, bookmarks, and reading preferences remain Supabase-owned. The contract file describes expected API behavior but does not prove that a backend or staging deployment is live. Publication writes and wallet transactions remain disabled until the deployed realm and transaction contract are separately confirmed.
+Demo content mode keeps demo article revisions, activity, and notifications in browser demo storage. API content mode uses the approved contract in `openapi/openapi.yaml`, server-only HTTP repositories in `lib/api-repositories.ts`, and same-origin Next.js route handlers under `/api/content/*`; public pages never fall back to demo fixtures after an API error. Configure the server-only `BACKEND_API_URL` to the approved backend base URL ending in `/v1/`. Private identity, contribution, notification, draft, bookmark, and preference calls authenticate with the wallet session described below. The contract file describes expected API behavior but does not prove that a backend or staging deployment is live. Publication writes and wallet transactions remain disabled until the deployed realm and transaction contract are separately confirmed.
+
+### Wallet authentication
+
+Sign-in is a wallet challenge, not a bearer address. The browser calls `POST /api/auth/challenge`, which proxies `POST /v1/auth/challenge` on the backend; the backend stores a nonce and a secret hash in `content.auth_challenges` (5-minute expiry, single use, rate limited). The wallet adapter then calls the realm's `Login(nonce)` function through Adena's `DoContract`, and the browser posts the transaction hash to `POST /api/auth/verify`. The backend confirms the transaction succeeded on the configured realm, checks the signer/nonce, consumes the challenge, and returns an HMAC session token (7-day TTL) stored in the httpOnly `deci_session` cookie. Private `/api/content/*` calls forward it as `Authorization: Bearer`; the cookie is deleted on sign-out or account switch.
 
 The Supabase account tables use owner-scoped RLS, with matching explicit user filters in account queries. Supabase browser and server clients use the live account-table schema in `lib/supabase/database.types.ts`. Do not expose Supabase secret/service-role keys or other credentials in `NEXT_PUBLIC_*` variables.
 
 ## Backend
 
-The Node.js content backend lives in `backend/` (`pnpm --filter @decipedia/backend dev|start|test`). It reads the repo-root `.env.development.local` first, then `backend/.env.local` for backend-only overrides — see `backend/.env.example` for the required variables (`DATABASE_URL`, `SUPABASE_URL`, JWT settings, `BACKEND_PORT`, `CORS_ALLOWED_ORIGINS`). Apply migrations in `supabase/migrations/` before first use, then seed editorial content with `node backend/scripts/import-content.mjs`. Imported revisions are always `unverified`; only the trusted chain indexer path (`backend/src/services/indexing-service.mjs`) may confirm transactions. Contributor profiles are linked to accounts via claim tokens issued by `node backend/scripts/issue-claim-token.mjs`, redeemed through `POST /v1/me/contributor-link`, and manageable from Settings → Profile in API mode.
+The Node.js content backend lives in `backend/` (`pnpm --filter @decipedia/backend dev|start|test`). It reads the repo-root `.env.development.local` first, then `backend/.env.local` for backend-only overrides — see `backend/.env.example` for the required variables (`DATABASE_URL`, `SESSION_SECRET`, `BACKEND_PORT`, `CORS_ALLOWED_ORIGINS`, Gno RPC/realm settings). Apply migrations in `supabase/migrations/` before first use, then seed editorial content with `node backend/scripts/import-content.mjs`. Imported revisions are always `unverified`; only the trusted chain indexer path (`backend/src/services/indexing-service.mjs`) may confirm transactions. Contributor profiles are linked to accounts via claim tokens issued by `node backend/scripts/issue-claim-token.mjs`, redeemed through `POST /v1/me/contributor-link`, and manageable from Settings → Profile in API mode.
 
 ### Chain indexer
 
@@ -43,7 +53,7 @@ The Node.js content backend lives in `backend/` (`pnpm --filter @decipedia/backe
 
 ### Gno realm
 
-`decipedia-gno/` contains a deployable Gno realm. It implements `PublishArticle` plus query/`Render` functions and the exact `decipedia-content-hash/v1` canonicalization the indexer compares against. The local module path is `gno.land/r/dev/articles`; shared-network deployments must use an address-owned namespace such as `gno.land/r/<your-g1-address>/articles`. Install the Gno toolchain, then run `pnpm gno:test` and `pnpm gno:local`. See `decipedia-gno/README.md` for signatures, state layout, local RPC commands, deployment instructions and indexer wiring.
+`decipedia-gno/` contains a deployable Gno realm. It implements `PublishArticle`, the stateless `Login` sign-in attestation, plus query/`Render` functions and the exact `decipedia-content-hash/v1` canonicalization the indexer compares against. The local module path is `gno.land/r/dev/articles`; shared-network deployments must use an address-owned namespace such as `gno.land/r/<your-g1-address>/articles`. Install the Gno toolchain, then run `pnpm gno:test` and `pnpm gno:local`. See `decipedia-gno/README.md` for signatures, state layout, local RPC commands, deployment instructions and indexer wiring.
 
 ### Staging deployment
 

@@ -13,7 +13,7 @@ import {
 } from '@/lib/api-schemas'
 import { appConfig } from '@/lib/app-config'
 import { getWalletAdapter, type GnoWalletAccount } from '@/lib/wallet'
-import { connectWalletSession, useWalletSession, walletAuthHeaders } from '@/lib/wallet-session'
+import { connectWalletSession, signInWithWallet, useWalletSession } from '@/lib/wallet-session'
 import { useWalletUser } from '@/lib/account'
 import { listUserDrafts, saveUserDraft } from '@/lib/account-data'
 import { ApiEditorForm } from './api-editor-form'
@@ -34,7 +34,7 @@ async function fetchApiHealth(): Promise<ApiHealth> {
 }
 
 async function fetchPublicationStatus(publicationId: string): Promise<PublicationStatusResponse> {
-  const response = await fetch(`/api/content/publications/${encodeURIComponent(publicationId)}`, { cache: 'no-store', headers: walletAuthHeaders() })
+  const response = await fetch(`/api/content/publications/${encodeURIComponent(publicationId)}`, { cache: 'no-store' })
   const body = await response.json().catch(() => null)
   if (!response.ok) throw new Error(body?.error?.message || 'Publication status could not be loaded.')
   return publicationStatusResponseSchema.parse(body)
@@ -150,7 +150,7 @@ function ApiArticleEditorFields({ slug, draftId, draft, source, articleMutate, d
       await draftsMutate()
       const response = await fetch('/api/content/publications/prepare', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...walletAuthHeaders() },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           kind: slug ? 'article-revision' : 'article-create',
           walletAddress: account.address,
@@ -202,7 +202,7 @@ function ApiArticleEditorFields({ slug, draftId, draft, source, articleMutate, d
       })
       const response = await fetch(`/api/content/publications/${encodeURIComponent(prepared.publicationId)}/submission`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...walletAuthHeaders() },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ transactionHash: result.transactionHash, chainId: prepared.transaction.chainId }),
       })
       const body = await response.json().catch(() => null)
@@ -243,6 +243,7 @@ export function ApiArticleEditor({ slug }: { slug?: string }) {
   const [draftId] = useState(() => requestedDraft || crypto.randomUUID())
   const mounted = useSyncExternalStore(() => () => {}, () => true, () => false)
   const currentUser = useWalletUser()
+  const walletSession = useWalletSession()
   const drafts = useSWR(currentUser ? ['api-editor-drafts', currentUser.id] : null, listUserDrafts)
   const article = useSWR(slug ? ['api-editor-article', slug] : null, () => fetchArticle(slug!))
   const draft = useMemo(() => {
@@ -260,9 +261,12 @@ export function ApiArticleEditor({ slug }: { slug?: string }) {
 
   const signInPrompt = !currentUser
   const connectPrompt = async () => {
-    try { await connectWalletSession() } catch { /* the wallet surfaces its own error */ }
+    try {
+      if (!walletSession.address) await connectWalletSession()
+      await signInWithWallet()
+    } catch { /* the wallet surfaces its own error */ }
   }
-  if (signInPrompt) return <section className="api-mode-notice" role="status"><span className="eyebrow">WALLET REQUIRED</span><h2>Connect your wallet to write</h2><p>Drafts are private and saved to your wallet address.</p><button className="button button-dark" type="button" onClick={() => void connectPrompt()}>Connect wallet</button></section>
+  if (signInPrompt) return <section className="api-mode-notice" role="status"><span className="eyebrow">WALLET REQUIRED</span><h2>{walletSession.address ? 'Sign in to write' : 'Connect your wallet to write'}</h2><p>Drafts are private and saved to your wallet address.</p><button className="button button-dark" type="button" onClick={() => void connectPrompt()}>{walletSession.address ? 'Sign in' : 'Connect wallet'}</button></section>
   if (article.isLoading || drafts.isLoading) return <p className="page-loading" role="status">Loading your editor…</p>
   if (article.error) return <section className="api-mode-notice" role="alert"><h2>Article could not be loaded</h2><p>{article.error.message}</p><button className="button button-outline" onClick={() => void article.mutate()}>Retry</button></section>
 

@@ -1,9 +1,12 @@
 import { put } from '@vercel/blob'
 import { NextResponse, type NextRequest } from 'next/server'
-import { WALLET_HEADER } from '@/lib/api-auth'
+import { z } from 'zod'
+import { ApiClientError, apiRequest } from '@/lib/api-client'
+import { walletApiAuth } from '@/lib/api-auth'
 
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 const maxImageSize = 5 * 1024 * 1024
+const meSchema = z.object({ user: z.object({ id: z.string() }).passthrough() })
 
 function matchesImageSignature(type: string, bytes: Uint8Array) {
   if (type === 'image/png') return bytes.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10].every((value, index) => bytes[index] === value)
@@ -15,8 +18,17 @@ function matchesImageSignature(type: string, bytes: Uint8Array) {
 
 export async function POST(request: NextRequest) {
   try {
-    const wallet = request.headers.get(WALLET_HEADER)?.trim()
-    if (!wallet) return NextResponse.json({ error: 'Connect your wallet to upload article images.' }, { status: 401 })
+    const auth = walletApiAuth(request)
+    let wallet: string
+    try {
+      const me = await apiRequest({ path: 'me', schema: meSchema, auth })
+      wallet = me.user.id
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 401) {
+        return NextResponse.json({ error: 'Sign in with your wallet to upload article images.' }, { status: 401 })
+      }
+      throw error
+    }
 
     const formData = await request.formData()
     const file = formData.get('file')

@@ -10,17 +10,19 @@ export function useWalletSessionState(): WalletSessionState {
   return useSyncExternalStore(subscribeWalletSession, getWalletSessionState, () => getWalletSessionState())
 }
 
-// SWR-compatible fetcher: the "current user" is the connected wallet address.
+// SWR-compatible fetcher: the "current user" is the authenticated wallet
+// session. A connected-but-unsigned-in wallet is not an account.
 export async function getCurrentUser(): Promise<WalletUser | null> {
   const session = getWalletSessionState()
-  if (!session.address) return null
+  if (!session.address || !session.authenticated) return null
   return { id: session.address, email: '' }
 }
 
-// The "current user" is the connected wallet address. Returns null in local
-// (demo) account mode or when no wallet is connected.
+// The "current user" is the authenticated wallet session. Returns null in
+// local (demo) account mode, when no wallet is connected, or when the wallet
+// has not completed sign-in.
 export function useWalletUser(): WalletUser | null {
   const session = useWalletSessionState()
-  if (appConfig.accountMode !== 'wallet' || !session.address) return null
+  if (appConfig.accountMode !== 'wallet' || !session.address || !session.authenticated) return null
   return { id: session.address, email: '' }
 }

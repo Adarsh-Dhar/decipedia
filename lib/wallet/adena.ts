@@ -1,4 +1,4 @@
-import type { GnoPublishCall, GnoPublishResult, GnoWalletAccount, GnoWalletAdapter } from './types'
+import type { GnoLoginCall, GnoPublishCall, GnoPublishResult, GnoWalletAccount, GnoWalletAdapter } from './types'
 import { appConfig } from '@/lib/app-config'
 
 function adena() {
@@ -133,6 +133,40 @@ export class AdenaWalletAdapter implements GnoWalletAdapter {
       throw isWalletLocked(response) ? new Error(WALLET_LOCKED_MESSAGE) : new Error(response.message || 'The transaction was not submitted.')
     }
     return { transactionHash: hash, height: response.data?.height }
+  }
+
+  async attestLogin(call: GnoLoginCall): Promise<{ transactionHash: string }> {
+    const wallet = assertAdena()
+    const account = await this.getAccount()
+    if (account.chainId !== call.chainId) {
+      throw new Error(`Wrong network. Expected ${call.chainId}, got ${account.chainId}.`)
+    }
+
+    const response = await wallet.DoContract({
+      messages: [
+        {
+          type: '/vm.m_call',
+          value: {
+            caller: account.address,
+            send: '',
+            pkg_path: call.realmPath,
+            func: 'Login',
+            args: [call.nonce],
+          },
+        },
+      ],
+      memo: 'Decipedia:login',
+      networkInfo: {
+        chainId: call.chainId,
+        rpcUrl: call.rpcUrl,
+      },
+    }, { withNotification: true, isVisibleResult: false })
+
+    const hash = response.data?.hash
+    if (response.code !== 0 || response.status !== 'success' || !hash) {
+      throw isWalletLocked(response) ? new Error(WALLET_LOCKED_MESSAGE) : new Error(response.message || 'The login transaction was not submitted.')
+    }
+    return { transactionHash: hash }
   }
 
   async disconnect(): Promise<void> {

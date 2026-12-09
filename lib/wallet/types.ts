@@ -17,10 +17,18 @@ export interface GnoPublishResult {
   height?: string
 }
 
+export interface GnoLoginCall {
+  chainId: string
+  rpcUrl: string
+  realmPath: string
+  nonce: string
+}
+
 export interface GnoWalletAdapter {
   isAvailable(): boolean
   connect(): Promise<GnoWalletAccount>
   getAccount(): Promise<GnoWalletAccount>
   publishArticle(call: GnoPublishCall): Promise<GnoPublishResult>
+  attestLogin(call: GnoLoginCall): Promise<{ transactionHash: string }>
   disconnect(): Promise<void>
 }

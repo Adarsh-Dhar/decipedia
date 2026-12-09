@@ -2,12 +2,12 @@
 
 import { useState, type FormEvent } from 'react'
 import useSWR from 'swr'
-import { useWalletSession, walletAuthHeaders } from '@/lib/wallet-session'
+import { useWalletSession } from '@/lib/wallet-session'
 
 type LinkedUser = { id: string; username: string | null; displayName: string | null; walletAddress: string | null }
 
 async function fetchLinkedUser(url: string): Promise<LinkedUser | null> {
-  const response = await fetch(url, { headers: { Accept: 'application/json', ...walletAuthHeaders() }, cache: 'no-store' })
+  const response = await fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store' })
   if (response.status === 401) return null
   if (!response.ok) throw new Error('request failed')
   const body = (await response.json()) as LinkedUser | { user?: LinkedUser }
@@ -20,14 +20,14 @@ async function fetchLinkedUser(url: string): Promise<LinkedUser | null> {
 // API content mode; the backend stores the token hash, never the token.
 export function ContributorLinkForm() {
   const session = useWalletSession()
-  const { data: user, error, mutate } = useSWR<LinkedUser | null>(session.address ? ['api-content-me', session.address] : null, fetchLinkedUser)
+  const { data: user, error, mutate } = useSWR<LinkedUser | null>(session.authenticated ? ['api-content-me', session.address] : null, fetchLinkedUser)
   const [username, setUsername] = useState('')
   const [claimToken, setClaimToken] = useState('')
   const [pending, setPending] = useState(false)
   const [notice, setNotice] = useState('')
   const [formError, setFormError] = useState('')
 
-  if (!session.address) return <div className="profile-signin"><p>Connect your wallet to link a contributor profile to your account.</p></div>
+  if (!session.authenticated) return <div className="profile-signin"><p>{session.address ? 'Sign in with your wallet to link a contributor profile to your account.' : 'Connect your wallet to link a contributor profile to your account.'}</p></div>
   if (error) return <p className="settings-feedback" role="alert">Your linked contributor profile could not be checked. Refresh the page and try again.</p>
   if (user === null) return <p className="settings-feedback" role="alert">Your wallet session could not be verified. Reconnect your wallet and try again.</p>
   if (user === undefined) return <p role="status">Checking your contributor link…</p>
@@ -41,7 +41,7 @@ export function ContributorLinkForm() {
     try {
       const response = await fetch('/api/content/me/contributor-link', {
         method: 'POST',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...walletAuthHeaders() },
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: username.trim(), claimToken }),
       })
       const body = (await response.json().catch(() => null)) as { error?: { message?: string }; contributor?: { username?: string } } | null

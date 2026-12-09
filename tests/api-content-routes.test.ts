@@ -4,6 +4,7 @@ import { NextRequest } from 'next/server'
 import { GET, POST } from '../app/api/content/[...segments]/route'
 
 const WALLET = 'g1us8428u2a5satrlxzagqqa5m6vmuze025anjlj'
+const SESSION_TOKEN = 'test-session-token'
 
 function makeRequest(path: string, init: ConstructorParameters<typeof NextRequest>[1] = {}) {
   return new NextRequest(`https://app.example/api/content/${path}`, init)
@@ -11,7 +12,7 @@ function makeRequest(path: string, init: ConstructorParameters<typeof NextReques
 
 function walletRequest(path: string, init: ConstructorParameters<typeof NextRequest>[1] = {}) {
   const headers = new Headers(init.headers)
-  headers.set('x-decipedia-wallet', WALLET)
+  headers.set('cookie', `deci_session=${SESSION_TOKEN}`)
   return makeRequest(path, { ...init, headers })
 }
 
@@ -61,16 +62,16 @@ describe('content Route Handler authentication boundary', () => {
     expect(String(fetchMock.mock.calls[0][0])).toBe('https://api.example.test/v1/articles')
   })
 
-  it('forwards the wallet address as the bearer token on protected requests', async () => {
+  it('forwards the session token as the bearer token on protected requests', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ user: { id: WALLET } }), { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
     const response = await GET(walletRequest('me'), { params: Promise.resolve({ segments: ['me'] }) })
     expect(response.status).toBe(200)
     const init = fetchMock.mock.calls[0][1] as RequestInit
-    expect(new Headers(init.headers).get('authorization')).toBe(`Bearer ${WALLET}`)
+    expect(new Headers(init.headers).get('authorization')).toBe(`Bearer ${SESSION_TOKEN}`)
   })
 
-  it('rejects protected requests locally without a wallet header', async () => {
+  it('rejects protected requests locally without a session cookie', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
     const response = await GET(makeRequest('me'), { params: Promise.resolve({ segments: ['me'] }) })
@@ -99,7 +100,7 @@ describe('content Route Handler authentication boundary', () => {
     expect(response.status).toBe(415)
   })
 
-  it('does not forward protected mutations when the wallet header is missing', async () => {
+  it('does not forward protected mutations when the session cookie is missing', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
     const response = await POST(makeRequest('me/notifications/read-all', {

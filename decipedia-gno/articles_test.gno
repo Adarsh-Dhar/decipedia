@@ -70,6 +70,20 @@ func TestContentHashMatchesBackendVectors(t *testing.T) {
 	}
 }
 
+func TestLoginNonceLengthBounds(t *testing.T) {
+	if validLoginNonce("0123456789abcdef") != true {
+		t.Fatal("16-char nonce must be accepted")
+	}
+	if validLoginNonce(string(make([]byte, 128))) != true {
+		t.Fatal("128-char nonce must be accepted")
+	}
+	for _, nonce := range []string{"", "short", string(make([]byte, 15)), string(make([]byte, 129))} {
+		if validLoginNonce(nonce) {
+			t.Fatalf("nonce of length %d must be rejected", len(nonce))
+		}
+	}
+}
+
 func TestPublishArticleRejectsNonAuthorRevision(t *testing.T) {
 	Articles = map[string]Article{}
 	publishArticle("owned", "T", "S", "Topic", "g1owner", "", "", "v1")

@@ -2,7 +2,8 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import dotenv from 'dotenv'
 import { createApiServer } from './app.mjs'
-import { createWalletIdentityVerifier } from './auth/wallet-identity.mjs'
+import { createSessionVerifier } from './auth/session-token.mjs'
+import { createGnoRpcClient } from './indexer/gno-rpc.mjs'
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 // Environment must be loaded before ./db/pool.mjs is imported: that module
@@ -29,13 +30,23 @@ if (!databaseUrl) throw new Error('DATABASE_URL is required to start the backend
 
 await checkDatabase()
 
+const sessionSecret = process.env.SESSION_SECRET
+if (!sessionSecret) throw new Error('SESSION_SECRET is required (>= 32 bytes).')
+const realmPath = process.env.GNO_REALM_PATH || process.env.GNO_ARTICLE_REALM
+
 const server = createApiServer({
-  verifyAccessToken: createWalletIdentityVerifier(),
+  verifyAccessToken: createSessionVerifier({ secret: sessionSecret }),
   allowedOrigins,
+  auth: {
+    sessionSecret,
+    chainId: process.env.GNO_CHAIN_ID,
+    realmPath,
+    rpc: createGnoRpcClient({ rpcUrl: process.env.GNO_RPC_URL }),
+  },
   publication: {
     chainId: process.env.GNO_CHAIN_ID,
     rpcUrl: process.env.GNO_RPC_URL,
-    realmPath: process.env.GNO_REALM_PATH || process.env.GNO_ARTICLE_REALM,
+    realmPath,
     explorerTransactionUrl: process.env.GNO_TX_EXPLORER_URL,
   },
   db: { query: (text, values) => pool.query(text, values), withTransaction: async (callback) => {

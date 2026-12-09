@@ -31,6 +31,16 @@ func PublishArticle(
   supply an author identity. PublishArticle requires a direct user call, and
   only the original article author may append revisions.
 
+```
+func Login(cur realm, nonce string) string
+```
+
+- Stateless sign-in attestation for wallet authentication: a successful
+  direct user call proves the caller controls the signing key. The backend
+  issues login challenges (`POST /v1/auth/challenge`) and verifies the
+  transaction (`POST /v1/auth/verify`); the realm stores nothing. `nonce`
+  must be 16-128 chars.
+
 ### Query functions (not MsgCall)
 
 ```

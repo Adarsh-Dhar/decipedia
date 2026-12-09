@@ -1,6 +1,7 @@
 'use client'
 
-import { walletAuthHeaders } from '@/lib/wallet-session'
+// Same-origin /api/content/* calls carry the httpOnly session cookie
+// automatically; no explicit auth headers are needed.
 
 export type SavedDraft = {
   id: string
@@ -33,7 +34,7 @@ type ApiDraft = {
 async function accountFetch(path: string, init?: RequestInit): Promise<unknown> {
   const response = await fetch(`/api/content${path}`, {
     ...init,
-    headers: { Accept: 'application/json', ...walletAuthHeaders(), ...(init?.headers || {}) },
+    headers: { Accept: 'application/json', ...(init?.headers || {}) },
     cache: 'no-store',
   })
   const body = await response.json().catch(() => null)

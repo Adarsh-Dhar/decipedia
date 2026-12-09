@@ -73,4 +73,9 @@ test.describe('API content mode', () => {
     expect(body.configured).toBe(true)
     expect(body.healthy).toBe(true)
   })
+
+  test('private account routes require the session cookie', async ({ request }) => {
+    const response = await request.get('/api/content/me/drafts')
+    expect(response.status()).toBe(401)
+  })
 })

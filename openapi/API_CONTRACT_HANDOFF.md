@@ -16,6 +16,7 @@ Use `../openapi/openapi.yaml` as a proposal for the backend team to review. Do n
 - Contributor directory, profiles, authored articles and public activity
 - Article revision history, historical snapshots and comparison
 - Public activity feed
+- Wallet login challenge and session-token issuance
 - Authenticated backend identity and contributions
 - Authenticated in-app notifications
 - A proposed publication preparation/submission/status workflow
@@ -38,7 +39,7 @@ Before generating frontend HTTP repositories, the backend owner must approve:
 
 1. Actual staging and production base URLs.
 2. API versioning policy.
-3. Whether Supabase access tokens are accepted as Bearer JWTs, and how the backend validates issuer, signature, audience, expiry and subject.
+3. ~~Whether Supabase access tokens are accepted as Bearer JWTs~~ Resolved: authentication is wallet-challenge based. `POST /v1/auth/challenge` returns a nonce/secret plus the exact `Login(nonce)` realm call; the wallet signs it; `POST /v1/auth/verify` checks the confirmed transaction and returns an HMAC session token (7-day TTL) sent as `Authorization: Bearer`. The wallet address is the account identity.
 4. Error response format and request ID policy.
 5. Cursor pagination semantics.
 6. Article sort and filtering behavior.
@@ -49,6 +50,17 @@ Before generating frontend HTTP repositories, the backend owner must approve:
 11. Article body storage location and content canonicalization/hash algorithm.
 12. Publication preparation/submission/indexing workflow.
 13. Actual deployed Gno realm path, exported functions, message/argument formats, chain ID and RPC endpoint.
+
+## Wallet authentication
+
+The implemented sign-in flow:
+
+1. Browser calls `POST /api/auth/challenge` (same-origin Next.js route), which proxies `POST /v1/auth/challenge {address}` to the backend. The backend stores a nonce, a secret hash, chain ID and realm path in `content.auth_challenges` (5-minute expiry, single use, rate limited).
+2. The wallet adapter calls the realm's `Login(nonce)` function via `DoContract`, producing a transaction hash. The `secret` stays in the browser and is never sent on-chain, so a chain observer cannot replay the nonce.
+3. Browser calls `POST /api/auth/verify`, which proxies `POST /v1/auth/verify`. The backend polls the Gno RPC for the transaction, requires it to have succeeded, and checks signer, realm, function and nonce before consuming the challenge and issuing the session token.
+4. The session token is stored in the httpOnly `deci_session` cookie (7 days). All private calls authenticate with it; there is no client-side bearer header.
+
+If Adena later exposes a free message-signing method, only the backend's `src/auth/login-proof.mjs` proof check needs to change; the challenge/session machinery stays.
 
 ## Publication workflow
 
@@ -67,7 +79,7 @@ The implemented workflow is:
 - Keep `lib/api-client.ts` server-only.
 - Implement HTTP calls behind Next.js Route Handlers or another approved server-only boundary.
 - Do not expose `BACKEND_API_URL` credentials or Supabase secret/service-role keys to the browser.
-- Verify Supabase identity on the server and have the backend independently validate forwarded JWTs.
+- Wallet sign-in runs through the same-origin `/api/auth/*` route handlers, which store the session token in an httpOnly cookie; private `/api/content/*` calls forward it as the backend bearer token.
 - Derive the user identity from verified token claims; never trust a user ID supplied by the client.
 - Keep demo and API repositories behind the same asynchronous contracts.
 - Do not silently fall back to demo content if API mode fails.

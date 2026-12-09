@@ -4,6 +4,19 @@ import { spawn } from 'node:child_process'
 import { createConnection } from 'node:net'
 import { join } from 'node:path'
 
+// gnodev needs GNOROOT pointing at a gno source checkout for the VM stdlibs.
+// The install script bakes in a CI path, so resolve a usable checkout when
+// GNOROOT is unset or stale.
+function resolveGnoroot() {
+  const usable = (dir) => typeof dir === 'string' && existsSync(join(dir, 'gnovm', 'stdlibs'))
+  if (usable(process.env.GNOROOT)) return process.env.GNOROOT
+  for (const candidate of ['/tmp/gno-source', join(process.cwd(), '.gno-source'), join(homedir(), 'gno'), join(homedir(), 'Documents', 'gno')]) {
+    if (usable(candidate)) return candidate
+  }
+  return process.env.GNOROOT
+}
+const gnoroot = resolveGnoroot()
+
 // 26657 is Adena's built-in Local network endpoint.
 const rpcPort = Number(process.env.GNO_RPC_PORT || 26657)
 const webPort = Number(process.env.GNO_WEB_PORT || 8889)
@@ -36,7 +49,7 @@ const child = spawn(binary, [
   '-chain-id', 'dev',
   '-node-rpc-listener', `${rpcHost}:${rpcPort}`,
   '-web-listener', `${webHost}:${webPort}`,
-], { cwd: join(process.cwd(), 'decipedia-gno'), stdio: 'inherit' })
+], { cwd: join(process.cwd(), 'decipedia-gno'), stdio: 'inherit', env: { ...process.env, ...(gnoroot ? { GNOROOT: gnoroot } : {}) } })
 
 child.once('error', (error) => {
   console.error(`Unable to start gnodev: ${error.message}`)

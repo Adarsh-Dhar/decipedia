@@ -7,6 +7,7 @@ import * as contributorRoutes from './routes/contributors.mjs'
 import * as searchRoutes from './routes/search.mjs'
 import * as revisionRoutes from './routes/revisions.mjs'
 import * as activityRoutes from './routes/activity.mjs'
+import * as authRoutes from './routes/auth.mjs'
 import * as meRoutes from './routes/me.mjs'
 import * as publicationRoutes from './routes/publications.mjs'
 import { createArticleService } from './services/article-service.mjs'
@@ -18,11 +19,12 @@ import { createActivityService } from './services/activity-service.mjs'
 import { createNotificationService } from './services/notification-service.mjs'
 import { createPublicationService } from './services/publication-service.mjs'
 import { createAccountService } from './services/account-service.mjs'
+import { createAuthService } from './services/auth-service.mjs'
 
 const API_VERSION = '0.1.0'
 const NO_STORE = { 'Cache-Control': 'no-store' }
 
-const PUBLIC_ROUTES = [articleRoutes, topicRoutes, contributorRoutes, searchRoutes, revisionRoutes, activityRoutes]
+const PUBLIC_ROUTES = [articleRoutes, topicRoutes, contributorRoutes, searchRoutes, revisionRoutes, activityRoutes, authRoutes]
 const PRIVATE_ROUTES = [meRoutes, publicationRoutes]
 
 function json(response, status, body, headers = {}) {
@@ -41,7 +43,7 @@ function isPrivateNamespace(pathname) {
   return pathname === '/v1/me' || pathname.startsWith('/v1/me/') || pathname === '/v1/publications' || pathname.startsWith('/v1/publications/')
 }
 
-export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = null, publication = {} }) {
+export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = null, publication = {}, auth = null }) {
   if (typeof verifyAccessToken !== 'function') throw new Error('A wallet access-token verifier is required.')
   const originAllowlist = new Set(allowedOrigins)
 
@@ -58,6 +60,7 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = n
         publications: publication.chainId && publication.rpcUrl && publication.realmPath
           ? createPublicationService(db, publication)
           : null,
+        auth: auth ? createAuthService(db, auth) : null,
       }
     : null
 

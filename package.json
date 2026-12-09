@@ -20,7 +20,8 @@
     "gno:test": "cd decipedia-gno && gno test -v ./...",
     "gno:local": "node scripts/gno-local.mjs",
     "gno:benchmark": "node scripts/gno-gas-benchmark.mjs",
-    "gno:indexer": "node backend/scripts/gno-indexer.mjs"
+    "gno:indexer": "node backend/scripts/gno-indexer.mjs",
+    "setup": "node scripts/setup.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.5.0",

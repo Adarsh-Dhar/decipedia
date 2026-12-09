@@ -7,6 +7,7 @@
 #      SUPABASE_URL            staging Supabase project URL
 #      SUPABASE_JWT_ISSUER     https://<project-ref>.supabase.co/auth/v1
 #      CORS_ALLOWED_ORIGINS    https://<staging-frontend-origin>
+#      SESSION_SECRET          openssl rand -base64 48 output
 # 4. Apply supabase/migrations/ to the staging database BEFORE first boot
 #    (supabase db push --db-url <staging> or run each file with psql).
 # 5. After deploy, verify: curl -i https://<service>.onrender.com/v1/health
@@ -33,6 +34,8 @@ services:
       - key: SUPABASE_JWT_AUDIENCE
         value: authenticated
       - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: SESSION_SECRET
         sync: false
       - key: GNO_CHAIN_ID
         value: onyx-1

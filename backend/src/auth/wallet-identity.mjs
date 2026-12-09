@@ -1,11 +1,11 @@
 // Wallet-address identity.
 //
-// There is no sign-in: the connected Gno wallet address is the account
-// identity. The browser sends the address as the bearer token; the backend
-// validates its shape and uses the normalized address as userId. On-chain
-// publication transactions remain the cryptographic proof of wallet
-// ownership — the indexer only confirms intents signed by the expected
-// wallet.
+// Sign-in is a wallet challenge: the browser proves control of the signing
+// key by calling Login(nonce) on the article realm (see
+// services/auth-service.mjs), and the backend issues an HMAC session token
+// (see session-token.mjs). The verified wallet address becomes the account
+// identity; on-chain publication transactions remain the cryptographic proof
+// of wallet ownership for content writes.
 
 export class InvalidAccessTokenError extends Error {
   constructor(message = 'The bearer token is invalid.') {
@@ -23,12 +23,4 @@ export function normalizeWalletAddress(address) {
   const lowered = trimmed.toLowerCase()
   if (!WALLET_ADDRESS_PATTERN.test(lowered)) return null
   return lowered
-}
-
-export function createWalletIdentityVerifier() {
-  return async function verifyAccessToken(token) {
-    const walletAddress = normalizeWalletAddress(token)
-    if (!walletAddress) throw new InvalidAccessTokenError()
-    return { userId: walletAddress, walletAddress, role: 'wallet' }
-  }
 }

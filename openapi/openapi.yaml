@@ -47,6 +47,8 @@ tags:
     description: Published article revision history and historical content.
   - name: Activity
     description: Public community activity feed.
+  - name: Auth
+    description: Wallet challenge/sign-in that issues session tokens.
   - name: Me
     description: Authenticated backend identity and contributor data.
   - name: Notifications
@@ -512,6 +514,133 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /v1/auth/challenge:
+    post:
+      tags: [Auth]
+      operationId: createAuthChallenge
+      summary: Create a wallet login challenge
+      description: |
+        Creates a one-time login challenge for the given wallet address. The
+        client must call `Login(nonce)` on the configured article realm with
+        the connected wallet, then submit the transaction hash to
+        `/v1/auth/verify`. Challenges expire after 5 minutes and are single-use.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [address]
+              properties:
+                address:
+                  type: string
+                  description: Connected Gno wallet address (bech32 g1 or 0x hex).
+                  maxLength: 100
+      responses:
+        '201':
+          description: Login challenge created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [nonce, secret, expiresAt, transaction]
+                properties:
+                  nonce:
+                    type: string
+                    description: Public nonce to pass to the realm `Login` function.
+                  secret:
+                    type: string
+                    description: Browser-only secret proving challenge ownership; never stored by the realm.
+                  expiresAt:
+                    type: string
+                    format: date-time
+                  transaction:
+                    type: object
+                    description: Exact realm call the wallet must sign.
+                    required: [chainId, realmPath, functionName, args]
+                    properties:
+                      chainId:
+                        type: string
+                      realmPath:
+                        type: string
+                      functionName:
+                        type: string
+                        enum: [Login]
+                      args:
+                        type: array
+                        items:
+                          type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: Too many login challenges were requested recently.
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/auth/verify:
+    post:
+      tags: [Auth]
+      operationId: verifyAuthChallenge
+      summary: Verify a wallet login transaction and issue a session token
+      description: |
+        Verifies that `transactionHash` is a successful `Login(nonce)` call on
+        the configured realm signed by `address`, that `secret` matches the
+        challenge, and consumes the challenge. On success returns an HMAC
+        session token (7-day TTL) to be sent as `Authorization: Bearer` on
+        private routes.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [address, nonce, secret, transactionHash]
+              properties:
+                address:
+                  type: string
+                  maxLength: 100
+                nonce:
+                  type: string
+                  minLength: 16
+                  maxLength: 128
+                secret:
+                  type: string
+                  minLength: 16
+                  maxLength: 128
+                transactionHash:
+                  type: string
+                  maxLength: 200
+      responses:
+        '200':
+          description: Session token issued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, address, expiresAt]
+                properties:
+                  token:
+                    type: string
+                    description: Opaque HMAC session token; send as the bearer token.
+                  address:
+                    type: string
+                    description: Verified wallet address (normalized lowercase).
+                  expiresAt:
+                    type: string
+                    format: date-time
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: The login transaction is not visible on-chain yet; retry shortly.
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /v1/me:
     get:
       tags: [Me]
@@ -519,7 +648,7 @@ paths:
       summary: Get the authenticated backend contributor identity
       description: Returns the backend's contributor projection for the authenticated Supabase identity. Private account profile data remains in Supabase unless the teams explicitly change ownership.
       security:
-        - SupabaseBearer: []
+        - WalletSessionBearer: []
       responses:
         '200':
           description: Current authenticated contributor identity.
@@ -547,7 +676,7 @@ paths:
         is always derived from the verified bearer token. A profile can be
         linked to at most one account, and an account to at most one profile.
       security:
-        - SupabaseBearer: []
+        - WalletSessionBearer: []
       requestBody:
         required: true
         content:
@@ -596,7 +725,7 @@ paths:
       operationId: listMyContributions
       summary: List contributions for the authenticated user
       security:
-        - SupabaseBearer: []
+        - WalletSessionBearer: []
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
@@ -618,7 +747,7 @@ paths:
       operationId: listMyNotifications
       summary: List authenticated user's notifications
       security:
-        - SupabaseBearer: []
+        - WalletSessionBearer: []
       parameters:
         - name: unreadOnly
           in: query
@@ -645,7 +774,7 @@ paths:
       operationId: markNotificationRead
       summary: Mark one notification as read
       security:
-        - SupabaseBearer: []
+        - WalletSessionBearer: []
       parameters:
         - name: notificationId
           in: path
@@ -680,7 +809,7 @@ paths:
       operationId: markAllNotificationsRead
       summary: Mark all authenticated user's notifications as read
       security:
-        - SupabaseBearer: []
+        - WalletSessionBearer: []
       responses:
         '200':
           description: Number of notifications updated.
@@ -712,7 +841,7 @@ paths:
 
         The backend must not mark the article or revision published at this step.
       security:
-        - SupabaseBearer: []
+        - WalletSessionBearer: []
       requestBody:
         required: true
         content:
@@ -749,7 +878,7 @@ paths:
         broadcast and provides its hash. The backend must independently look up and
         verify the transaction. A submitted hash is not proof of confirmation.
       security:
-        - SupabaseBearer: []
+        - WalletSessionBearer: []
       parameters:
         - name: publicationId
           in: path
@@ -788,7 +917,7 @@ paths:
       operationId: getPublicationStatus
       summary: Get publication and transaction verification status
       security:
-        - SupabaseBearer: []
+        - WalletSessionBearer: []
       parameters:
         - name: publicationId
           in: path
@@ -813,11 +942,11 @@ paths:
 
 components:
   securitySchemes:
-    SupabaseBearer:
+    WalletSessionBearer:
       type: http
       scheme: bearer
-      bearerFormat: JWT
-      description: Proposed Supabase access-token authentication. Backend must verify signature, issuer, expiration, audience and subject; user identity must be derived from verified claims.
+      bearerFormat: opaque
+      description: Wallet session token issued by `POST /v1/auth/verify` after the wallet signs a `Login(nonce)` realm call. HMAC-signed by the backend, 7-day TTL; the verified wallet address is the subject.
   parameters:
     Query:
       name: q
