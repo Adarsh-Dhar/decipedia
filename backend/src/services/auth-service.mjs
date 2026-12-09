@@ -45,6 +45,7 @@ export function createAuthService(db, { rpc, realmPath, chainId, sessionSecret, 
       const secret = randomBytes(32).toString('base64url')
       const expiresAt = new Date(Date.now() + CHALLENGE_TTL_MS)
       await db.query(`delete from content.auth_challenges where expires_at < now() - interval '1 day'`)
+      await db.query(`delete from content.auth_sessions where expires_at < now() - interval '30 days'`)
       await db.query(
         `insert into content.auth_challenges (nonce, address, secret_hash, chain_id, realm_path, expires_at)
          values ($1, $2, $3, $4, $5, $6)`,

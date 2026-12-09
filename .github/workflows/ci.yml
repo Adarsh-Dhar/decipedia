@@ -179,12 +179,8 @@ jobs:
           set -a
           . ./supabase-status.env
           set +a
-          publishable_key="${PUBLISHABLE_KEY:-$ANON_KEY}"
           {
-            echo "NEXT_PUBLIC_SUPABASE_URL=$API_URL"
-            echo "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=$publishable_key"
             echo "PLAYWRIGHT_BASE_URL=http://127.0.0.1:3100"
-            echo "MAILPIT_URL=${INBUCKET_URL:-http://127.0.0.1:54324}"
             echo "DATABASE_URL=$DB_URL"
             echo "BACKEND_API_URL=http://127.0.0.1:4100/v1"
           } > .env.e2e

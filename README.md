@@ -37,6 +37,8 @@ Demo content mode keeps demo article revisions, activity, and notifications in b
 
 Sign-in is a wallet challenge, not a bearer address. The browser calls `POST /api/auth/challenge`, which rate-limits the caller and proxies `POST /v1/auth/challenge` on the backend; the backend stores a nonce and a secret hash in `content.auth_challenges` (5-minute expiry, single use). The wallet adapter then calls the realm's `Login(nonce)` function through Adena's `DoContract`, and the browser posts the transaction hash to `POST /api/auth/verify`. The backend confirms the transaction succeeded on the configured realm, checks the signer/nonce, consumes the challenge, and returns an HMAC session token (7-day TTL) stored in the httpOnly `deci_session` cookie. Private `/api/content/*` calls forward it as `Authorization: Bearer`; the cookie is deleted on sign-out or account switch. Sessions are stored in `content.auth_sessions` and revoked on sign-out (`POST /v1/me/logout`). The backend's `/v1/auth/*` endpoints require the `x-internal-key` header (`INTERNAL_API_KEY`), which only the Next.js server sends.
 
+The sign-in rate limiter is in-memory and per server instance, so on Vercel also add a WAF rate-limit rule for `/api/auth/*`. It keys on `x-forwarded-for`; the edge must overwrite client-supplied values (Vercel does — verify this on any other host, and note that requests without a forwarded IP share one bucket).
+
 Account data lives in the backend's `content.account_*` tables, keyed by the wallet address from the verified session token. Access control is enforced in the backend; the database is never exposed to browsers.
 
 ## Backend

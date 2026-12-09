@@ -32,6 +32,13 @@ function fakeDb() {
         for (let i = rows.length - 1; i >= 0; i -= 1) if (rows[i].expiresAt.getTime() < cutoff) rows.splice(i, 1)
         return { rows: [] }
       }
+      if (text.startsWith('delete from content.auth_sessions')) {
+        const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000
+        for (let i = sessions.length - 1; i >= 0; i -= 1) {
+          if (new Date(sessions[i].expiresAt).getTime() < cutoff) sessions.splice(i, 1)
+        }
+        return { rows: [] }
+      }
       if (text.startsWith('insert into content.auth_challenges')) {
         const [nonce, address, secretHash, chainId, realmPath, expiresAt] = values
         rows.push({ nonce, address, secretHash, chainId, realmPath, expiresAt, consumedAt: null, createdAt: new Date() })
@@ -210,6 +217,13 @@ describe('auth service', () => {
     const { service } = makeService()
     for (let i = 0; i < 50; i += 1) await service.createChallenge({ address: WALLET })
     await service.createChallenge({ address: WALLET })
+  })
+
+  it('purges expired sessions when creating a challenge', async () => {
+    const { db, service } = makeService()
+    db.sessions.push({ id: 'expired-session', address: WALLET, expiresAt: new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString(), revokedAt: null })
+    await service.createChallenge({ address: WALLET })
+    assert.equal(db.sessions.length, 0)
   })
 
   it('rejects invalid addresses and missing fields', async () => {
