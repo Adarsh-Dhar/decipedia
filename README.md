@@ -23,6 +23,8 @@ pnpm test
 pnpm build
 ```
 
+`pnpm test:all` runs the backend, frontend, Gno, and Playwright e2e suites. Playwright creates `.env.e2e` from `.env.e2e.example` on first run; API-mode e2e still needs local Supabase with migrations and imported content. Gno tests use `GNOROOT`, `--gnoroot=PATH`, or an existing checkout in a standard location; if none is usable, `test:all` clones the Gno source into the ignored `.gno-source/` directory. Set `DECIPEDIA_TEST_DATABASE_URL` to include the DB-backed backend suites. Stop `pnpm dev` before e2e; Next.js allows only one dev server for this project. API-mode e2e reuses a healthy backend already listening on `BACKEND_API_URL`, or starts one from `.env.e2e`. Use flags such as `--skip-e2e`, `--skip-gno`, or `--e2e=demo` to narrow the run.
+
 ## Routes
 
 The App Router owns navigation and 404 behavior. The shared shell is in `app/decipedia-app.tsx`; page views are rendered by their route files under `app/`. Article content is rendered as sanitized GitHub-flavored Markdown.

@@ -13,6 +13,7 @@ const eslintConfig = defineConfig([
     // Non-frontend code and generated content:
     'backend/**',
     'decipedia-gno/**',
+    '.gno-source/**',
     'decipedia-content/**',
     'content-import/**',
     'content/**',

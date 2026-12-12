@@ -105,8 +105,8 @@ async function main() {
 
   // 3. Supabase local stack + migrations.
   log('3/5 Supabase', 'Starting the local Supabase stack (first run pulls images and can take a while)')
-  run('npx', ['--yes', 'supabase', 'start'])
-  run('npx', ['--yes', 'supabase', 'migration', 'up'])
+  run('pnpm', ['exec', 'supabase', 'start'])
+  run('pnpm', ['exec', 'supabase', 'migration', 'up'])
   console.log('Supabase is up; all migrations in supabase/migrations/ are applied.')
 
   // 4. Starter content (skips existing slugs).

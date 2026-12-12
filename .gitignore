@@ -28,6 +28,9 @@ yarn-error.log*
 /playwright-report/
 /blob-report/
 
+# gno
+.gno-source/
+
 # vercel
 .vercel
 

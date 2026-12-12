@@ -50,13 +50,14 @@ if (apiMode) {
   webServers.push({
     command: `env -i PATH=${JSON.stringify(process.env.PATH ?? '')} HOME=${JSON.stringify(process.env.HOME ?? '')} DATABASE_URL=${JSON.stringify(databaseUrl)} BACKEND_PORT=${JSON.stringify(backendPort)} CORS_ALLOWED_ORIGINS=${JSON.stringify(baseURL)} SESSION_SECRET=${JSON.stringify(e2eEnv.SESSION_SECRET?.trim() || 'e2e-session-secret-0123456789abcdef0123456789')} INTERNAL_API_KEY=${JSON.stringify(internalApiKey)} pnpm --filter @decipedia/backend start`,
     url: `${backendOrigin}/v1/health`,
-    reuseExistingServer: false,
+    reuseExistingServer: true,
     timeout: 60_000,
   })
 }
 
 export default defineConfig({
   testDir: './tests/e2e',
+  testIgnore: '**/staging.spec.ts',
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,

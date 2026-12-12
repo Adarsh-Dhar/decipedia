@@ -13,6 +13,7 @@
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
     "test:e2e:staging": "playwright test --config=playwright.staging.config.ts",
+    "test:all": "node scripts/test-all.mjs",
     "backend:dev": "pnpm --filter @decipedia/backend dev",
     "backend:test": "pnpm --filter @decipedia/backend test",
     "gno:fmt": "cd decipedia-gno && gno fmt ./...",
@@ -52,6 +53,7 @@
     "eslint": "^10.16.0",
     "eslint-config-next": "^16.5.0",
     "postcss": "^8.5",
+    "supabase": "3.5.0",
     "tailwindcss": "^4.3.3",
     "typescript": "5.7.3",
     "vitest": "^5.1.2"

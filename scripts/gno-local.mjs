@@ -8,7 +8,10 @@ import { join } from 'node:path'
 // The install script bakes in a CI path, so resolve a usable checkout when
 // GNOROOT is unset or stale.
 function resolveGnoroot() {
-  const usable = (dir) => typeof dir === 'string' && existsSync(join(dir, 'gnovm', 'stdlibs'))
+  const usable = (dir) => typeof dir === 'string'
+    && existsSync(join(dir, 'gnovm', 'stdlibs', 'strconv'))
+    && existsSync(join(dir, 'gnovm', 'stdlibs', 'strings'))
+    && existsSync(join(dir, 'gnovm', 'stdlibs', 'unicode', 'utf16'))
   if (usable(process.env.GNOROOT)) return process.env.GNOROOT
   for (const candidate of ['/tmp/gno-source', join(process.cwd(), '.gno-source'), join(homedir(), 'gno'), join(homedir(), 'Documents', 'gno')]) {
     if (usable(candidate)) return candidate
