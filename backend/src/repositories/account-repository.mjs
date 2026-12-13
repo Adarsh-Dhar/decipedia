@@ -65,20 +65,63 @@ export async function removeAccountBookmark(db, ownerAddress, articleSlug) {
   )
 }
 
+const NOTIFICATION_FLAGS = new Set([
+  'notify_article_updates',
+  'notify_review_activity',
+  'notify_discussion_replies',
+  'notify_followed_topics',
+])
+
+export async function notificationEnabled(db, ownerAddress, flag) {
+  if (!NOTIFICATION_FLAGS.has(flag)) return true
+  const result = await db.query(
+    `select ${flag} as enabled from content.account_preferences where owner_address = $1`,
+    [ownerAddress],
+  )
+  // Missing preference row means defaults apply: notifications stay on.
+  return result.rows[0]?.enabled !== false
+}
+
 export async function getAccountPreferences(db, ownerAddress) {
   const result = await db.query(
-    `select theme, updated_at as "updatedAt" from content.account_preferences where owner_address = $1`,
+    `select theme, notify_article_updates as "notifyArticleUpdates",
+            notify_review_activity as "notifyReviewActivity",
+            notify_discussion_replies as "notifyDiscussionReplies",
+            notify_followed_topics as "notifyFollowedTopics",
+            updated_at as "updatedAt"
+       from content.account_preferences where owner_address = $1`,
     [ownerAddress],
   )
   return result.rows[0] || null
 }
 
-export async function setAccountPreferences(db, ownerAddress, { theme }) {
+export async function setAccountPreferences(db, ownerAddress, prefs) {
   const result = await db.query(
-    `insert into content.account_preferences (owner_address, theme, updated_at) values ($1, $2, now())
-     on conflict (owner_address) do update set theme = excluded.theme, updated_at = now()
-     returning theme, updated_at as "updatedAt"`,
-    [ownerAddress, theme],
+    `insert into content.account_preferences
+       (owner_address, theme, notify_article_updates, notify_review_activity,
+        notify_discussion_replies, notify_followed_topics, updated_at)
+     values ($1, $2, $3, $4, $5, $6, now())
+     on conflict (owner_address) do update set
+       theme = excluded.theme,
+       notify_article_updates = excluded.notify_article_updates,
+       notify_review_activity = excluded.notify_review_activity,
+       notify_discussion_replies = excluded.notify_discussion_replies,
+       notify_followed_topics = excluded.notify_followed_topics,
+       updated_at = now()
+     returning theme,
+       notify_article_updates as "notifyArticleUpdates",
+       notify_review_activity as "notifyReviewActivity",
+       notify_discussion_replies as "notifyDiscussionReplies",
+       notify_followed_topics as "notifyFollowedTopics",
+       updated_at as "updatedAt"`,
+    [
+      ownerAddress,
+      prefs.theme,
+      prefs.notifyArticleUpdates,
+      prefs.notifyReviewActivity,
+      prefs.notifyDiscussionReplies,
+      prefs.notifyFollowedTopics,
+    ],
   )
   return result.rows[0]
 }

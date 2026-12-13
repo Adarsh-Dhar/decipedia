@@ -68,12 +68,20 @@ export const topicSchema = z.object({
 export const topicPageSchema = z.object({ items: z.array(topicSchema), ...pageFields }).strict()
 export const topicDetailSchema = z.object({ topic: topicSchema, relatedTopics: z.array(topicSchema).optional() }).strict()
 
+export const contributorReputationSchema = z.object({
+  verifiedArticles: z.number().int().nonnegative(),
+  verifiedRevisions: z.number().int().nonnegative(),
+  acceptedReviews: z.number().int().nonnegative(),
+  reviewsGiven: z.number().int().nonnegative(),
+  discussionContributions: z.number().int().nonnegative(),
+}).strict()
 export const contributorSchema = z.object({
   username: z.string(),
   name: z.string(),
   bio: nullableString,
   articles: z.number().int().nonnegative(),
   revisions: z.number().int().nonnegative(),
+  reputation: contributorReputationSchema.nullable().optional(),
   avatarUrl: nullableUrl,
   walletAddress: nullableString,
   joinedAt: z.string().datetime({ offset: true }).nullable().optional(),
@@ -150,9 +158,139 @@ export const accountDraftResponseSchema = z.object({ draft: accountDraftSchema }
 export const accountDraftDeleteSchema = z.object({ deleted: z.boolean() }).strict()
 export const bookmarkListSchema = z.object({ items: z.array(z.string()) }).strict()
 export const bookmarkResponseSchema = z.object({ articleSlug: z.string(), saved: z.boolean() }).strict()
-export const preferencesSchema = z.object({ theme: z.enum(['light', 'dark', 'system']) }).strict()
+export const preferencesSchema = z.object({
+  theme: z.enum(['light', 'dark', 'system']),
+  notifyArticleUpdates: z.boolean().optional(),
+  notifyReviewActivity: z.boolean().optional(),
+  notifyDiscussionReplies: z.boolean().optional(),
+  notifyFollowedTopics: z.boolean().optional(),
+}).strict()
 export const profileResponseSchema = z.object({ contributor: contributorSchema.nullable() }).strict()
 export const profileUpdateResponseSchema = z.object({ contributor: contributorSchema }).strict()
+
+// --- Community reviews -----------------------------------------------------
+
+export const reviewVerdictSchema = z.enum(['approved', 'changes_requested', 'rejected'])
+export const reviewSchema = z.object({
+  id: z.string(),
+  requestId: z.string(),
+  verdict: reviewVerdictSchema,
+  summary: z.string(),
+  createdAt: z.string().datetime({ offset: true }).nullable().optional(),
+  reviewer: z.object({ username: z.string(), name: z.string() }).strict().nullable(),
+}).strict()
+export const reviewRequestSchema = z.object({
+  id: z.string(),
+  articleId: z.string(),
+  articleSlug: z.string(),
+  revisionId: z.string(),
+  revisionNumber: z.number().int().positive().nullable().optional(),
+  contentHash: nullableString,
+  requester: z.object({ username: z.string(), name: z.string() }).strict().nullable(),
+  status: z.enum(['open', 'closed', 'withdrawn']),
+  createdAt: z.string().datetime({ offset: true }).nullable().optional(),
+  updatedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  reviews: z.array(reviewSchema),
+}).strict()
+export const reviewSummarySchema = z.object({
+  reviewCount: z.number().int().nonnegative(),
+  approved: z.number().int().nonnegative(),
+  changesRequested: z.number().int().nonnegative(),
+  rejected: z.number().int().nonnegative(),
+}).strict()
+export const articleReviewsResponseSchema = z.object({
+  articleSlug: z.string(),
+  currentRevisionId: nullableString,
+  items: z.array(reviewRequestSchema),
+  summary: reviewSummarySchema,
+}).strict()
+export const reviewRequestResponseSchema = z.object({ request: reviewRequestSchema }).strict()
+export const reviewSubmitResponseSchema = z.object({
+  review: z.object({
+    id: z.string(),
+    requestId: z.string(),
+    verdict: reviewVerdictSchema,
+    summary: z.string(),
+  }).strict(),
+}).strict()
+
+// --- Source health ---------------------------------------------------------
+
+export const sourceStatusSchema = z.enum(['pending', 'reachable', 'redirected', 'broken', 'blocked'])
+export const sourceCheckSchema = z.object({
+  url: httpUrl,
+  revisionId: z.string(),
+  revisionNumber: z.number().int().positive().nullable().optional(),
+  status: sourceStatusSchema,
+  httpStatus: z.number().int().nullable(),
+  finalUrl: httpUrl.nullable(),
+  checkedAt: z.string().datetime({ offset: true }).nullable(),
+  errorCode: nullableString,
+}).strict()
+export const articleSourcesResponseSchema = z.object({
+  articleSlug: z.string(),
+  items: z.array(sourceCheckSchema),
+}).strict()
+
+// --- Discussions -----------------------------------------------------------
+
+export const discussionStatusSchema = z.enum(['visible', 'deleted', 'hidden'])
+export const discussionSchema = z.object({
+  id: z.string(),
+  articleId: z.string(),
+  articleSlug: z.string(),
+  revisionId: nullableString,
+  parentId: nullableString,
+  body: z.string(),
+  status: discussionStatusSchema,
+  createdAt: z.string().datetime({ offset: true }).nullable().optional(),
+  updatedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  author: z.object({ username: z.string(), name: z.string() }).strict().nullable(),
+}).strict()
+export const discussionListResponseSchema = z.object({
+  items: z.array(discussionSchema),
+  articleSlug: z.string(),
+}).strict()
+export const discussionResponseSchema = z.object({ discussion: discussionSchema }).strict()
+export const discussionDeleteResponseSchema = z.object({ deleted: z.boolean() }).strict()
+export const discussionReportResponseSchema = z.object({
+  report: z.object({
+    id: z.string(),
+    discussionId: z.string(),
+    reason: z.string(),
+    status: z.string(),
+  }).strict(),
+}).strict()
+
+// --- Knowledge graph -------------------------------------------------------
+
+export const relationTypeSchema = z.enum(['related', 'prerequisite', 'builds_on', 'extends', 'contradicts'])
+export const relationStatusSchema = z.enum(['proposed', 'accepted', 'rejected'])
+export const articleRelationSchema = z.object({
+  id: z.string(),
+  sourceArticleId: z.string(),
+  targetArticleId: z.string(),
+  sourceSlug: z.string(),
+  targetSlug: z.string(),
+  relationType: relationTypeSchema,
+  status: relationStatusSchema,
+  createdAt: z.string().datetime({ offset: true }).nullable().optional(),
+  decidedAt: z.string().datetime({ offset: true }).nullable().optional(),
+}).strict()
+export const articleRelationsResponseSchema = z.object({ items: z.array(articleRelationSchema) }).strict()
+export const relationResponseSchema = z.object({ relation: articleRelationSchema }).strict()
+export const knowledgeGraphSchema = z.object({
+  center: z.object({ id: z.string(), slug: z.string(), title: z.string() }).strict().nullable(),
+  nodes: z.array(z.object({ id: z.string(), slug: z.string(), title: z.string() }).strict()),
+  edges: z.array(z.object({
+    id: z.string(),
+    source: z.string(),
+    target: z.string(),
+    sourceSlug: z.string(),
+    targetSlug: z.string(),
+    relationType: relationTypeSchema,
+  }).strict()),
+}).strict()
 
 export const articleWriteInputSchema = z.object({
   title: z.string().trim().min(1).max(160),
@@ -216,4 +354,12 @@ export type ApiRevisionDetail = z.infer<typeof revisionDetailSchema>
 export type ApiActivityEvent = z.infer<typeof activityEventSchema>
 export type ApiSearchHit = z.infer<typeof searchHitSchema>
 export type ApiNotification = z.infer<typeof notificationSchema>
+export type ApiReviewRequest = z.infer<typeof reviewRequestSchema>
+export type ApiReview = z.infer<typeof reviewSchema>
+export type ApiArticleReviews = z.infer<typeof articleReviewsResponseSchema>
+export type ApiSourceCheck = z.infer<typeof sourceCheckSchema>
+export type ApiArticleSources = z.infer<typeof articleSourcesResponseSchema>
+export type ApiDiscussion = z.infer<typeof discussionSchema>
+export type ApiArticleRelation = z.infer<typeof articleRelationSchema>
+export type ApiKnowledgeGraph = z.infer<typeof knowledgeGraphSchema>
 export type ApiPage<T> = { items: T[]; nextCursor?: string | null; total?: number | null }

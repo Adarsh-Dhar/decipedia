@@ -970,6 +970,376 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /v1/articles/{slug}/reviews:
+    get:
+      tags: [Community]
+      operationId: listArticleReviews
+      summary: List community review requests and reviews for an article
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Review requests pinned to immutable revisions, with verdict counts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArticleReviewsResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/articles/{slug}/sources:
+    get:
+      tags: [Community]
+      operationId: listArticleSources
+      summary: List reference URLs with automated source-health check results
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Source health is reachability diagnostics only; it does not verify accuracy or authority.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArticleSourcesResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/articles/{slug}/discussions:
+    get:
+      tags: [Community]
+      operationId: listArticleDiscussions
+      summary: List visible discussion comments for an article
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Flat comment list including soft-deleted placeholders.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiscussionListResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/articles/{slug}/relations:
+    get:
+      tags: [KnowledgeGraph]
+      operationId: listArticleRelations
+      summary: List accepted relationships for an article
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Accepted graph edges touching this article.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArticleRelationsResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/knowledge-graph:
+    get:
+      tags: [KnowledgeGraph]
+      operationId: getKnowledgeGraph
+      summary: Get a bounded neighborhood of accepted article relationships
+      parameters:
+        - name: article
+          in: query
+          schema: { type: string, maxLength: 160 }
+        - name: depth
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 3, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        '200':
+          description: Graph nodes and edges; traversal is depth- and node-bounded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeGraphResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/review-requests:
+    get:
+      tags: [Reviews]
+      operationId: listMyReviewRequests
+      summary: List open review requests the authenticated contributor may review
+      security:
+        - WalletSessionBearer: []
+      responses:
+        '200':
+          description: Open requests excluding the caller's own articles and requests.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewRequestListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/articles/{slug}/review-requests:
+    post:
+      tags: [Reviews]
+      operationId: requestArticleReview
+      summary: Request community review of an article's current revision
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '201':
+          description: The created review request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewRequestResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/review-requests/{requestId}/reviews:
+    post:
+      tags: [Reviews]
+      operationId: submitArticleReview
+      summary: Submit a review verdict against an open request
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: requestId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitReviewRequest'
+      responses:
+        '201':
+          description: The recorded review.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubmitReviewResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/articles/{slug}/discussions:
+    post:
+      tags: [Community]
+      operationId: createArticleDiscussion
+      summary: Post a comment or reply on an article
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDiscussionRequest'
+      responses:
+        '201':
+          description: The created discussion comment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiscussionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/discussions/{discussionId}:
+    delete:
+      tags: [Community]
+      operationId: deleteArticleDiscussion
+      summary: Soft-delete the caller's own discussion comment
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: discussionId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The comment was soft-deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiscussionDeleteResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/discussions/{discussionId}/reports:
+    post:
+      tags: [Community]
+      operationId: reportArticleDiscussion
+      summary: Report a discussion comment for moderation
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: discussionId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportDiscussionRequest'
+      responses:
+        '201':
+          description: The recorded report.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiscussionReportResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/articles/{slug}/relations:
+    post:
+      tags: [KnowledgeGraph]
+      operationId: proposeArticleRelation
+      summary: Propose a relationship from an article to another article
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProposeRelationRequest'
+      responses:
+        '201':
+          description: The proposed relationship awaiting author review.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RelationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/relations/{relationId}:
+    patch:
+      tags: [KnowledgeGraph]
+      operationId: decideArticleRelation
+      summary: Accept or reject a proposed relationship (article authors only)
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: relationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecideRelationRequest'
+      responses:
+        '200':
+          description: The decided relationship.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RelationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
 components:
   securitySchemes:
     WalletSessionBearer:
@@ -1288,6 +1658,8 @@ components:
         revisions:
           type: integer
           minimum: 0
+        reputation:
+          $ref: '#/components/schemas/ContributorReputation'
         avatarUrl:
           type: [string, 'null']
           format: uri
@@ -1796,6 +2168,405 @@ components:
             details:
               type: [object, 'null']
               additionalProperties: true
+
+    ContributorReputation:
+      type: object
+      additionalProperties: false
+      required: [verifiedArticles, verifiedRevisions, acceptedReviews, reviewsGiven, discussionContributions]
+      properties:
+        verifiedArticles:
+          type: integer
+          minimum: 0
+        verifiedRevisions:
+          type: integer
+          minimum: 0
+        acceptedReviews:
+          type: integer
+          minimum: 0
+        reviewsGiven:
+          type: integer
+          minimum: 0
+        discussionContributions:
+          type: integer
+          minimum: 0
+
+    ReviewVerdict:
+      type: string
+      enum: [approved, changes_requested, rejected]
+
+    Review:
+      type: object
+      additionalProperties: false
+      required: [id, requestId, verdict, summary]
+      properties:
+        id: { type: string, format: uuid }
+        requestId: { type: string, format: uuid }
+        verdict:
+          $ref: '#/components/schemas/ReviewVerdict'
+        summary:
+          type: string
+        createdAt:
+          type: [string, 'null']
+          format: date-time
+        reviewer:
+          type: [object, 'null']
+          additionalProperties: false
+          required: [username, name]
+          properties:
+            username: { type: string }
+            name: { type: string }
+
+    ReviewRequest:
+      type: object
+      additionalProperties: false
+      required: [id, articleId, articleSlug, revisionId, status, reviews]
+      properties:
+        id: { type: string, format: uuid }
+        articleId: { type: string, format: uuid }
+        articleSlug: { type: string }
+        revisionId: { type: string, format: uuid }
+        revisionNumber:
+          type: [integer, 'null']
+        contentHash:
+          type: [string, 'null']
+        requester:
+          type: [object, 'null']
+          additionalProperties: false
+          required: [username, name]
+          properties:
+            username: { type: string }
+            name: { type: string }
+        status:
+          type: string
+          enum: [open, closed, withdrawn]
+        createdAt:
+          type: [string, 'null']
+          format: date-time
+        updatedAt:
+          type: [string, 'null']
+          format: date-time
+        reviews:
+          type: array
+          items:
+            $ref: '#/components/schemas/Review'
+
+    ReviewSummary:
+      type: object
+      additionalProperties: false
+      required: [reviewCount, approved, changesRequested, rejected]
+      properties:
+        reviewCount: { type: integer, minimum: 0 }
+        approved: { type: integer, minimum: 0 }
+        changesRequested: { type: integer, minimum: 0 }
+        rejected: { type: integer, minimum: 0 }
+
+    ArticleReviewsResponse:
+      type: object
+      additionalProperties: false
+      required: [articleSlug, currentRevisionId, items, summary]
+      properties:
+        articleSlug: { type: string }
+        currentRevisionId:
+          type: [string, 'null']
+          format: uuid
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReviewRequest'
+        summary:
+          $ref: '#/components/schemas/ReviewSummary'
+
+    ReviewRequestListResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReviewRequest'
+
+    ReviewRequestResponse:
+      type: object
+      additionalProperties: false
+      required: [request]
+      properties:
+        request:
+          $ref: '#/components/schemas/ReviewRequest'
+
+    SubmitReviewRequest:
+      type: object
+      additionalProperties: false
+      required: [verdict, summary]
+      properties:
+        verdict:
+          $ref: '#/components/schemas/ReviewVerdict'
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 2000
+
+    SubmitReviewResponse:
+      type: object
+      additionalProperties: false
+      required: [review]
+      properties:
+        review:
+          type: object
+          additionalProperties: false
+          required: [id, requestId, verdict, summary]
+          properties:
+            id: { type: string, format: uuid }
+            requestId: { type: string, format: uuid }
+            verdict:
+              $ref: '#/components/schemas/ReviewVerdict'
+            summary: { type: string }
+
+    SourceStatus:
+      type: string
+      enum: [pending, reachable, redirected, broken, blocked]
+
+    SourceCheck:
+      type: object
+      additionalProperties: false
+      required: [url, revisionId, status, httpStatus, finalUrl, checkedAt, errorCode]
+      properties:
+        url: { type: string, format: uri }
+        revisionId: { type: string, format: uuid }
+        revisionNumber:
+          type: [integer, 'null']
+        status:
+          $ref: '#/components/schemas/SourceStatus'
+        httpStatus:
+          type: [integer, 'null']
+        finalUrl:
+          type: [string, 'null']
+          format: uri
+        checkedAt:
+          type: [string, 'null']
+          format: date-time
+        errorCode:
+          type: [string, 'null']
+
+    ArticleSourcesResponse:
+      type: object
+      additionalProperties: false
+      required: [articleSlug, items]
+      properties:
+        articleSlug: { type: string }
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SourceCheck'
+
+    Discussion:
+      type: object
+      additionalProperties: false
+      required: [id, articleId, articleSlug, revisionId, parentId, body, status, author]
+      properties:
+        id: { type: string, format: uuid }
+        articleId: { type: string, format: uuid }
+        articleSlug: { type: string }
+        revisionId:
+          type: [string, 'null']
+          format: uuid
+        parentId:
+          type: [string, 'null']
+          format: uuid
+        body: { type: string }
+        status:
+          type: string
+          enum: [visible, deleted, hidden]
+        createdAt:
+          type: [string, 'null']
+          format: date-time
+        updatedAt:
+          type: [string, 'null']
+          format: date-time
+        author:
+          type: [object, 'null']
+          additionalProperties: false
+          required: [username, name]
+          properties:
+            username: { type: string }
+            name: { type: string }
+
+    DiscussionListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, articleSlug]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Discussion'
+        articleSlug: { type: string }
+
+    DiscussionResponse:
+      type: object
+      additionalProperties: false
+      required: [discussion]
+      properties:
+        discussion:
+          $ref: '#/components/schemas/Discussion'
+
+    DiscussionDeleteResponse:
+      type: object
+      additionalProperties: false
+      required: [deleted]
+      properties:
+        deleted: { type: boolean }
+
+    CreateDiscussionRequest:
+      type: object
+      additionalProperties: false
+      required: [body]
+      properties:
+        body:
+          type: string
+          minLength: 1
+          maxLength: 5000
+        parentId:
+          type: string
+          format: uuid
+        revisionId:
+          type: string
+          format: uuid
+
+    ReportDiscussionRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          enum: [spam, harassment, misinformation, off_topic, other]
+        details:
+          type: string
+          maxLength: 1000
+
+    DiscussionReportResponse:
+      type: object
+      additionalProperties: false
+      required: [report]
+      properties:
+        report:
+          type: object
+          additionalProperties: false
+          required: [id, discussionId, reason, status]
+          properties:
+            id: { type: string, format: uuid }
+            discussionId: { type: string, format: uuid }
+            reason: { type: string }
+            status: { type: string }
+
+    RelationType:
+      type: string
+      enum: [related, prerequisite, builds_on, extends, contradicts]
+
+    RelationStatus:
+      type: string
+      enum: [proposed, accepted, rejected]
+
+    ArticleRelation:
+      type: object
+      additionalProperties: false
+      required: [id, sourceArticleId, targetArticleId, sourceSlug, targetSlug, relationType, status]
+      properties:
+        id: { type: string, format: uuid }
+        sourceArticleId: { type: string, format: uuid }
+        targetArticleId: { type: string, format: uuid }
+        sourceSlug: { type: string }
+        targetSlug: { type: string }
+        relationType:
+          $ref: '#/components/schemas/RelationType'
+        status:
+          $ref: '#/components/schemas/RelationStatus'
+        createdAt:
+          type: [string, 'null']
+          format: date-time
+        decidedAt:
+          type: [string, 'null']
+          format: date-time
+
+    ArticleRelationsResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArticleRelation'
+
+    RelationResponse:
+      type: object
+      additionalProperties: false
+      required: [relation]
+      properties:
+        relation:
+          $ref: '#/components/schemas/ArticleRelation'
+
+    ProposeRelationRequest:
+      type: object
+      additionalProperties: false
+      required: [targetSlug, relationType]
+      properties:
+        targetSlug:
+          type: string
+          minLength: 1
+          maxLength: 160
+        relationType:
+          $ref: '#/components/schemas/RelationType'
+
+    DecideRelationRequest:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [accepted, rejected]
+
+    KnowledgeGraphNode:
+      type: object
+      additionalProperties: false
+      required: [id, slug, title]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        title: { type: string }
+
+    KnowledgeGraphEdge:
+      type: object
+      additionalProperties: false
+      required: [id, source, target, sourceSlug, targetSlug, relationType]
+      properties:
+        id: { type: string, format: uuid }
+        source: { type: string, format: uuid }
+        target: { type: string, format: uuid }
+        sourceSlug: { type: string }
+        targetSlug: { type: string }
+        relationType:
+          $ref: '#/components/schemas/RelationType'
+
+    KnowledgeGraphResponse:
+      type: object
+      additionalProperties: false
+      required: [center, nodes, edges]
+      properties:
+        center:
+          oneOf:
+            - $ref: '#/components/schemas/KnowledgeGraphNode'
+            - type: 'null'
+        nodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/KnowledgeGraphNode'
+        edges:
+          type: array
+          items:
+            $ref: '#/components/schemas/KnowledgeGraphEdge'
 
 x-decipedia-contract-notes:
   status: frontend-approved-backend-unverified

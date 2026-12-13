@@ -9,6 +9,9 @@ describe('API content route resolution', () => {
     ['/articles/alice/history', 'history'], ['/articles/alice/history/compare', 'history-compare'],
     ['/articles/alice', 'article'], ['/dashboard', 'dashboard'], ['/contributions', 'contributions'],
     ['/saved', 'saved'], ['/notifications', 'notifications'], ['/leaderboard', 'leaderboard'],
+    ['/articles/alice/reviews', 'reviews'], ['/articles/alice/discussion', 'discussion'],
+    ['/knowledge-graph', 'knowledge-graph'], ['/settings/notifications', 'settings-notifications'],
+    ['/settings/preferences', 'settings-preferences'],
   ] as const)('resolves %s to %s', (path, expected) => {
     expect(resolveApiContentRoute(path).page).toBe(expected)
     expect(shouldUseApiContent(path)).toBe(true)
@@ -21,7 +24,7 @@ describe('API content route resolution', () => {
   })
 
   it('keeps static settings, about, and auth pages out of API content', () => {
-    for (const path of ['/about', '/settings', '/settings/profile', '/settings/preferences', '/settings/wallet', '/auth/login']) {
+    for (const path of ['/about', '/settings', '/settings/profile', '/settings/wallet', '/auth/login']) {
       expect(shouldUseApiContent(path)).toBe(false)
     }
   })

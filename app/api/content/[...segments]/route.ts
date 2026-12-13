@@ -12,7 +12,7 @@ const listQuerySchema = z.object({
   tag: z.string().trim().max(80).optional(),
   author: z.string().trim().max(80).optional(),
   type: z.enum(['all', 'articles', 'topics', 'contributors', 'article-created', 'article-updated', 'revision-published']).optional(),
-  sort: z.enum(['updated', 'reading', 'revisions', 'articles', 'contributions', 'recent']).optional(),
+  sort: z.enum(['updated', 'reading', 'revisions', 'articles', 'contributions', 'recent', 'verified', 'acceptedReviews', 'reviewsGiven']).optional(),
   cursor: z.string().max(2048).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
   unreadOnly: z.enum(['true', 'false']).optional(),
@@ -20,6 +20,8 @@ const listQuerySchema = z.object({
   articleSlug: z.string().max(160).optional(),
   fromRevisionId: z.string().max(160).optional(),
   toRevisionId: z.string().max(160).optional(),
+  article: z.string().max(160).optional(),
+  depth: z.coerce.number().int().min(1).max(3).optional(),
 })
 
 function queryParams(request: NextRequest) {
@@ -79,6 +81,14 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
       result = await publicApi.revisions.compare(segments[1], query.fromRevisionId, query.toRevisionId, signal)
     } else if (segments[0] === 'articles' && segments[2] === 'revisions' && segments.length === 4) {
       result = await publicApi.revisions.get(segments[1], segments[3], signal)
+    } else if (segments[0] === 'articles' && ['reviews', 'sources', 'discussions', 'relations'].includes(segments[2]) && segments.length === 3) {
+      const slug = segments[1]
+      if (segments[2] === 'reviews') result = await publicApi.articles.reviews(slug, signal)
+      else if (segments[2] === 'sources') result = await publicApi.articles.sources(slug, signal)
+      else if (segments[2] === 'discussions') result = await publicApi.articles.discussions(slug, signal)
+      else result = await publicApi.articles.relations(slug, signal)
+    } else if (segments[0] === 'knowledge-graph' && segments.length === 1) {
+      result = await publicApi.knowledgeGraph.get({ article: query.article, depth: query.depth, limit: query.limit }, signal)
     } else if (segments[0] === 'search' && segments.length === 1) {
       if (!query.q || query.q.length < 2) throw new ApiClientError('Search requires at least two characters.', 400)
       result = await publicApi.search.query(query.q, { type: query.type as 'all' | 'articles' | 'topics' | 'contributors' | undefined, cursor: query.cursor, limit: query.limit }, signal)
@@ -89,7 +99,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
     } else if (segments[0] === 'topics' && segments[2] === 'articles' && segments.length === 3) {
       result = await publicApi.topics.articles(segments[1], { sort: query.sort as 'updated' | 'reading' | 'revisions' | undefined, cursor: query.cursor, limit: query.limit }, signal)
     } else if (segments[0] === 'contributors' && segments.length === 1) {
-      result = await publicApi.contributors.list({ query: query.q, sort: query.sort as 'articles' | 'revisions' | 'contributions' | 'recent' | undefined, cursor: query.cursor, limit: query.limit }, signal)
+      result = await publicApi.contributors.list({ query: query.q, sort: query.sort as 'articles' | 'revisions' | 'contributions' | 'recent' | 'verified' | 'acceptedReviews' | 'reviewsGiven' | undefined, cursor: query.cursor, limit: query.limit }, signal)
     } else if (segments[0] === 'contributors' && segments[1] === 'by-wallet' && segments.length === 3) {
       result = await publicApi.contributors.byWallet(segments[2], signal)
     } else if (segments[0] === 'contributors' && segments[2] === 'articles' && segments.length === 3) {
@@ -111,7 +121,9 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
     } else if (segments[0] === 'me' && segments[1] === 'bookmarks' && segments.length === 2) {
       result = await auth.me.bookmarks(signal)
     } else if (segments[0] === 'me' && segments[1] === 'preferences' && segments.length === 2) {
-      result = { theme: await auth.me.preferences(signal) }
+      result = await auth.me.preferences(signal)
+    } else if (segments[0] === 'me' && segments[1] === 'review-requests' && segments.length === 2) {
+      result = await auth.me.reviewRequests(signal)
     } else if (segments[0] === 'me' && segments.length === 1) {
       result = await auth.me.current(signal)
     } else if (segments[0] === 'publications' && segments.length === 2) {
@@ -151,7 +163,31 @@ const draftWriteSchema = z.object({
   articleSlug: z.string().max(160).nullable().optional(),
 }).passthrough()
 const bookmarkWriteSchema = z.object({ articleSlug: z.string().trim().min(1).max(160) }).strict()
-const preferencesWriteSchema = z.object({ theme: z.enum(['light', 'dark', 'system']) }).strict()
+const preferencesWriteSchema = z.object({
+  theme: z.enum(['light', 'dark', 'system']),
+  notifyArticleUpdates: z.boolean().optional(),
+  notifyReviewActivity: z.boolean().optional(),
+  notifyDiscussionReplies: z.boolean().optional(),
+  notifyFollowedTopics: z.boolean().optional(),
+}).strict()
+const reviewSubmitSchema = z.object({
+  verdict: z.enum(['approved', 'changes_requested', 'rejected']),
+  summary: z.string().trim().min(1).max(2000),
+}).strict()
+const discussionCreateSchema = z.object({
+  body: z.string().trim().min(1).max(5000),
+  parentId: z.string().max(64).optional(),
+  revisionId: z.string().max(64).optional(),
+}).strict()
+const discussionReportSchema = z.object({
+  reason: z.enum(['spam', 'harassment', 'misinformation', 'off_topic', 'other']),
+  details: z.string().max(1000).optional(),
+}).strict()
+const relationProposeSchema = z.object({
+  targetSlug: z.string().trim().min(1).max(160),
+  relationType: z.enum(['related', 'prerequisite', 'builds_on', 'extends', 'contradicts']),
+}).strict()
+const relationDecideSchema = z.object({ status: z.enum(['accepted', 'rejected']) }).strict()
 
 export async function PATCH(request: NextRequest, context: { params: Promise<{ segments: string[] }> }) {
   try {
@@ -168,6 +204,12 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ s
       const parsed = profileUpdateSchema.safeParse(await requestJson(request))
       if (!parsed.success) return apiError(new ApiClientError('The profile update is invalid.', 400))
       const result = await auth.me.updateProfile(parsed.data, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'relations' && segments.length === 3) {
+      const parsed = relationDecideSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The relationship decision is invalid.', 400))
+      const result = await auth.me.decideRelation(segments[2], parsed.data.status, request.signal)
       return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
     }
     return apiError(new ApiClientError('The requested content resource does not exist.', 404))
@@ -205,6 +247,34 @@ export async function POST(request: NextRequest, context: { params: Promise<{ se
       const result = await auth.me.createContributor(input.data, request.signal)
       return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
     }
+    if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'review-requests' && segments.length === 4) {
+      const result = await auth.me.requestReview(segments[2], request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'review-requests' && segments[3] === 'reviews' && segments.length === 4) {
+      const parsed = reviewSubmitSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The review submission is invalid.', 400))
+      const result = await auth.me.submitReview(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'discussions' && segments.length === 4) {
+      const parsed = discussionCreateSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The discussion post is invalid.', 400))
+      const result = await auth.me.createDiscussion(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'discussions' && segments[3] === 'reports' && segments.length === 4) {
+      const parsed = discussionReportSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The report is invalid.', 400))
+      const result = await auth.me.reportDiscussion(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'relations' && segments.length === 4) {
+      const parsed = relationProposeSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The relationship proposal is invalid.', 400))
+      const result = await auth.me.proposeRelation(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
     if (segments[0] !== 'me' || segments[1] !== 'notifications' || segments[2] !== 'read-all' || segments.length !== 3) return apiError(new ApiClientError('The requested content resource does not exist.', 404))
     const result = await auth.me.markAllNotificationsRead(request.signal)
     return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
@@ -233,7 +303,7 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ seg
     if (segments[0] === 'me' && segments[1] === 'preferences' && segments.length === 2) {
       const parsed = preferencesWriteSchema.safeParse(await requestJson(request))
       if (!parsed.success) return apiError(new ApiClientError('The preferences are invalid.', 400))
-      const result = await auth.me.setPreferences(parsed.data.theme, request.signal)
+      const result = await auth.me.setPreferences(parsed.data, request.signal)
       return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
     }
     return apiError(new ApiClientError('The requested content resource does not exist.', 404))
@@ -253,6 +323,10 @@ export async function DELETE(request: NextRequest, context: { params: Promise<{ 
     }
     if (segments[0] === 'me' && segments[1] === 'bookmarks' && segments.length === 3) {
       const result = await auth.me.removeBookmark(segments[2], request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'discussions' && segments.length === 3) {
+      const result = await auth.me.deleteDiscussion(segments[2], request.signal)
       return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
     }
     return apiError(new ApiClientError('The requested content resource does not exist.', 404))

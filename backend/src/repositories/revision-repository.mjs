@@ -53,6 +53,14 @@ export async function listRevisions(db, articleId, { cursor: rawCursor, limit = 
   return { rows, nextCursor }
 }
 
+export async function revisionExistsForArticle(db, articleId, revisionId) {
+  const result = await db.query(
+    `select 1 from content.article_revisions where article_id = $1::uuid and id = $2::uuid limit 1`,
+    [articleId, revisionId],
+  )
+  return result.rows.length > 0
+}
+
 export async function getRevisionById(db, articleId, revisionId) {
   const result = await db.query(
     `${REVISION_SELECT} where rv.article_id = $1::uuid and rv.id = $2::uuid limit 1`,

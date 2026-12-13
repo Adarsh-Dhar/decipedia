@@ -117,15 +117,47 @@ export function createAccountService(db) {
 
     async getPreferences(ownerAddress) {
       const row = await getAccountPreferences(db, ownerAddress)
-      return { theme: row?.theme || 'system' }
+      return {
+        theme: row?.theme || 'system',
+        notifyArticleUpdates: row?.notifyArticleUpdates !== false,
+        notifyReviewActivity: row?.notifyReviewActivity !== false,
+        notifyDiscussionReplies: row?.notifyDiscussionReplies !== false,
+        notifyFollowedTopics: row?.notifyFollowedTopics !== false,
+      }
     },
 
     async setPreferences(ownerAddress, input) {
       if (!input || typeof input.theme !== 'string' || !THEMES.has(input.theme)) {
         throw badRequest('theme must be one of: light, dark, system.')
       }
-      const row = await setAccountPreferences(db, ownerAddress, { theme: input.theme })
-      return { theme: row.theme }
+      const flags = {}
+      for (const [field, column] of [
+        ['notifyArticleUpdates', 'notify_article_updates'],
+        ['notifyReviewActivity', 'notify_review_activity'],
+        ['notifyDiscussionReplies', 'notify_discussion_replies'],
+        ['notifyFollowedTopics', 'notify_followed_topics'],
+      ]) {
+        if (input[field] !== undefined) {
+          if (typeof input[field] !== 'boolean') throw badRequest(`${field} must be a boolean.`)
+          flags[column] = input[field]
+        }
+      }
+      // Preserve existing flag values for fields the client did not send.
+      const existing = await getAccountPreferences(db, ownerAddress)
+      const row = await setAccountPreferences(db, ownerAddress, {
+        theme: input.theme,
+        notifyArticleUpdates: flags.notify_article_updates ?? existing?.notifyArticleUpdates ?? true,
+        notifyReviewActivity: flags.notify_review_activity ?? existing?.notifyReviewActivity ?? true,
+        notifyDiscussionReplies: flags.notify_discussion_replies ?? existing?.notifyDiscussionReplies ?? true,
+        notifyFollowedTopics: flags.notify_followed_topics ?? existing?.notifyFollowedTopics ?? true,
+      })
+      return {
+        theme: row.theme,
+        notifyArticleUpdates: row.notifyArticleUpdates !== false,
+        notifyReviewActivity: row.notifyReviewActivity !== false,
+        notifyDiscussionReplies: row.notifyDiscussionReplies !== false,
+        notifyFollowedTopics: row.notifyFollowedTopics !== false,
+      }
     },
   }
 }

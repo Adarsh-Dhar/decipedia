@@ -36,7 +36,7 @@ const contributors = demoRepositories.contributors.list().items
 const sections = [
   { label: 'DISCOVER', links: [{ label: 'Home', href: '/', icon: Home }, { label: 'Explore', href: '/explore', icon: Compass }, { label: 'Topics', href: '/topics', icon: Hash }, { label: 'Activity', href: '/activity', icon: Activity }] },
   { label: 'CONTRIBUTE', links: [{ label: 'Create an article', href: '/articles/new', icon: FilePlus2 }, { label: 'My contributions', href: '/contributions', icon: Pencil }, { label: 'Saved articles', href: '/saved', icon: Bookmark }] },
-  { label: 'COMMUNITY', links: [{ label: 'Contributors', href: '/contributors', icon: Users }, { label: 'Leaderboard', href: '/leaderboard', icon: TrendingUp }] },
+  { label: 'COMMUNITY', links: [{ label: 'Contributors', href: '/contributors', icon: Users }, { label: 'Leaderboard', href: '/leaderboard', icon: TrendingUp }, { label: 'Knowledge graph', href: '/knowledge-graph', icon: Layers3 }] },
 ]
 
 function dateLabel(date: string) { return new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' }).format(new Date(date)) }

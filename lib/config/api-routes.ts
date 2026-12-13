@@ -1,18 +1,22 @@
 export type ApiContentPage =
   | 'home' | 'explore' | 'search' | 'topics' | 'topic' | 'contributors' | 'contributor'
   | 'activity' | 'article' | 'article-new' | 'article-edit' | 'history' | 'history-compare'
+  | 'reviews' | 'discussion' | 'knowledge-graph'
+  | 'settings-notifications' | 'settings-preferences'
   | 'dashboard' | 'contributions' | 'saved' | 'notifications' | 'leaderboard' | 'unsupported'
 
 export function resolveApiContentRoute(pathname: string) {
   const compareMatch = pathname.match(/^\/articles\/([^/]+)\/history\/compare$/)
   const historyMatch = pathname.match(/^\/articles\/([^/]+)\/history$/)
   const editMatch = pathname.match(/^\/articles\/([^/]+)\/edit$/)
+  const reviewsMatch = pathname.match(/^\/articles\/([^/]+)\/reviews$/)
+  const discussionMatch = pathname.match(/^\/articles\/([^/]+)\/discussion$/)
   const isNewArticle = pathname === '/articles/new'
   const articleMatch = isNewArticle ? null : pathname.match(/^\/articles\/([^/]+)$/)
   const topicMatch = pathname.match(/^\/topics\/([^/]+)$/)
   const contributorMatch = pathname.match(/^\/contributors\/([^/]+)$/)
   const historySlug = historyMatch?.[1] || compareMatch?.[1]
-  const articleSlug = articleMatch?.[1]
+  const articleSlug = articleMatch?.[1] || reviewsMatch?.[1] || discussionMatch?.[1]
   const page: ApiContentPage = pathname === '/' ? 'home'
     : pathname === '/explore' ? 'explore'
     : pathname === '/search' ? 'search'
@@ -26,7 +30,12 @@ export function resolveApiContentRoute(pathname: string) {
     : compareMatch ? 'history-compare'
     : historyMatch ? 'history'
     : editMatch ? 'article-edit'
+    : reviewsMatch ? 'reviews'
+    : discussionMatch ? 'discussion'
     : articleMatch ? 'article'
+    : pathname === '/knowledge-graph' ? 'knowledge-graph'
+    : pathname === '/settings/notifications' ? 'settings-notifications'
+    : pathname === '/settings/preferences' ? 'settings-preferences'
     : pathname === '/dashboard' ? 'dashboard'
     : pathname === '/contributions' ? 'contributions'
     : pathname === '/saved' ? 'saved'

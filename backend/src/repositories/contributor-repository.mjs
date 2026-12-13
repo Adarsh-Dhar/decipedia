@@ -6,6 +6,9 @@ const SORTS = {
   revisions: { column: 'revisions', cast: '::int' },
   contributions: { column: 'contributions', cast: '::int' },
   recent: { column: 'lastActivity', cast: '::timestamptz' },
+  verified: { column: 'verifiedArticles', cast: '::int' },
+  acceptedReviews: { column: 'acceptedReviews', cast: '::int' },
+  reviewsGiven: { column: 'reviewsGiven', cast: '::int' },
 }
 
 const CONTRIBUTOR_SELECT = `
@@ -24,13 +27,26 @@ const CONTRIBUTOR_SELECT = `
     stats.revisions,
     (stats.articles + stats.revisions)::int as contributions,
     stats.last_activity as "lastActivity",
-    stats.last_activity::text as "lastActivityCursor"
+    stats.last_activity::text as "lastActivityCursor",
+    stats.verified_articles as "verifiedArticles",
+    stats.verified_revisions as "verifiedRevisions",
+    stats.accepted_reviews as "acceptedReviews",
+    stats.reviews_given as "reviewsGiven",
+    stats.discussion_contributions as "discussionContributions"
   from content.contributors c
   join lateral (
     select
       count(distinct ar.article_id)::int as articles,
       count(ar.id)::int as revisions,
-      max(ar.created_at) as last_activity
+      max(ar.created_at) as last_activity,
+      count(distinct ar.article_id) filter (where ar.verification_status = 'verified')::int as verified_articles,
+      count(ar.id) filter (where ar.verification_status = 'verified')::int as verified_revisions,
+      (select count(*)::int from content.article_reviews rv
+        where rv.reviewer_contributor_id = c.id and rv.verdict = 'approved') as accepted_reviews,
+      (select count(*)::int from content.article_reviews rv
+        where rv.reviewer_contributor_id = c.id) as reviews_given,
+      (select count(*)::int from content.article_discussions dc
+        where dc.author_contributor_id = c.id and dc.status = 'visible') as discussion_contributions
     from content.article_revisions ar
     where ar.author_id = c.id
   ) stats on true
@@ -39,7 +55,7 @@ const CONTRIBUTOR_SELECT = `
 
 export async function listContributors(db, { q, sort = 'recent', cursor: rawCursor, limit = 20 }) {
   const sortKey = SORTS[sort]
-  if (!sortKey) throw badRequest('sort must be one of: articles, revisions, contributions, recent.')
+  if (!sortKey) throw badRequest('sort must be one of: articles, revisions, contributions, recent, verified, acceptedReviews, reviewsGiven.')
   const cursor = decodeCursor(rawCursor, 'contributors')
   if (cursor && cursor.sort !== sort) throw badRequest('The cursor does not match the requested sort order.')
 
@@ -69,7 +85,7 @@ export async function listContributors(db, { q, sort = 'recent', cursor: rawCurs
   const last = rows[rows.length - 1]
   let nextCursor = null
   if (result.rows.length > limit && last) {
-    const value = sort === 'recent' ? last.lastActivityCursor : last[sort]
+    const value = sort === 'recent' ? last.lastActivityCursor : last[sortKey.column]
     nextCursor = encodeCursor({ k: 'contributors', sort, v: value, id: last.id })
   }
   return { rows, nextCursor }

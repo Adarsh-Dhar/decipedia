@@ -29,7 +29,7 @@ insert into content.article_revisions (
   'body'
 );
 
-select plan(35);
+select plan(47);
 
 -- Schema and tables ---------------------------------------------------------
 
@@ -51,6 +51,12 @@ select has_table('content', 'account_bookmarks', 'content.account_bookmarks exis
 select has_table('content', 'account_preferences', 'content.account_preferences exists');
 select has_table('content', 'auth_challenges', 'content.auth_challenges exists');
 select has_table('content', 'auth_sessions', 'content.auth_sessions exists');
+select has_table('content', 'article_review_requests', 'content.article_review_requests exists');
+select has_table('content', 'article_reviews', 'content.article_reviews exists');
+select has_table('content', 'reference_checks', 'content.reference_checks exists');
+select has_table('content', 'article_discussions', 'content.article_discussions exists');
+select has_table('content', 'discussion_reports', 'content.discussion_reports exists');
+select has_table('content', 'article_relations', 'content.article_relations exists');
 
 -- Wallet-address identity ---------------------------------------------------
 
@@ -252,6 +258,33 @@ select throws_ok(
   '23514',
   'new row for relation "account_preferences" violates check constraint "account_preferences_theme_check"',
   'preference theme is restricted to light/dark/system'
+);
+
+-- Community feature columns -------------------------------------------------
+
+select has_column('content', 'account_preferences', 'notify_article_updates', 'account_preferences.notify_article_updates exists');
+select has_column('content', 'account_preferences', 'notify_review_activity', 'account_preferences.notify_review_activity exists');
+select has_column('content', 'account_preferences', 'notify_discussion_replies', 'account_preferences.notify_discussion_replies exists');
+select has_column('content', 'account_preferences', 'notify_followed_topics', 'account_preferences.notify_followed_topics exists');
+
+select ok(
+  exists(
+    select 1 from pg_indexes
+    where schemaname = 'content'
+      and tablename = 'article_review_requests'
+      and indexname = 'article_review_requests_open_idx'
+  ),
+  'article_review_requests_open_idx index exists'
+);
+
+select ok(
+  exists(
+    select 1 from pg_indexes
+    where schemaname = 'content'
+      and tablename = 'article_reviews'
+      and indexname = 'article_reviews_request_id_reviewer_contributor_id_key'
+  ),
+  'one review per reviewer per request is enforced'
 );
 
 select * from finish();

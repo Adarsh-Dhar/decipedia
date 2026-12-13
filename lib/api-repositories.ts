@@ -4,6 +4,14 @@ import { apiRequest, type AuthSessionProvider } from './api-client'
 import {
   activityPageSchema,
   articleDetailSchema,
+  articleRelationsResponseSchema,
+  articleReviewsResponseSchema,
+  articleSourcesResponseSchema,
+  discussionDeleteResponseSchema,
+  discussionListResponseSchema,
+  discussionReportResponseSchema,
+  discussionResponseSchema,
+  knowledgeGraphSchema,
   preparedPublicationSchema,
   preparePublicationRequestSchema,
   publicationStatusResponseSchema,
@@ -25,6 +33,10 @@ import {
   currentUserResponseSchema,
   notificationPageSchema,
   notificationResponseSchema,
+  relationResponseSchema,
+  reviewRequestResponseSchema,
+  reviewRequestSchema,
+  reviewSubmitResponseSchema,
   revisionComparisonSchema,
   revisionDetailResponseSchema,
   revisionPageSchema,
@@ -33,9 +45,13 @@ import {
   topicPageSchema,
   type ApiActivityEvent,
   type ApiArticle,
+  type ApiArticleRelation,
   type ApiArticleSummary,
   type ApiContributor,
+  type ApiDiscussion,
+  type ApiKnowledgeGraph,
   type ApiNotification,
+  type ApiReviewRequest,
   type ApiPage,
   type ApiRevision,
   type ApiRevisionDetail,
@@ -71,6 +87,10 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
         try { return (await get(`articles/${pathSegment(slug)}`, articleDetailSchema, signal)).article }
         catch (error) { if (isNotFound(error)) return undefined; throw error }
       },
+      reviews: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/reviews`, articleReviewsResponseSchema, signal),
+      sources: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/sources`, articleSourcesResponseSchema, signal),
+      discussions: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/discussions`, discussionListResponseSchema, signal),
+      relations: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/relations`, articleRelationsResponseSchema, signal),
     },
     search: {
       query: (query: string, options: ApiListQuery & { type?: 'all' | 'articles' | 'topics' | 'contributors' } = {}, signal?: AbortSignal): Promise<{ query: string; items: ApiSearchHit[]; nextCursor?: string | null; total?: number | null }> => get(`search${queryString({ q: query, type: options.type, cursor: options.cursor, limit: options.limit })}`, searchResponseSchema, signal),
@@ -84,7 +104,7 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
       articles: (slug: string, query: ApiListQuery & { sort?: ApiArticleQuery['sort'] } = {}, signal?: AbortSignal): Promise<ApiPage<ApiArticleSummary>> => get(`topics/${pathSegment(slug)}/articles${queryString({ sort: query.sort, cursor: query.cursor, limit: query.limit })}`, articlePageSchema, signal),
     },
     contributors: {
-      list: (query: ApiListQuery & { query?: string; sort?: 'articles' | 'revisions' | 'contributions' | 'recent' } = {}, signal?: AbortSignal): Promise<ApiPage<ApiContributor>> => get(`contributors${queryString({ q: query.query, sort: query.sort, cursor: query.cursor, limit: query.limit })}`, contributorPageSchema, signal),
+      list: (query: ApiListQuery & { query?: string; sort?: 'articles' | 'revisions' | 'contributions' | 'recent' | 'verified' | 'acceptedReviews' | 'reviewsGiven' } = {}, signal?: AbortSignal): Promise<ApiPage<ApiContributor>> => get(`contributors${queryString({ q: query.query, sort: query.sort, cursor: query.cursor, limit: query.limit })}`, contributorPageSchema, signal),
       async get(username: string, signal?: AbortSignal): Promise<{ contributor: ApiContributor; recentArticles?: ApiArticleSummary[] } | undefined> {
         try { return await get(`contributors/${pathSegment(username)}`, contributorDetailSchema, signal) }
         catch (error) { if (isNotFound(error)) return undefined; throw error }
@@ -100,6 +120,10 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
         catch (error) { if (isNotFound(error)) return undefined; throw error }
       },
       compare: (slug: string, fromRevisionId: string, toRevisionId: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/revisions/compare${queryString({ fromRevisionId, toRevisionId })}`, revisionComparisonSchema, signal),
+    },
+    knowledgeGraph: {
+      get: (options: { article?: string; depth?: number; limit?: number } = {}, signal?: AbortSignal): Promise<ApiKnowledgeGraph> =>
+        get(`knowledge-graph${queryString({ article: options.article, depth: options.depth, limit: options.limit })}`, knowledgeGraphSchema, signal),
     },
     activity: {
       list: (query: ApiListQuery & { type?: ApiActivityEvent['type']; actor?: string; articleSlug?: string } = {}, signal?: AbortSignal): Promise<ApiPage<ApiActivityEvent>> => get(`activity${queryString(query)}`, activityPageSchema, signal),
@@ -135,9 +159,24 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
         put('me/bookmarks', bookmarkResponseSchema, { articleSlug }, signal),
       removeBookmark: (articleSlug: string, signal?: AbortSignal) =>
         del(`me/bookmarks/${pathSegment(articleSlug)}`, bookmarkResponseSchema, signal),
-      preferences: async (signal?: AbortSignal) => (await get('me/preferences', preferencesSchema, signal)).theme,
-      setPreferences: (theme: 'light' | 'dark' | 'system', signal?: AbortSignal) =>
-        put('me/preferences', preferencesSchema, { theme }, signal),
+      preferences: async (signal?: AbortSignal) => get('me/preferences', preferencesSchema, signal),
+      setPreferences: (input: { theme: 'light' | 'dark' | 'system'; notifyArticleUpdates?: boolean; notifyReviewActivity?: boolean; notifyDiscussionReplies?: boolean; notifyFollowedTopics?: boolean }, signal?: AbortSignal) =>
+        put('me/preferences', preferencesSchema, input, signal),
+      reviewRequests: (signal?: AbortSignal): Promise<{ items: ApiReviewRequest[] }> => get('me/review-requests', z.object({ items: z.array(reviewRequestSchema) }).strict(), signal),
+      requestReview: (slug: string, signal?: AbortSignal) =>
+        post(`me/articles/${pathSegment(slug)}/review-requests`, reviewRequestResponseSchema, {}, signal),
+      submitReview: (requestId: string, input: { verdict: string; summary: string }, signal?: AbortSignal) =>
+        post(`me/review-requests/${pathSegment(requestId)}/reviews`, reviewSubmitResponseSchema, input, signal),
+      createDiscussion: (slug: string, input: { body: string; parentId?: string; revisionId?: string }, signal?: AbortSignal) =>
+        post(`me/articles/${pathSegment(slug)}/discussions`, discussionResponseSchema, input, signal),
+      deleteDiscussion: (discussionId: string, signal?: AbortSignal) =>
+        del(`me/discussions/${pathSegment(discussionId)}`, discussionDeleteResponseSchema, signal),
+      reportDiscussion: (discussionId: string, input: { reason: string; details?: string }, signal?: AbortSignal) =>
+        post(`me/discussions/${pathSegment(discussionId)}/reports`, discussionReportResponseSchema, input, signal),
+      proposeRelation: (slug: string, input: { targetSlug: string; relationType: string }, signal?: AbortSignal) =>
+        post(`me/articles/${pathSegment(slug)}/relations`, relationResponseSchema, input, signal),
+      decideRelation: (relationId: string, status: 'accepted' | 'rejected', signal?: AbortSignal) =>
+        patch(`me/relations/${pathSegment(relationId)}`, relationResponseSchema, { status }, signal),
     },
   }
 }

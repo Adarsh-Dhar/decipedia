@@ -38,6 +38,28 @@ export function match(method, segments) {
   }
   if (method === 'GET' && segments[1] === 'preferences' && segments.length === 2) return { name: 'getPreferences' }
   if (method === 'PUT' && segments[1] === 'preferences' && segments.length === 2) return { name: 'setPreferences' }
+  if (method === 'GET' && segments[1] === 'review-requests' && segments.length === 2) return { name: 'listReviewRequests' }
+  if (method === 'POST' && segments[1] === 'articles' && segments[3] === 'review-requests' && segments.length === 4) {
+    return { name: 'requestReview', slug: segments[2] }
+  }
+  if (method === 'POST' && segments[1] === 'review-requests' && segments[3] === 'reviews' && segments.length === 4) {
+    return { name: 'submitReview', requestId: segments[2] }
+  }
+  if (method === 'POST' && segments[1] === 'articles' && segments[3] === 'discussions' && segments.length === 4) {
+    return { name: 'createDiscussion', slug: segments[2] }
+  }
+  if (method === 'DELETE' && segments[1] === 'discussions' && segments.length === 3) {
+    return { name: 'deleteDiscussion', discussionId: segments[2] }
+  }
+  if (method === 'POST' && segments[1] === 'discussions' && segments[3] === 'reports' && segments.length === 4) {
+    return { name: 'reportDiscussion', discussionId: segments[2] }
+  }
+  if (method === 'POST' && segments[1] === 'articles' && segments[3] === 'relations' && segments.length === 4) {
+    return { name: 'proposeRelation', slug: segments[2] }
+  }
+  if (method === 'PATCH' && segments[1] === 'relations' && segments.length === 3) {
+    return { name: 'decideRelation', relationId: segments[2] }
+  }
   return null
 }
 
@@ -167,6 +189,46 @@ export async function handle(ctx, matched) {
   if (matched.name === 'setPreferences') {
     const body = await readJsonBody(ctx.request)
     return { status: 200, body: await services.account.setPreferences(ownerAddress, body) }
+  }
+
+  if (matched.name === 'listReviewRequests') {
+    return { status: 200, body: await services.reviews.listInbox(ownerAddress) }
+  }
+
+  if (matched.name === 'requestReview') {
+    return { status: 201, body: await services.reviews.requestReview(ownerAddress, decodeURIComponent(matched.slug)) }
+  }
+
+  if (matched.name === 'submitReview') {
+    const body = await readJsonBody(ctx.request)
+    return {
+      status: 201,
+      body: await services.reviews.submitReview(ownerAddress, notificationId(matched.requestId), body),
+    }
+  }
+
+  if (matched.name === 'createDiscussion') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 201, body: await services.discussions.create(ownerAddress, decodeURIComponent(matched.slug), body) }
+  }
+
+  if (matched.name === 'deleteDiscussion') {
+    return { status: 200, body: await services.discussions.remove(ownerAddress, matched.discussionId) }
+  }
+
+  if (matched.name === 'reportDiscussion') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 201, body: await services.discussions.report(ownerAddress, matched.discussionId, body) }
+  }
+
+  if (matched.name === 'proposeRelation') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 201, body: await services.relationships.propose(ownerAddress, decodeURIComponent(matched.slug), body) }
+  }
+
+  if (matched.name === 'decideRelation') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.relationships.decide(ownerAddress, matched.relationId, body) }
   }
 
   return { status: 200, body: await services.notifications.markAllRead(ownerAddress) }

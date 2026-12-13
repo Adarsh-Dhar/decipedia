@@ -48,12 +48,22 @@ export function toTopic(row, articleCount) {
 }
 
 export function toContributor(row) {
+  const reputation = row.verifiedArticles === undefined && row.verified_articles === undefined
+    ? null
+    : {
+        verifiedArticles: Number(row.verifiedArticles ?? row.verified_articles) || 0,
+        verifiedRevisions: Number(row.verifiedRevisions ?? row.verified_revisions) || 0,
+        acceptedReviews: Number(row.acceptedReviews ?? row.accepted_reviews) || 0,
+        reviewsGiven: Number(row.reviewsGiven ?? row.reviews_given) || 0,
+        discussionContributions: Number(row.discussionContributions ?? row.discussion_contributions) || 0,
+      }
   return {
     username: str(row.username),
     name: str(row.name),
     bio: nullable(row.bio),
     articles: Number(row.articles) || 0,
     revisions: Number(row.revisions) || 0,
+    reputation,
     avatarUrl: nullable(row.avatarUrl),
     walletAddress: nullable(row.walletAddress),
     joinedAt: iso(row.joinedAt),

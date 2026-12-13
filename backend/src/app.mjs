@@ -10,6 +10,7 @@ import * as activityRoutes from './routes/activity.mjs'
 import * as authRoutes from './routes/auth.mjs'
 import * as meRoutes from './routes/me.mjs'
 import * as publicationRoutes from './routes/publications.mjs'
+import * as communityRoutes from './routes/community.mjs'
 import { createArticleService } from './services/article-service.mjs'
 import { createTopicService } from './services/topic-service.mjs'
 import { createContributorService } from './services/contributor-service.mjs'
@@ -20,11 +21,15 @@ import { createNotificationService } from './services/notification-service.mjs'
 import { createPublicationService } from './services/publication-service.mjs'
 import { createAccountService } from './services/account-service.mjs'
 import { createAuthService } from './services/auth-service.mjs'
+import { createReviewService } from './services/review-service.mjs'
+import { createReferenceService } from './services/reference-service.mjs'
+import { createDiscussionService } from './services/discussion-service.mjs'
+import { createRelationshipService } from './services/relationship-service.mjs'
 
 const API_VERSION = '0.1.0'
 const NO_STORE = { 'Cache-Control': 'no-store' }
 
-const PUBLIC_ROUTES = [articleRoutes, topicRoutes, contributorRoutes, searchRoutes, revisionRoutes, activityRoutes, authRoutes]
+const PUBLIC_ROUTES = [articleRoutes, topicRoutes, contributorRoutes, searchRoutes, revisionRoutes, activityRoutes, authRoutes, communityRoutes]
 const PRIVATE_ROUTES = [meRoutes, publicationRoutes]
 
 function json(response, status, body, headers = {}) {
@@ -63,6 +68,14 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = n
         auth: auth ? createAuthService(db, auth) : null,
       }
     : null
+
+  if (services) {
+    const notify = (params) => services.notifications.notify(params)
+    services.reviews = createReviewService(db, { notify })
+    services.references = createReferenceService(db)
+    services.discussions = createDiscussionService(db, { notify })
+    services.relationships = createRelationshipService(db)
+  }
 
   async function dispatch(request, response, { method, pathname, searchParams, segments, identity, corsHeaders }) {
     if (!services) {
