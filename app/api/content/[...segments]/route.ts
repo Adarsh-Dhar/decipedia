@@ -132,6 +132,11 @@ const contributorLinkSchema = z.object({
   username: z.string().trim().min(1).max(80),
   claimToken: z.string().min(16).max(256),
 }).strict()
+const contributorCreateSchema = z.object({
+  username: z.string().trim().min(1).max(80),
+  name: z.string().trim().min(1).max(80),
+  bio: z.string().trim().max(500).optional(),
+}).strict()
 const profileUpdateSchema = z.object({
   name: z.string().trim().min(1).max(80),
   bio: z.string().trim().max(500),
@@ -193,6 +198,12 @@ export async function POST(request: NextRequest, context: { params: Promise<{ se
       if (!input.success) return apiError(new ApiClientError('The contributor link request is invalid.', 400))
       const result = await auth.me.linkContributor(input.data, request.signal)
       return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'contributor' && segments.length === 2) {
+      const input = contributorCreateSchema.safeParse(await requestJson(request))
+      if (!input.success) return apiError(new ApiClientError('The contributor profile is invalid.', 400))
+      const result = await auth.me.createContributor(input.data, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
     }
     if (segments[0] !== 'me' || segments[1] !== 'notifications' || segments[2] !== 'read-all' || segments.length !== 3) return apiError(new ApiClientError('The requested content resource does not exist.', 404))
     const result = await auth.me.markAllNotificationsRead(request.signal)

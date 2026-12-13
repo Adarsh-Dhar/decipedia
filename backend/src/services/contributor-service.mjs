@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import {
   claimContributor,
+  createContributor,
   getContributorById,
   getContributorByOwnerAddress,
   getContributorByUsername,
@@ -61,6 +62,42 @@ export function createContributorService(db) {
     async updateProfile({ ownerAddress, name, bio }) {
       const row = await updateContributorProfile(db, { ownerAddress, name, bio })
       if (!row) throw notFound('Link a contributor profile before editing it.')
+      const full = await getContributorById(db, row.id)
+      return { contributor: toContributor(full || row) }
+    },
+
+    // Self-serve signup: provisions a new public contributor profile owned by
+    // the authenticated wallet. One profile per wallet; usernames are unique.
+    async createProfile({ ownerAddress, username, name, bio }) {
+      const owner = normalizeWalletAddress(ownerAddress)
+      if (!owner) throw badRequest('walletAddress is invalid.')
+      const cleanUsername = typeof username === 'string' ? username.trim().replace(/^@/, '') : ''
+      if (!USERNAME_PATTERN.test(cleanUsername)) throw badRequest('username is invalid.')
+      const cleanName = typeof name === 'string' ? name.trim().normalize('NFC') : ''
+      if (!cleanName || cleanName.length > 80) throw badRequest('name is required and must be 80 characters or fewer.')
+      const cleanBio = typeof bio === 'string' ? bio.trim().normalize('NFC') : ''
+      if (cleanBio.length > 500) throw badRequest('bio must be 500 characters or fewer.')
+
+      if (await getContributorByOwnerAddress(db, owner)) {
+        throw conflict('This wallet is already linked to a contributor profile.')
+      }
+      if (await getContributorByUsername(db, cleanUsername)) {
+        throw conflict('That contributor username is already taken.')
+      }
+
+      let row
+      try {
+        row = await createContributor(db, {
+          username: cleanUsername,
+          name: cleanName,
+          bio: cleanBio || null,
+          ownerAddress: owner,
+          walletAddress: owner,
+        })
+      } catch (error) {
+        if (error?.code === '23505') throw conflict('That contributor username is already taken.')
+        throw error
+      }
       const full = await getContributorById(db, row.id)
       return { contributor: toContributor(full || row) }
     },

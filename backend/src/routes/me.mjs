@@ -19,6 +19,9 @@ export function match(method, segments) {
   if (method === 'POST' && segments[1] === 'contributor-link' && segments.length === 2) {
     return { name: 'linkContributor' }
   }
+  if (method === 'POST' && segments[1] === 'contributor' && segments.length === 2) {
+    return { name: 'createContributor' }
+  }
   if (method === 'GET' && segments[1] === 'profile' && segments.length === 2) return { name: 'getProfile' }
   if (method === 'PATCH' && segments[1] === 'profile' && segments.length === 2) return { name: 'updateProfile' }
   if (method === 'GET' && segments[1] === 'drafts' && segments.length === 2) return { name: 'listDrafts' }
@@ -98,6 +101,19 @@ export async function handle(ctx, matched) {
     return {
       status: 200,
       body: await services.contributors.linkToWallet({ walletAddress: ownerAddress, username, claimToken: body.claimToken }),
+    }
+  }
+
+  if (matched.name === 'createContributor') {
+    const body = await readJsonBody(ctx.request)
+    return {
+      status: 201,
+      body: await services.contributors.createProfile({
+        ownerAddress: ownerAddress,
+        username: body.username,
+        name: body.name,
+        bio: body.bio,
+      }),
     }
   }
 

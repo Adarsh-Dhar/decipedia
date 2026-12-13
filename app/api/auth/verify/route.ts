@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { ApiClientError, apiRequest } from '@/lib/api-client'
 import { assertSameOriginMutation } from '@/lib/auth/request-security'
 import { authError } from '@/lib/auth/auth-error'
-import { SESSION_COOKIE, sessionCookieOptions } from '@/lib/auth/session-cookie'
+import { SESSION_COOKIE, sessionCookieOptionsFor } from '@/lib/auth/session-cookie'
 import { internalHeaders } from '@/lib/auth/internal-headers'
 import { clientKey, rateLimit } from '@/lib/auth/rate-limit'
 
@@ -23,7 +23,7 @@ export async function POST(request: NextRequest) {
     if (!body.success) throw new ApiClientError('Invalid sign-in request.', 400)
     const result = await apiRequest({ path: 'auth/verify', schema: responseSchema, init: { method: 'POST', headers: internalHeaders(), body: JSON.stringify(body.data) }, timeoutMs: 20_000 })
     const response = NextResponse.json({ address: result.address, expiresAt: result.expiresAt })
-    response.cookies.set(SESSION_COOKIE, result.token, sessionCookieOptions)
+    response.cookies.set(SESSION_COOKIE, result.token, sessionCookieOptionsFor(request))
     return response
   } catch (error) { return authError(error) }
 }

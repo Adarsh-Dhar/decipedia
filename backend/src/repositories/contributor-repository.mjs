@@ -134,6 +134,19 @@ export async function getContributorClaimTarget(db, username) {
   return result.rows[0] || null
 }
 
+// Self-serve signup: creates a public contributor profile owned by the
+// caller's wallet address. wallet_address mirrors owner_address so public
+// by-wallet lookups and revision authorship checks resolve correctly.
+export async function createContributor(db, { username, name, bio, ownerAddress, walletAddress }) {
+  const result = await db.query(
+    `insert into content.contributors (username, name, bio, wallet_address, owner_address, is_public)
+     values ($1, $2, $3, $4, $5, true)
+     returning id, username, name, bio, wallet_address as "walletAddress", owner_address as "ownerAddress"`,
+    [username, name, bio || null, walletAddress || null, ownerAddress],
+  )
+  return result.rows[0]
+}
+
 export async function updateContributorProfile(db, { ownerAddress, name, bio }) {
   const normalized = normalizeWalletAddress(ownerAddress)
   if (!normalized) return null

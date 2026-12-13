@@ -120,6 +120,8 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
       },
       linkContributor: (input: { username: string; claimToken: string }, signal?: AbortSignal) =>
         post('me/contributor-link', contributorLinkResponseSchema, input, signal),
+      createContributor: (input: { username: string; name: string; bio?: string }, signal?: AbortSignal) =>
+        post('me/contributor', contributorLinkResponseSchema, input, signal),
       profile: async (signal?: AbortSignal) => (await get('me/profile', profileResponseSchema, signal)).contributor ?? null,
       updateProfile: (input: { name: string; bio: string }, signal?: AbortSignal) =>
         patch('me/profile', profileUpdateResponseSchema, input, signal),
