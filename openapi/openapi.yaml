@@ -1266,7 +1266,241 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /v1/me/moderation/reports:
+    get:
+      tags: [Community]
+      operationId: listModerationReports
+      summary: List discussion reports (moderators only)
+      description: >-
+        Returns discussion reports for the moderator inbox. Requires the
+        caller's wallet address to have a row in `content.moderators`;
+        every moderation decision is recorded in
+        `content.discussion_moderation_actions` / `discussion_reports`.
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: status
+          in: query
+          description: Report status filter.
+          schema:
+            type: string
+            enum: [open, resolved, dismissed, all]
+            default: open
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: Matching reports, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModerationReportListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/discussions/{discussionId}/moderation:
+    post:
+      tags: [Community]
+      operationId: moderateDiscussion
+      summary: Hide or restore a discussion comment (moderators only)
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: discussionId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModerateDiscussionRequest'
+      responses:
+        '200':
+          description: The discussion's new moderation status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModerateDiscussionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/discussion-reports/{reportId}/resolve:
+    post:
+      tags: [Community]
+      operationId: resolveDiscussionReport
+      summary: Mark an open discussion report as resolved (moderators only)
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: reportId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportDecisionRequest'
+      responses:
+        '200':
+          description: The decided report.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportDecisionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/discussion-reports/{reportId}/dismiss:
+    post:
+      tags: [Community]
+      operationId: dismissDiscussionReport
+      summary: Mark an open discussion report as dismissed (moderators only)
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: reportId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportDecisionRequest'
+      responses:
+        '200':
+          description: The decided report.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportDecisionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/preferences:
+    get:
+      tags: [Account]
+      operationId: getMyPreferences
+      summary: Get the authenticated user's notification and theme preferences
+      security:
+        - WalletSessionBearer: []
+      responses:
+        '200':
+          description: Current preferences; defaults apply when unset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountPreferences'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      tags: [Account]
+      operationId: setMyPreferences
+      summary: Replace the authenticated user's preferences
+      description: >-
+        `theme` is required; omitted notification flags keep their stored
+        values. `notifyFollowedTopics` is stored for forward compatibility —
+        topic following is not yet implemented, so it currently gates no
+        events. The active flags gate article-update confirmations,
+        review-activity and discussion-reply notifications.
+      security:
+        - WalletSessionBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountPreferencesRequest'
+      responses:
+        '200':
+          description: The stored preferences.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountPreferences'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /v1/me/articles/{slug}/relations:
+    get:
+      tags: [KnowledgeGraph]
+      operationId: listMyArticleRelations
+      summary: List relationships for an article, including the caller's proposed ones
+      description: >-
+        Returns all accepted relationships plus `proposed` relationships where
+        the caller's contributor profile authored either endpoint — the data
+        needed to render Accept/Reject controls. The public
+        `/v1/articles/{slug}/relations` endpoint only returns accepted edges.
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Accepted relationships plus proposed ones awaiting the caller's decision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArticleRelationsResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
     post:
       tags: [KnowledgeGraph]
       operationId: proposeArticleRelation
@@ -2567,6 +2801,147 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/KnowledgeGraphEdge'
+
+    ModerationReportContributor:
+      type: object
+      additionalProperties: false
+      required: [username, name]
+      properties:
+        username: { type: string }
+        name: { type: string }
+
+    ModerationReport:
+      type: object
+      additionalProperties: false
+      required: [id, discussionId, articleId, articleSlug, reason, status, discussionStatus, discussionBody, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        discussionId: { type: string, format: uuid }
+        articleId: { type: string, format: uuid }
+        articleSlug: { type: string }
+        reason:
+          type: string
+          enum: [spam, harassment, misinformation, off_topic, other]
+        details:
+          type: [string, 'null']
+        status:
+          type: string
+          enum: [open, resolved, dismissed]
+        discussionStatus:
+          type: string
+          enum: [visible, hidden, deleted]
+        discussionBody: { type: string }
+        reporter:
+          oneOf:
+            - $ref: '#/components/schemas/ModerationReportContributor'
+            - type: 'null'
+        resolvedBy:
+          type: [string, 'null']
+        resolvedAt:
+          type: [string, 'null']
+          format: date-time
+        resolutionNote:
+          type: [string, 'null']
+        createdAt:
+          type: string
+          format: date-time
+
+    ModerationReportListResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModerationReport'
+
+    ModerateDiscussionRequest:
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        action:
+          type: string
+          enum: [hide, restore]
+        reportId:
+          type: string
+          format: uuid
+          description: Optional report to associate with this moderation action.
+
+    ModerateDiscussionResponse:
+      type: object
+      additionalProperties: false
+      required: [discussion]
+      properties:
+        discussion:
+          type: object
+          additionalProperties: false
+          required: [id, status]
+          properties:
+            id: { type: string, format: uuid }
+            status:
+              type: string
+              enum: [visible, hidden]
+
+    ReportDecisionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        note:
+          type: string
+          maxLength: 1000
+
+    ReportDecisionResponse:
+      type: object
+      additionalProperties: false
+      required: [report]
+      properties:
+        report:
+          type: object
+          additionalProperties: false
+          required: [id, discussionId, status, resolvedBy]
+          properties:
+            id: { type: string, format: uuid }
+            discussionId: { type: string, format: uuid }
+            status:
+              type: string
+              enum: [resolved, dismissed]
+            resolvedBy: { type: string }
+
+    AccountPreferences:
+      type: object
+      additionalProperties: false
+      required: [theme, notifyArticleUpdates, notifyReviewActivity, notifyDiscussionReplies, notifyFollowedTopics]
+      properties:
+        theme:
+          type: string
+          enum: [light, dark, system]
+        notifyArticleUpdates:
+          type: boolean
+          description: Gates article-update confirmation notifications.
+        notifyReviewActivity:
+          type: boolean
+          description: Gates review request/decision notifications.
+        notifyDiscussionReplies:
+          type: boolean
+          description: Gates discussion reply notifications.
+        notifyFollowedTopics:
+          type: boolean
+          description: Reserved for topic following; no events are gated by it yet.
+
+    AccountPreferencesRequest:
+      type: object
+      additionalProperties: false
+      required: [theme]
+      properties:
+        theme:
+          type: string
+          enum: [light, dark, system]
+        notifyArticleUpdates: { type: boolean }
+        notifyReviewActivity: { type: boolean }
+        notifyDiscussionReplies: { type: boolean }
+        notifyFollowedTopics: { type: boolean }
 
 x-decipedia-contract-notes:
   status: frontend-approved-backend-unverified

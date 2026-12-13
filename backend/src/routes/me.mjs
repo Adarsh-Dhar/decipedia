@@ -54,8 +54,23 @@ export function match(method, segments) {
   if (method === 'POST' && segments[1] === 'discussions' && segments[3] === 'reports' && segments.length === 4) {
     return { name: 'reportDiscussion', discussionId: segments[2] }
   }
+  if (method === 'GET' && segments[1] === 'moderation' && segments[2] === 'reports' && segments.length === 3) {
+    return { name: 'listModerationReports' }
+  }
+  if (method === 'POST' && segments[1] === 'discussions' && segments[3] === 'moderation' && segments.length === 4) {
+    return { name: 'moderateDiscussion', discussionId: segments[2] }
+  }
+  if (method === 'POST' && segments[1] === 'discussion-reports' && segments[3] === 'resolve' && segments.length === 4) {
+    return { name: 'resolveDiscussionReport', reportId: segments[2] }
+  }
+  if (method === 'POST' && segments[1] === 'discussion-reports' && segments[3] === 'dismiss' && segments.length === 4) {
+    return { name: 'dismissDiscussionReport', reportId: segments[2] }
+  }
   if (method === 'POST' && segments[1] === 'articles' && segments[3] === 'relations' && segments.length === 4) {
     return { name: 'proposeRelation', slug: segments[2] }
+  }
+  if (method === 'GET' && segments[1] === 'articles' && segments[3] === 'relations' && segments.length === 4) {
+    return { name: 'listArticleRelations', slug: segments[2] }
   }
   if (method === 'PATCH' && segments[1] === 'relations' && segments.length === 3) {
     return { name: 'decideRelation', relationId: segments[2] }
@@ -221,9 +236,38 @@ export async function handle(ctx, matched) {
     return { status: 201, body: await services.discussions.report(ownerAddress, matched.discussionId, body) }
   }
 
+  if (matched.name === 'listModerationReports') {
+    return {
+      status: 200,
+      body: await services.discussions.listReports(ownerAddress, {
+        status: searchParams.get('status') || 'open',
+        limit: parseLimit(searchParams, 50, 200),
+      }),
+    }
+  }
+
+  if (matched.name === 'moderateDiscussion') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.discussions.moderateDiscussion(ownerAddress, matched.discussionId, body) }
+  }
+
+  if (matched.name === 'resolveDiscussionReport') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.discussions.resolveReport(ownerAddress, matched.reportId, body) }
+  }
+
+  if (matched.name === 'dismissDiscussionReport') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.discussions.dismissReport(ownerAddress, matched.reportId, body) }
+  }
+
   if (matched.name === 'proposeRelation') {
     const body = await readJsonBody(ctx.request)
     return { status: 201, body: await services.relationships.propose(ownerAddress, decodeURIComponent(matched.slug), body) }
+  }
+
+  if (matched.name === 'listArticleRelations') {
+    return { status: 200, body: await services.relationships.listForArticleOwner(ownerAddress, decodeURIComponent(matched.slug)) }
   }
 
   if (matched.name === 'decideRelation') {

@@ -54,8 +54,8 @@ test.describe('API content mode', () => {
     await page.setViewportSize({ width: 1280, height: 900 })
     for (const route of ['/topics', '/contributors']) {
       await page.goto(route)
-      const intro = page.locator('main > .page-intro').first()
-      const search = page.locator('main > form.explore-search').first()
+      const intro = page.locator('main .page-intro').first()
+      const search = page.locator('main form.explore-search').first()
       await expect(search).toBeVisible({ timeout: 30_000 })
       const introBox = await intro.boundingBox()
       const searchBox = await search.boundingBox()

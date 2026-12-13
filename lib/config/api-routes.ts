@@ -1,7 +1,7 @@
 export type ApiContentPage =
   | 'home' | 'explore' | 'search' | 'topics' | 'topic' | 'contributors' | 'contributor'
   | 'activity' | 'article' | 'article-new' | 'article-edit' | 'history' | 'history-compare'
-  | 'reviews' | 'discussion' | 'knowledge-graph'
+  | 'reviews' | 'discussion' | 'knowledge-graph' | 'moderation'
   | 'settings-notifications' | 'settings-preferences'
   | 'dashboard' | 'contributions' | 'saved' | 'notifications' | 'leaderboard' | 'unsupported'
 
@@ -34,6 +34,7 @@ export function resolveApiContentRoute(pathname: string) {
     : discussionMatch ? 'discussion'
     : articleMatch ? 'article'
     : pathname === '/knowledge-graph' ? 'knowledge-graph'
+    : pathname === '/moderation' ? 'moderation'
     : pathname === '/settings/notifications' ? 'settings-notifications'
     : pathname === '/settings/preferences' ? 'settings-preferences'
     : pathname === '/dashboard' ? 'dashboard'

@@ -47,9 +47,40 @@ Account data lives in the backend's `content.account_*` tables, keyed by the wal
 
 The Node.js content backend lives in `backend/` (`pnpm --filter @decipedia/backend dev|start|test`). It reads the repo-root `.env.development.local` first, then `backend/.env.local` for backend-only overrides — see `backend/.env.example` for the required variables (`DATABASE_URL`, `SESSION_SECRET`, `INTERNAL_API_KEY`, `BACKEND_PORT`, `CORS_ALLOWED_ORIGINS`, Gno RPC/realm settings). Apply migrations in `supabase/migrations/` before first use, then seed editorial content with `node backend/scripts/import-content.mjs`. Imported revisions are always `unverified`; only the trusted chain indexer path (`backend/src/services/indexing-service.mjs`) may confirm transactions. Contributor profiles are linked to accounts via claim tokens issued by `node backend/scripts/issue-claim-token.mjs`, redeemed through `POST /v1/me/contributor-link`, and manageable from Settings → Profile in API mode.
 
+### Community workflows
+
+API mode includes community reviews, article discussions, knowledge-graph relationship proposals, and notification preferences. Review requests are issued by article authors (`POST /v1/me/articles/{slug}/review-requests`); any signed-in contributor may submit a verdict through their review inbox. Discussions support threaded comments, author deletes, and user reports (`POST /v1/me/discussions/{id}/reports`). Moderators — wallet addresses with a row in `content.moderators` — get a report inbox (`GET /v1/me/moderation/reports`), can hide/restore comments (`POST /v1/me/discussions/{id}/moderation`), and resolve or dismiss reports (`POST /v1/me/discussion-reports/{id}/resolve|dismiss`). Every hide/restore is appended to `content.discussion_moderation_actions` with the moderator's wallet address; report decisions record `resolved_by_address`/`resolved_at`/`resolution_note`. Grant moderator rights by inserting the wallet address into `content.moderators`.
+
+Notification preferences live in `content.account_preferences` and are managed at `/settings/notifications` (`GET`/`PUT /v1/me/preferences`). `notify_article_updates`, `notify_review_activity`, and `notify_discussion_replies` gate their respective notification events; `notify_followed_topics` is stored but gates nothing until topic following ships (the UI control is hidden until then). Preferences default to enabled when no row exists.
+
+Relationship proposals between articles start as `proposed` and require a decision from an author of either endpoint (`GET /v1/me/articles/{slug}/relations` shows the caller's pending proposals alongside accepted edges; `PATCH /v1/me/relations/{id}`). Only `accepted` edges feed the public relations endpoint and the knowledge graph.
+
 ### Chain indexer
 
 `node backend/scripts/gno-indexer.mjs` polls `content.article_revisions` for `pending` revisions carrying a transaction hash, verifies each against the Gno RPC (`GNO_RPC_URL`, default `https://gno.land`), checks that the configured realm state (`GNO_REALM_PATH`, optional `GNO_INDEXER_STATE_PATH` template) contains the revision's stored content hash, and records the outcome through `recordChainConfirmation` — which is idempotent and safe to retry. Run it with `DATABASE_URL` pointed at the `decipedia_indexer` login role in production (see `supabase/migrations/20261208000000_backend_roles.sql`); the API itself should use a `decipedia_backend` login so it cannot write verification columns. Set `GNO_INDEXER_ONCE=1` for a single pass (e.g. cron).
+
+### Reference checker worker
+
+`pnpm --filter @decipedia/backend worker:references` runs the source-health checker as a separate scheduled process — it is not part of the API server or the Gno indexer. It connects with `REFERENCE_CHECKER_DATABASE_URL`, which must point at a **login role that is a member of the NOLOGIN group role `decipedia_reference_checker`** (created by `supabase/migrations/20261214000000_reference_checks.sql`). That role may only:
+
+- `USAGE` on schema `content`
+- `SELECT` on `content.articles`, `content.article_revisions`, `content.reference_checks`
+- `INSERT, UPDATE` on `content.reference_checks`
+
+It cannot read sessions, write articles/revisions, or touch any other table. To provision it:
+
+```sql
+create role decipedia_checker_worker login password '<secret>';
+grant decipedia_reference_checker to decipedia_checker_worker;
+```
+
+Then set `REFERENCE_CHECKER_DATABASE_URL=postgresql://decipedia_checker_worker:<secret>@<host>:5432/postgres` and schedule the worker however you like — cron example (hourly):
+
+```cron
+17 * * * * cd /opt/decipedia/backend && REFERENCE_CHECKER_DATABASE_URL=... node src/workers/reference-checker-worker.mjs --once
+```
+
+`--once` performs a single pass and exits; without it the worker loops every `REFERENCE_CHECK_INTERVAL_MS` (default 1h). Each pass checks up to `REFERENCE_CHECK_BATCH` unchecked reference URLs (default 100) and, when `REFERENCE_RECHECK_HOURS` is set, up to `REFERENCE_STALE_BATCH` stale checks. `REFERENCE_CHECK_CONCURRENCY` (default 4) bounds parallel outbound requests. The checker resolves each host once, rejects private/loopback/link-local destinations, pins the validated IPs into the socket connect (DNS-rebinding safe), tries HEAD and falls back to GET on 405/501, and re-validates every redirect hop.
 
 ### Content readiness
 

@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "node --watch src/server.mjs",
     "start": "node src/server.mjs",
+    "worker:references": "node src/workers/reference-checker-worker.mjs",
     "test": "node --test"
   },
   "dependencies": {

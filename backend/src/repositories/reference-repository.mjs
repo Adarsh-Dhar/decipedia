@@ -1,7 +1,10 @@
 // Reference (source) health checks. Rows are mutable diagnostics keyed by
 // (revision_id, url); they never touch the immutable revision snapshot.
 
-export async function listChecksForArticle(db, articleId) {
+export async function listChecksForArticle(db, articleId, { revisionId = null } = {}) {
+  const params = [articleId]
+  const revisionClause = revisionId ? ' and rc.revision_id = $2::uuid' : ''
+  if (revisionId) params.push(revisionId)
   const result = await db.query(
     `select rc.id, rc.revision_id as "revisionId", rc.url, rc.status,
             rc.http_status as "httpStatus", rc.final_url as "finalUrl",
@@ -9,9 +12,9 @@ export async function listChecksForArticle(db, articleId) {
             rv.revision_number as "revisionNumber"
        from content.reference_checks rc
        join content.article_revisions rv on rv.id = rc.revision_id
-      where rv.article_id = $1::uuid
+      where rv.article_id = $1::uuid${revisionClause}
       order by rc.url`,
-    [articleId],
+    params,
   )
   return result.rows
 }
@@ -37,12 +40,13 @@ export async function upsertReferenceCheck(dbOrClient, { revisionId, url, status
 // Revisions whose references have never been checked (or are stale pending).
 export async function listUncheckedReferences(db, { limit = 200 } = {}) {
   const result = await db.query(
-    `select rv.id as "revisionId", unnest(rv.reference_urls) as url
+    `select rv.id as "revisionId", u.url
        from content.article_revisions rv
+       cross join lateral unnest(rv.reference_urls) as u(url)
       where rv.verification_status = 'verified'
         and not exists (
           select 1 from content.reference_checks rc
-           where rc.revision_id = rv.id and rc.url = any(rv.reference_urls)
+           where rc.revision_id = rv.id and rc.url = u.url
         )
       order by rv.created_at desc
       limit $1`,

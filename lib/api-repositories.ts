@@ -31,6 +31,9 @@ import {
   healthSchema,
   contributionPageSchema,
   currentUserResponseSchema,
+  moderationReportListResponseSchema,
+  moderationActionResponseSchema,
+  reportTransitionResponseSchema,
   notificationPageSchema,
   notificationResponseSchema,
   relationResponseSchema,
@@ -50,6 +53,7 @@ import {
   type ApiContributor,
   type ApiDiscussion,
   type ApiKnowledgeGraph,
+  type ApiModerationReport,
   type ApiNotification,
   type ApiReviewRequest,
   type ApiPage,
@@ -173,10 +177,20 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
         del(`me/discussions/${pathSegment(discussionId)}`, discussionDeleteResponseSchema, signal),
       reportDiscussion: (discussionId: string, input: { reason: string; details?: string }, signal?: AbortSignal) =>
         post(`me/discussions/${pathSegment(discussionId)}/reports`, discussionReportResponseSchema, input, signal),
+      articleRelations: (slug: string, signal?: AbortSignal): Promise<{ items: ApiArticleRelation[] }> =>
+        get(`me/articles/${pathSegment(slug)}/relations`, articleRelationsResponseSchema, signal),
       proposeRelation: (slug: string, input: { targetSlug: string; relationType: string }, signal?: AbortSignal) =>
         post(`me/articles/${pathSegment(slug)}/relations`, relationResponseSchema, input, signal),
       decideRelation: (relationId: string, status: 'accepted' | 'rejected', signal?: AbortSignal) =>
         patch(`me/relations/${pathSegment(relationId)}`, relationResponseSchema, { status }, signal),
+      moderationReports: (query: { status?: string; limit?: number } = {}, signal?: AbortSignal): Promise<{ items: ApiModerationReport[] }> =>
+        get(`me/moderation/reports${queryString({ status: query.status, limit: query.limit })}`, moderationReportListResponseSchema, signal),
+      moderateDiscussion: (discussionId: string, input: { action: 'hide' | 'restore'; reportId?: string }, signal?: AbortSignal) =>
+        post(`me/discussions/${pathSegment(discussionId)}/moderation`, moderationActionResponseSchema, input, signal),
+      resolveDiscussionReport: (reportId: string, input: { note?: string } = {}, signal?: AbortSignal) =>
+        post(`me/discussion-reports/${pathSegment(reportId)}/resolve`, reportTransitionResponseSchema, input, signal),
+      dismissDiscussionReport: (reportId: string, input: { note?: string } = {}, signal?: AbortSignal) =>
+        post(`me/discussion-reports/${pathSegment(reportId)}/dismiss`, reportTransitionResponseSchema, input, signal),
     },
   }
 }

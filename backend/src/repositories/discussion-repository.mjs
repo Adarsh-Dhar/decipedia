@@ -90,6 +90,101 @@ export async function insertDiscussionReport(db, { discussionId, reporterContrib
   return result.rows[0].id
 }
 
+const REPORT_COLUMNS = `
+  r.id,
+  r.discussion_id as "discussionId",
+  r.reason,
+  r.details,
+  r.status,
+  r.resolved_by_address as "resolvedByAddress",
+  r.resolved_at as "resolvedAt",
+  r.resolution_note as "resolutionNote",
+  r.created_at as "createdAt",
+  d.article_id as "articleId",
+  d.body as "discussionBody",
+  d.status as "discussionStatus",
+  a.slug as "articleSlug",
+  reporter.username as "reporterUsername",
+  reporter.name as "reporterName"
+`
+
+const REPORT_FROM = `
+  from content.discussion_reports r
+  join content.article_discussions d on d.id = r.discussion_id
+  join content.articles a on a.id = d.article_id
+  left join content.contributors reporter on reporter.id = r.reporter_contributor_id
+`
+
+export async function isModerator(db, ownerAddress) {
+  const result = await db.query(
+    `select 1 from content.moderators where owner_address = $1 limit 1`,
+    [ownerAddress],
+  )
+  return result.rows.length > 0
+}
+
+export async function listDiscussionReports(db, { status = 'open', limit = 50 } = {}) {
+  const clauses = []
+  const params = []
+  if (status !== 'all') {
+    params.push(status)
+    clauses.push(`r.status = $${params.length}`)
+  }
+  params.push(limit)
+  const result = await db.query(
+    `select ${REPORT_COLUMNS} ${REPORT_FROM}
+      ${clauses.length ? `where ${clauses.join(' and ')}` : ''}
+      order by r.created_at desc limit $${params.length}`,
+    params,
+  )
+  return result.rows
+}
+
+export async function getDiscussionReport(db, id) {
+  const result = await db.query(
+    `select ${REPORT_COLUMNS} ${REPORT_FROM} where r.id = $1::uuid limit 1`,
+    [id],
+  )
+  return result.rows[0] || null
+}
+
+// Resolves or dismisses an open report, recording the moderator identity.
+export async function transitionDiscussionReport(db, { id, status, moderatorAddress, note = null }) {
+  const result = await db.query(
+    `update content.discussion_reports
+        set status = $2, resolved_by_address = $3, resolved_at = now(), resolution_note = $4
+      where id = $1::uuid and status = 'open'
+      returning id, status`,
+    [id, status, moderatorAddress, note],
+  )
+  return result.rows[0] || null
+}
+
+// Moderator-driven visibility change. 'hidden' applies to visible comments,
+// 'restored' only to hidden ones; 'deleted' comments are never revived.
+export async function setDiscussionModerationStatus(db, { id, status }) {
+  const allowed = status === 'hidden' ? 'visible' : 'hidden'
+  const result = await db.query(
+    `update content.article_discussions
+        set status = $2, updated_at = now()
+      where id = $1::uuid and status = $3
+      returning id, status`,
+    [id, status, allowed],
+  )
+  return result.rows[0] || null
+}
+
+export async function insertModerationAction(db, { discussionId, reportId = null, action, actorAddress }) {
+  const result = await db.query(
+    `insert into content.discussion_moderation_actions
+       (discussion_id, report_id, action, actor_address)
+     values ($1::uuid, $2::uuid, $3, $4)
+     returning id`,
+    [discussionId, reportId, action, actorAddress],
+  )
+  return result.rows[0].id
+}
+
 export async function getArticleAuthorAddress(db, articleId) {
   const result = await db.query(
     `select c.owner_address as "ownerAddress", c.id as "contributorId", c.username

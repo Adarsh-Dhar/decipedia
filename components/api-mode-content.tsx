@@ -10,6 +10,7 @@ import { SaveArticleButton } from '@/components/save-article-button'
 import { ApiArticleEditor } from '@/components/api/api-article-editor'
 import { ArticleReviewPage } from '@/components/api/reviews/article-review-page'
 import { ArticleDiscussionPage } from '@/components/api/discussions/article-discussion-page'
+import { ModerationInbox } from '@/components/api/discussions/moderation-inbox'
 import { KnowledgeGraphPage, ArticleRelationsPanel } from '@/components/api/knowledge-graph/article-relations-panel'
 import { ArticleSourcesPanel } from '@/components/api/sources/article-sources-panel'
 import { NotificationSettings, ThemePreference } from '@/components/api/settings/notification-settings'
@@ -232,6 +233,7 @@ export function ApiModeContent() {
   if (page === 'reviews' && articleSlug) return <ArticleReviewPage slug={articleSlug} />
   if (page === 'discussion' && articleSlug) return <ArticleDiscussionPage slug={articleSlug} />
   if (page === 'knowledge-graph') return <KnowledgeGraphPage />
+  if (page === 'moderation') return <><PageHeading eyebrow="COMMUNITY SAFETY" title="Moderation" description="Review reported comments and manage discussion visibility."/><ModerationInbox /></>
   if (page === 'settings-notifications') return <><PageHeading eyebrow="YOUR INBOX" title="Notification settings" description="Choose which updates Decipedia sends to your notification inbox."/><NotificationSettings /></>
   if (page === 'settings-preferences') return <><PageHeading eyebrow="YOUR EXPERIENCE" title="Preferences" description="Choose how you want to read and explore."/><ThemePreference /></>
   if (status.isLoading) return <p className="page-loading" role="status">Checking API configuration…</p>

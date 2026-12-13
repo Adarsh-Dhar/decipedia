@@ -35,6 +35,21 @@ export async function listRelationsForArticle(db, articleId, { status = 'accepte
   return result.rows
 }
 
+// Proposed relations for an article, including the author ids needed to
+// decide whether the caller may act on them.
+export async function listProposedRelationsForArticle(db, articleId) {
+  const result = await db.query(
+    `select ${RELATION_COLUMNS},
+            sr.author_id as "sourceAuthorId", tr.author_id as "targetAuthorId"
+       ${RELATION_FROM}
+      where (rel.source_article_id = $1::uuid or rel.target_article_id = $1::uuid)
+        and rel.status = 'proposed'
+      order by rel.created_at desc`,
+    [articleId],
+  )
+  return result.rows
+}
+
 export async function getRelation(db, id) {
   const result = await db.query(
     `select rel.id, rel.source_article_id as "sourceArticleId",
@@ -90,7 +105,7 @@ export async function decideRelation(db, { id, status, decidedBy }) {
 // Bounded breadth-first traversal over accepted relations for the graph API.
 export async function fetchGraphNeighborhood(db, { articleId, depth = 1, maxNodes = 50 }) {
   const nodes = new Map()
-  const edges = [];
+  const edges = new Map()
   const visited = new Set([articleId])
   let frontier = [articleId]
 
@@ -119,14 +134,18 @@ export async function fetchGraphNeighborhood(db, { articleId, depth = 1, maxNode
     )
     const next = []
     for (const edge of result.rows) {
-      edges.push({
-        id: edge.id,
-        source: edge.sourceArticleId,
-        target: edge.targetArticleId,
-        sourceSlug: edge.sourceSlug,
-        targetSlug: edge.targetSlug,
-        relationType: edge.relationType,
-      })
+      // Edges can resurface at deeper levels (a neighbor of a neighbor may
+      // relate back); keep each relation only once.
+      if (!edges.has(edge.id)) {
+        edges.set(edge.id, {
+          id: edge.id,
+          source: edge.sourceArticleId,
+          target: edge.targetArticleId,
+          sourceSlug: edge.sourceSlug,
+          targetSlug: edge.targetSlug,
+          relationType: edge.relationType,
+        })
+      }
       for (const [id, slug, status] of [[edge.sourceArticleId, edge.sourceSlug, edge.sourceStatus], [edge.targetArticleId, edge.targetSlug, edge.targetStatus]]) {
         if (status !== 'published' || nodes.has(id) || visited.has(id)) continue
         if (nodes.size >= maxNodes) break
@@ -153,5 +172,5 @@ export async function fetchGraphNeighborhood(db, { articleId, depth = 1, maxNode
     }
   }
 
-  return { nodes: [...nodes.values()], edges }
+  return { nodes: [...nodes.values()], edges: [...edges.values()] }
 }

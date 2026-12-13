@@ -2,16 +2,22 @@ import {
   getArticleAuthorAddress,
   getDiscussion,
   getDiscussionParent,
+  getDiscussionReport,
   insertDiscussion,
   insertDiscussionReport,
+  insertModerationAction,
+  isModerator,
+  listDiscussionReports,
   listDiscussionsForArticle,
+  setDiscussionModerationStatus,
   softDeleteDiscussion,
+  transitionDiscussionReport,
 } from '../repositories/discussion-repository.mjs'
 import { getArticleBySlug } from '../repositories/article-repository.mjs'
 import { getContributorByOwnerAddress } from '../repositories/contributor-repository.mjs'
 import { revisionExistsForArticle } from '../repositories/revision-repository.mjs'
 import { notificationEnabled } from '../repositories/account-repository.mjs'
-import { badRequest, notFound } from '../http.mjs'
+import { badRequest, conflict, forbidden, notFound } from '../http.mjs'
 import { iso } from '../http.mjs'
 
 const REASONS = new Set(['spam', 'harassment', 'misinformation', 'off_topic', 'other'])
@@ -43,11 +49,39 @@ function cleanBody(value) {
   return body
 }
 
+const REPORT_STATUSES = new Set(['open', 'resolved', 'dismissed', 'all'])
+const MODERATION_ACTIONS = new Set(['hide', 'restore'])
+
+function toReport(row) {
+  return {
+    id: row.id,
+    discussionId: row.discussionId,
+    articleId: row.articleId,
+    articleSlug: row.articleSlug,
+    reason: row.reason,
+    details: row.details,
+    status: row.status,
+    discussionStatus: row.discussionStatus,
+    discussionBody: row.discussionBody,
+    reporter: row.reporterUsername ? { username: row.reporterUsername, name: row.reporterName || row.reporterUsername } : null,
+    resolvedBy: row.resolvedByAddress || null,
+    resolvedAt: row.resolvedAt ? iso(row.resolvedAt) : null,
+    resolutionNote: row.resolutionNote || null,
+    createdAt: iso(row.createdAt),
+  }
+}
+
 export function createDiscussionService(db, { notify } = {}) {
   async function notifyIfEnabled(recipientAddress, flag, params) {
     if (typeof notify !== 'function' || !recipientAddress) return
     if (!(await notificationEnabled(db, recipientAddress, flag))) return
     await notify(params)
+  }
+
+  async function requireModerator(ownerAddress) {
+    if (!(await isModerator(db, ownerAddress))) {
+      throw forbidden('Moderator privileges are required for this action.')
+    }
   }
 
   async function contributorFor(ownerAddress) {
@@ -156,5 +190,73 @@ export function createDiscussionService(db, { notify } = {}) {
       })
       return { report: { id, discussionId: discussion.id, reason, status: 'open' } }
     },
+
+    // Moderator inbox: reports filtered by status (default 'open').
+    async listReports(ownerAddress, { status = 'open', limit = 50 } = {}) {
+      await requireModerator(ownerAddress)
+      const filter = typeof status === 'string' && REPORT_STATUSES.has(status) ? status : 'open'
+      const bounded = Math.min(Math.max(Number(limit) || 50, 1), 200)
+      const rows = await listDiscussionReports(db, { status: filter, limit: bounded })
+      return { items: rows.map(toReport) }
+    },
+
+    // Moderator: hide a visible discussion or restore a hidden one. Every
+    // action is appended to the moderation log with the actor identity.
+    async moderateDiscussion(ownerAddress, rawId, input) {
+      await requireModerator(ownerAddress)
+      if (!UUID_PATTERN.test(rawId)) throw notFound('The requested discussion does not exist.')
+      const action = typeof input?.action === 'string' ? input.action : ''
+      if (!MODERATION_ACTIONS.has(action)) throw badRequest('action must be hide or restore.')
+      const discussion = await getDiscussion(db, rawId)
+      if (!discussion) throw notFound('The requested discussion does not exist.')
+      if (discussion.status === 'deleted') throw conflict('A deleted discussion cannot be moderated.')
+
+      const status = action === 'hide' ? 'hidden' : 'visible'
+      const updated = await setDiscussionModerationStatus(db, { id: discussion.id, status })
+      if (!updated) throw conflict(`This discussion is already ${status === 'hidden' ? 'hidden' : 'visible'}.`)
+
+      let reportId = null
+      if (typeof input?.reportId === 'string' && input.reportId) {
+        if (!UUID_PATTERN.test(input.reportId)) throw badRequest('reportId is invalid.')
+        const report = await getDiscussionReport(db, input.reportId)
+        if (!report || report.discussionId !== discussion.id) throw notFound('The requested report does not exist.')
+        reportId = report.id
+      }
+      await insertModerationAction(db, {
+        discussionId: discussion.id,
+        reportId,
+        action: status === 'hidden' ? 'hidden' : 'restored',
+        actorAddress: ownerAddress,
+      })
+      return { discussion: { id: discussion.id, status } }
+    },
+
+    // Moderator: mark an open report resolved.
+    async resolveReport(ownerAddress, rawId, input) {
+      return transitionReport(ownerAddress, rawId, 'resolved', input)
+    },
+
+    // Moderator: mark an open report dismissed.
+    async dismissReport(ownerAddress, rawId, input) {
+      return transitionReport(ownerAddress, rawId, 'dismissed', input)
+    },
+  }
+
+  async function transitionReport(ownerAddress, rawId, status, input) {
+    await requireModerator(ownerAddress)
+    if (!UUID_PATTERN.test(rawId)) throw notFound('The requested report does not exist.')
+    const report = await getDiscussionReport(db, rawId)
+    if (!report) throw notFound('The requested report does not exist.')
+    if (report.status !== 'open') throw conflict('This report has already been decided.')
+    const note = typeof input?.note === 'string' ? input.note.trim().normalize('NFC') : ''
+    if (note.length > 1000) throw badRequest('note must be 1000 characters or fewer.')
+    const updated = await transitionDiscussionReport(db, {
+      id: report.id,
+      status,
+      moderatorAddress: ownerAddress,
+      note: note || null,
+    })
+    if (!updated) throw conflict('This report has already been decided.')
+    return { report: { id: report.id, discussionId: report.discussionId, status, resolvedBy: ownerAddress } }
   }
 }

@@ -16,6 +16,7 @@ const listQuerySchema = z.object({
   cursor: z.string().max(2048).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
   unreadOnly: z.enum(['true', 'false']).optional(),
+  status: z.string().trim().max(20).optional(),
   actor: z.string().max(80).optional(),
   articleSlug: z.string().max(160).optional(),
   fromRevisionId: z.string().max(160).optional(),
@@ -124,6 +125,10 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
       result = await auth.me.preferences(signal)
     } else if (segments[0] === 'me' && segments[1] === 'review-requests' && segments.length === 2) {
       result = await auth.me.reviewRequests(signal)
+    } else if (segments[0] === 'me' && segments[1] === 'moderation' && segments[2] === 'reports' && segments.length === 3) {
+      result = await auth.me.moderationReports({ status: query.status, limit: query.limit }, signal)
+    } else if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'relations' && segments.length === 4) {
+      result = await auth.me.articleRelations(segments[2], signal)
     } else if (segments[0] === 'me' && segments.length === 1) {
       result = await auth.me.current(signal)
     } else if (segments[0] === 'publications' && segments.length === 2) {
@@ -188,6 +193,11 @@ const relationProposeSchema = z.object({
   relationType: z.enum(['related', 'prerequisite', 'builds_on', 'extends', 'contradicts']),
 }).strict()
 const relationDecideSchema = z.object({ status: z.enum(['accepted', 'rejected']) }).strict()
+const moderationActionSchema = z.object({
+  action: z.enum(['hide', 'restore']),
+  reportId: z.string().max(64).optional(),
+}).strict()
+const reportNoteSchema = z.object({ note: z.string().max(1000).optional() }).strict()
 
 export async function PATCH(request: NextRequest, context: { params: Promise<{ segments: string[] }> }) {
   try {
@@ -274,6 +284,20 @@ export async function POST(request: NextRequest, context: { params: Promise<{ se
       if (!parsed.success) return apiError(new ApiClientError('The relationship proposal is invalid.', 400))
       const result = await auth.me.proposeRelation(segments[2], parsed.data, request.signal)
       return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'discussions' && segments[3] === 'moderation' && segments.length === 4) {
+      const parsed = moderationActionSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The moderation action is invalid.', 400))
+      const result = await auth.me.moderateDiscussion(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'discussion-reports' && (segments[3] === 'resolve' || segments[3] === 'dismiss') && segments.length === 4) {
+      const parsed = reportNoteSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The report decision is invalid.', 400))
+      const result = segments[3] === 'resolve'
+        ? await auth.me.resolveDiscussionReport(segments[2], parsed.data, request.signal)
+        : await auth.me.dismissDiscussionReport(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
     }
     if (segments[0] !== 'me' || segments[1] !== 'notifications' || segments[2] !== 'read-all' || segments.length !== 3) return apiError(new ApiClientError('The requested content resource does not exist.', 404))
     const result = await auth.me.markAllNotificationsRead(request.signal)

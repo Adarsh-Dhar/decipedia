@@ -4,6 +4,7 @@ import { createNotification } from '../repositories/notification-repository.mjs'
 import { upsertSearchDocument } from '../repositories/search-repository.mjs'
 import { findTopicBySlugOrName, createTopic } from '../repositories/topic-repository.mjs'
 import { markPublicationIntentConfirmed } from '../repositories/publication-repository.mjs'
+import { notificationEnabled } from '../repositories/account-repository.mjs'
 
 // Centralized publication/indexing pipeline.
 //
@@ -286,7 +287,8 @@ export async function recordChainConfirmation(client, { revisionId, transactionH
     verificationStatus,
   })
 
-  if (verificationStatus === 'verified' && row.owner_address && eventId) {
+  if (verificationStatus === 'verified' && row.owner_address && eventId
+      && await notificationEnabled(client, row.owner_address, 'notify_article_updates')) {
     await insertConfirmationNotification(client, {
       recipientAddress: row.owner_address,
       title: 'Article verified',

@@ -29,7 +29,7 @@ insert into content.article_revisions (
   'body'
 );
 
-select plan(47);
+select plan(59);
 
 -- Schema and tables ---------------------------------------------------------
 
@@ -285,6 +285,54 @@ select ok(
       and indexname = 'article_reviews_request_id_reviewer_contributor_id_key'
   ),
   'one review per reviewer per request is enforced'
+);
+
+-- Discussion moderation schema ------------------------------------------------
+
+select has_table('content', 'moderators', 'content.moderators exists');
+select has_table('content', 'discussion_moderation_actions', 'content.discussion_moderation_actions exists');
+
+select has_column('content', 'moderators', 'owner_address', 'moderators.owner_address exists');
+select has_column('content', 'discussion_reports', 'resolved_by_address', 'discussion_reports.resolved_by_address exists');
+select has_column('content', 'discussion_reports', 'resolved_at', 'discussion_reports.resolved_at exists');
+select has_column('content', 'discussion_reports', 'resolution_note', 'discussion_reports.resolution_note exists');
+select has_column('content', 'discussion_moderation_actions', 'actor_address', 'moderation actions record actor_address');
+
+select ok(
+  exists(
+    select 1 from pg_indexes
+    where schemaname = 'content'
+      and tablename = 'discussion_moderation_actions'
+      and indexname = 'discussion_moderation_actions_discussion_idx'
+  ),
+  'discussion_moderation_actions_discussion_idx index exists'
+);
+
+select ok(
+  exists(select 1 from pg_roles where rolname = 'decipedia_reference_checker'),
+  'decipedia_reference_checker role exists'
+);
+
+select ok(
+  has_table_privilege('decipedia_reference_checker', 'content.reference_checks', 'INSERT')
+  and has_table_privilege('decipedia_reference_checker', 'content.reference_checks', 'UPDATE')
+  and has_table_privilege('decipedia_reference_checker', 'content.article_revisions', 'SELECT')
+  and not has_table_privilege('decipedia_reference_checker', 'content.articles', 'INSERT'),
+  'reference checker role has least-privilege grants'
+);
+
+select ok(
+  has_table_privilege('decipedia_backend', 'content.moderators', 'SELECT')
+  and has_table_privilege('decipedia_backend', 'content.discussion_reports', 'UPDATE')
+  and has_table_privilege('decipedia_backend', 'content.discussion_moderation_actions', 'INSERT')
+  and not has_table_privilege('decipedia_backend', 'content.moderators', 'INSERT'),
+  'backend role can moderate but not grant moderator status'
+);
+
+select ok(
+  has_table_privilege('decipedia_indexer', 'content.account_preferences', 'SELECT')
+  and not has_table_privilege('decipedia_indexer', 'content.account_preferences', 'UPDATE'),
+  'indexer may read notification preferences but not modify them'
 );
 
 select * from finish();

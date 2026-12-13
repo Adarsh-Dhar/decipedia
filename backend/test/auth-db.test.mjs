@@ -111,10 +111,22 @@ suite('wallet auth against PostgreSQL', () => {
     for (const role of ['anon', 'authenticated', 'decipedia_indexer']) {
       for (const table of tables) {
         for (const privilege of privileges) {
+          // The indexer may READ account_preferences (SELECT only) so
+          // recordChainConfirmation can honor the notify_article_updates
+          // flag; it must never write auth or account data.
+          if (role === 'decipedia_indexer' && table === 'account_preferences' && privilege === 'SELECT') continue
           const { rows } = await pool.query('select has_table_privilege($1, $2, $3) as allowed', [role, `content.${table}`, privilege])
           assert.equal(rows[0].allowed, false, `${role} must not have ${privilege} on content.${table}`)
         }
       }
+    }
+    for (const privilege of ['INSERT', 'UPDATE', 'DELETE']) {
+      const { rows } = await pool.query('select has_table_privilege($1, $2, $3) as allowed', ['decipedia_indexer', 'content.account_preferences', privilege])
+      assert.equal(rows[0].allowed, false, `decipedia_indexer must not have ${privilege} on content.account_preferences`)
+    }
+    {
+      const { rows } = await pool.query('select has_table_privilege($1, $2, $3) as allowed', ['decipedia_indexer', 'content.account_preferences', 'SELECT'])
+      assert.equal(rows[0].allowed, true, 'decipedia_indexer needs SELECT on content.account_preferences for notification preferences')
     }
     for (const table of ['auth_challenges', 'auth_sessions']) {
       for (const privilege of privileges) {

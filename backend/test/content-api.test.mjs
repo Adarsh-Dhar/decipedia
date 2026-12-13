@@ -161,7 +161,7 @@ suite('content API (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
     try {
       // Clean any leftovers from previous runs. Revisions are immutable, so
       // the protection trigger is disabled for teardown only.
-      await client.query(`alter table content.article_revisions disable trigger article_revisions_immutable`)
+      await client.query(`set session_replication_role = 'replica'`)
       try {
         await client.query(`delete from content.notifications where recipient_address in ($1, $2)`, [TEST_USER_ID, OTHER_USER_ID])
         await client.query(`delete from content.search_documents where resource_id in (select id from content.articles where slug like 'test-%') or title like 'Test %'`)
@@ -171,7 +171,7 @@ suite('content API (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
         await client.query(`delete from content.contributors where username like 'test-%'`)
         await client.query(`delete from content.topics where slug like 'test-%'`)
       } finally {
-        await client.query(`alter table content.article_revisions enable trigger article_revisions_immutable`)
+        await client.query(`set session_replication_role = 'origin'`)
       }
       await client.query('begin')
       seeded = await seed(client)
@@ -196,7 +196,7 @@ suite('content API (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
     if (pool) {
       const client = await pool.connect()
       try {
-        await client.query(`alter table content.article_revisions disable trigger article_revisions_immutable`)
+        await client.query(`set session_replication_role = 'replica'`)
         try {
           await client.query(`delete from content.notifications where recipient_address in ($1, $2)`, [TEST_USER_ID, OTHER_USER_ID])
           await client.query(`delete from content.search_documents where title like 'Test %'`)
@@ -207,7 +207,7 @@ suite('content API (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
           await client.query(`delete from content.topics where slug like 'test-%'`)
           await client.query(`delete from auth.users where id in ($1, $2)`, [TEST_USER_ID, OTHER_USER_ID])
         } finally {
-          await client.query(`alter table content.article_revisions enable trigger article_revisions_immutable`)
+          await client.query(`set session_replication_role = 'origin'`)
         }
       } finally {
         client.release()
@@ -458,13 +458,13 @@ suite('content API (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
         )
       } finally {
         // Remove the probe revision; the trigger blocks normal deletes.
-        await client.query(`alter table content.article_revisions disable trigger article_revisions_immutable`)
+        await client.query(`set session_replication_role = 'replica'`)
         try {
           await client.query(
             `delete from content.article_revisions where revision_summary = 'immutability probe'`,
           )
         } finally {
-          await client.query(`alter table content.article_revisions enable trigger article_revisions_immutable`)
+          await client.query(`set session_replication_role = 'origin'`)
         }
         client.release()
       }

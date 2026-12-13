@@ -32,6 +32,9 @@ const nextEnv: Record<string, string> = {
   NODE_ENV: 'development',
   NEXT_PUBLIC_CONTENT_MODE: contentMode,
   NEXT_PUBLIC_ACCOUNT_MODE: e2eEnv.NEXT_PUBLIC_ACCOUNT_MODE?.trim() || 'wallet',
+  // Same-origin mutation checks compare Origin to APP_ORIGIN; the e2e server
+  // must advertise the Playwright base URL, not the dev default.
+  APP_ORIGIN: baseURL,
 }
 const internalApiKey = e2eEnv.INTERNAL_API_KEY?.trim() || 'e2e-internal-key-0123456789abcdef0123456789'
 nextEnv.INTERNAL_API_KEY = internalApiKey
@@ -59,6 +62,9 @@ export default defineConfig({
   testDir: './tests/e2e',
   testIgnore: '**/staging.spec.ts',
   fullyParallel: false,
+  // A single worker: the suite boots one Next.js dev server, and parallel
+  // specs race on-demand route compilation, producing flaky timeouts.
+  workers: 1,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
   reporter: 'list',

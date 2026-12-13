@@ -117,11 +117,11 @@ suite('article reviews API (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
       try {
         await client.query(`delete from content.article_reviews where request_id in (select id from content.article_review_requests where article_id in (select id from content.articles where slug like 'rev-%'))`)
         await client.query(`delete from content.article_review_requests where article_id in (select id from content.articles where slug like 'rev-%')`)
-        await client.query(`alter table content.article_revisions disable trigger article_revisions_immutable`)
+        await client.query(`set session_replication_role = 'replica'`)
         try {
           await client.query(`delete from content.article_revisions where article_id in (select id from content.articles where slug like 'rev-%')`)
         } finally {
-          await client.query(`alter table content.article_revisions enable trigger article_revisions_immutable`)
+          await client.query(`set session_replication_role = 'origin'`)
         }
         await client.query(`delete from content.articles where slug like 'rev-%'`)
         await client.query(`delete from content.contributors where username like 'rev-%'`)

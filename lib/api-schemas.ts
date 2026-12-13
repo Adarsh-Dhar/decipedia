@@ -262,6 +262,39 @@ export const discussionReportResponseSchema = z.object({
   }).strict(),
 }).strict()
 
+// --- Discussion moderation ---------------------------------------------------
+
+export const moderationReportSchema = z.object({
+  id: z.string(),
+  discussionId: z.string(),
+  articleId: z.string(),
+  articleSlug: z.string(),
+  reason: z.string(),
+  details: z.string(),
+  status: z.enum(['open', 'resolved', 'dismissed']),
+  discussionStatus: discussionStatusSchema,
+  discussionBody: z.string(),
+  reporter: z.object({ username: z.string(), name: z.string() }).strict().nullable(),
+  resolvedBy: nullableString,
+  resolvedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  resolutionNote: nullableString,
+  createdAt: z.string().datetime({ offset: true }).nullable().optional(),
+}).strict()
+export const moderationReportListResponseSchema = z.object({
+  items: z.array(moderationReportSchema),
+}).strict()
+export const moderationActionResponseSchema = z.object({
+  discussion: z.object({ id: z.string(), status: discussionStatusSchema }).strict(),
+}).strict()
+export const reportTransitionResponseSchema = z.object({
+  report: z.object({
+    id: z.string(),
+    discussionId: z.string(),
+    status: z.string(),
+    resolvedBy: z.string(),
+  }).strict(),
+}).strict()
+
 // --- Knowledge graph -------------------------------------------------------
 
 export const relationTypeSchema = z.enum(['related', 'prerequisite', 'builds_on', 'extends', 'contradicts'])
@@ -360,6 +393,7 @@ export type ApiArticleReviews = z.infer<typeof articleReviewsResponseSchema>
 export type ApiSourceCheck = z.infer<typeof sourceCheckSchema>
 export type ApiArticleSources = z.infer<typeof articleSourcesResponseSchema>
 export type ApiDiscussion = z.infer<typeof discussionSchema>
+export type ApiModerationReport = z.infer<typeof moderationReportSchema>
 export type ApiArticleRelation = z.infer<typeof articleRelationSchema>
 export type ApiKnowledgeGraph = z.infer<typeof knowledgeGraphSchema>
 export type ApiPage<T> = { items: T[]; nextCursor?: string | null; total?: number | null }

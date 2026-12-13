@@ -11,14 +11,12 @@ type Preferences = {
   notifyArticleUpdates?: boolean
   notifyReviewActivity?: boolean
   notifyDiscussionReplies?: boolean
-  notifyFollowedTopics?: boolean
 }
 
 const TOGGLES: Array<{ key: keyof Preferences; label: string; hint: string }> = [
   { key: 'notifyArticleUpdates', label: 'Article updates', hint: 'Notifications when articles you follow are revised.' },
   { key: 'notifyReviewActivity', label: 'Review activity', hint: 'Notifications when reviews are submitted on your requests.' },
   { key: 'notifyDiscussionReplies', label: 'Discussion replies', hint: 'Notifications when someone replies to your comments or articles.' },
-  { key: 'notifyFollowedTopics', label: 'Followed topics', hint: 'Notifications about new articles in topics you follow.' },
 ]
 
 export function NotificationSettings() {

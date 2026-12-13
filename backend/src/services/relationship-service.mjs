@@ -4,6 +4,7 @@ import {
   findRelation,
   getRelation,
   insertRelation,
+  listProposedRelationsForArticle,
   listRelationsForArticle,
 } from '../repositories/relationship-repository.mjs'
 import { getArticleBySlug, getArticleRowById } from '../repositories/article-repository.mjs'
@@ -40,6 +41,20 @@ export function createRelationshipService(db) {
       const article = await articleIdForSlug(db, slug)
       const rows = await listRelationsForArticle(db, article.id, { status: 'accepted' })
       return { items: rows.map(toRelation) }
+    },
+
+    // Authenticated: accepted relations plus any proposals the caller may
+    // decide (they authored one side of the proposed relation).
+    async listForArticleOwner(ownerAddress, slug) {
+      const article = await articleIdForSlug(db, slug)
+      const contributor = await getContributorByOwnerAddress(db, ownerAddress)
+      const accepted = await listRelationsForArticle(db, article.id, { status: 'accepted' })
+      let proposed = []
+      if (contributor) {
+        const rows = await listProposedRelationsForArticle(db, article.id)
+        proposed = rows.filter((row) => row.sourceAuthorId === contributor.id || row.targetAuthorId === contributor.id)
+      }
+      return { items: [...accepted, ...proposed].map(toRelation) }
     },
 
     // Authenticated: propose a relationship from this article to another.

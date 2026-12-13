@@ -11,9 +11,12 @@ export function createReferenceService(db) {
     async listForArticle(slug) {
       const article = await getArticleBySlug(db, slug)
       if (!article) throw notFound('The requested article does not exist.')
-      const checks = await listChecksForArticle(db, article.id)
+      // Only checks recorded against the article's CURRENT revision are
+      // relevant; checks from superseded revisions must not leak into the
+      // public source-health view.
+      const checks = await listChecksForArticle(db, article.id, { revisionId: article.revisionId })
       const byUrl = new Map(checks.map((row) => [row.url, row]))
-      const items = (article.references || []).map((url) => {
+      const items = (article.referenceUrls || []).map((url) => {
         const check = byUrl.get(url)
         return {
           url,
