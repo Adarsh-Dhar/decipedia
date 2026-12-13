@@ -1,13 +1,26 @@
 import {
   addAccountBookmark,
+  createAccountBookmarkCollection,
+  deleteAccountBookmarkCollection,
   deleteAccountDraft,
+  followAccountTopic,
   getAccountPreferences,
+  getSharedBookmarkCollection,
+  listAccountBookmarkCollections,
   listAccountBookmarks,
   listAccountDrafts,
+  listAccountTopicFollows,
   removeAccountBookmark,
   setAccountPreferences,
+  unfollowAccountTopic,
+  updateAccountBookmark,
+  updateAccountBookmarkCollection,
   upsertAccountDraft,
 } from '../repositories/account-repository.mjs'
+import { randomUUID } from 'node:crypto'
+import { getArticleBySlug } from '../repositories/article-repository.mjs'
+import { findTopicBySlugOrName } from '../repositories/topic-repository.mjs'
+import { listAccountBookmarkCollections as listCollectionsRepo } from '../repositories/account-repository.mjs'
 import { badRequest, notFound } from '../http.mjs'
 
 const THEMES = new Set(['light', 'dark', 'system'])
@@ -51,6 +64,25 @@ function articleSlug(raw) {
   return slug
 }
 
+function uuidParam(raw, what = 'resource') {
+  let id
+  try { id = decodeURIComponent(String(raw)) } catch { throw notFound(`The requested ${what} does not exist.`) }
+  if (!UUID_PATTERN.test(id)) throw notFound(`The requested ${what} does not exist.`)
+  return id
+}
+
+function collectionIdParam(raw) {
+  if (typeof raw !== 'string' || !UUID_PATTERN.test(raw)) throw badRequest('collectionId must be a valid collection id.')
+  return raw
+}
+
+async function requireOwnedCollection(db, ownerAddress, collectionId) {
+  const collections = await listCollectionsRepo(db, ownerAddress)
+  if (!collections.some((row) => row.id === collectionId)) {
+    throw notFound('The requested collection does not exist.')
+  }
+}
+
 function toDraft(row) {
   return {
     id: row.id,
@@ -62,6 +94,60 @@ function toDraft(row) {
     content: row.content,
     articleSlug: row.articleSlug || null,
     savedAt: row.savedAt ? new Date(row.savedAt).toISOString() : null,
+    updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : null,
+  }
+}
+
+function collectionName(raw) {
+  const name = cleanText(raw, 'name', 80)
+  if (!name) throw badRequest('name is required.')
+  return name
+}
+
+function collectionDescription(raw) {
+  return cleanText(raw, 'description', 500)
+}
+
+function bookmarkProgress(raw) {
+  if (raw === undefined || raw === null) return null
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < 0 || value > 100) {
+    throw badRequest('progress must be an integer between 0 and 100.')
+  }
+  return value
+}
+
+function toBookmarkItem(row) {
+  return {
+    articleSlug: row.articleSlug,
+    collectionId: row.collectionId,
+    collectionName: row.collectionName,
+    readAt: row.readAt,
+    progress: row.progress,
+    savedAt: row.savedAt,
+    article: row.article
+      ? {
+          slug: row.article.slug,
+          title: row.article.title,
+          summary: row.article.summary,
+          topic: row.article.topic,
+          topicSlug: row.article.topicSlug,
+          status: row.article.status,
+          updatedAt: row.article.updatedAt,
+        }
+      : null,
+  }
+}
+
+function toCollection(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description || '',
+    shareToken: row.shareToken || null,
+    shared: Boolean(row.shareToken),
+    articleCount: Number(row.articleCount) || 0,
+    createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : null,
     updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : null,
   }
 }
@@ -100,19 +186,131 @@ export function createAccountService(db) {
     },
 
     async listBookmarks(ownerAddress) {
-      const slugs = await listAccountBookmarks(db, ownerAddress)
-      return { items: slugs }
+      const rows = await listAccountBookmarks(db, ownerAddress)
+      return { items: rows.map(toBookmarkItem) }
+    },
+
+    // Exports the saved list as JSON or Markdown for offline reading.
+    async exportBookmarks(ownerAddress, format = 'json') {
+      const rows = await listAccountBookmarks(db, ownerAddress)
+      const items = rows.map(toBookmarkItem)
+      if (format === 'md') {
+        const lines = ['# Saved articles', '']
+        for (const item of items) {
+          const title = item.article?.title || item.articleSlug
+          const summary = item.article?.summary ? ` — ${item.article.summary}` : ''
+          const progress = item.progress !== null ? ` (${item.progress}% read)` : ''
+          lines.push(`- [${title}](/articles/${item.articleSlug})${summary}${progress}`)
+        }
+        return { format: 'md', content: `${lines.join('\n')}\n` }
+      }
+      return { format: 'json', exportedAt: new Date().toISOString(), items }
     },
 
     async addBookmark(ownerAddress, input) {
       const slug = articleSlug(String(input?.articleSlug || ''))
-      await addAccountBookmark(db, ownerAddress, slug)
+      // The FK rejects unknown slugs at the database level too; checking here
+      // gives a clean 404 instead of a constraint error.
+      const article = await getArticleBySlug(db, slug)
+      if (!article) throw notFound('The requested article does not exist.')
+      const collectionId = input?.collectionId ? collectionIdParam(input.collectionId) : null
+      if (collectionId) await requireOwnedCollection(db, ownerAddress, collectionId)
+      await addAccountBookmark(db, ownerAddress, slug, { collectionId })
       return { articleSlug: slug, saved: true }
+    },
+
+    async updateBookmark(ownerAddress, rawSlug, input) {
+      const slug = articleSlug(rawSlug)
+      const collectionId = input?.collectionId === undefined ? undefined
+        : input.collectionId === null ? null
+        : collectionIdParam(input.collectionId)
+      if (collectionId) await requireOwnedCollection(db, ownerAddress, collectionId)
+      const progress = bookmarkProgress(input?.progress)
+      const read = typeof input?.read === 'boolean' ? input.read : undefined
+      const updated = await updateAccountBookmark(db, ownerAddress, slug, {
+        ...(collectionId !== undefined ? { collectionId } : {}),
+        ...(read !== undefined ? { read } : {}),
+        ...(progress !== null ? { progress } : {}),
+      })
+      if (!updated) throw notFound('The requested bookmark does not exist.')
+      return { articleSlug: slug, updated: true }
     },
 
     async removeBookmark(ownerAddress, rawSlug) {
       await removeAccountBookmark(db, ownerAddress, articleSlug(rawSlug))
       return { articleSlug: articleSlug(rawSlug), saved: false }
+    },
+
+    // --- Bookmark collections -------------------------------------------------
+
+    async listBookmarkCollections(ownerAddress) {
+      const rows = await listAccountBookmarkCollections(db, ownerAddress)
+      return { items: rows.map(toCollection) }
+    },
+
+    async createBookmarkCollection(ownerAddress, input) {
+      const name = collectionName(input?.name)
+      const description = collectionDescription(input?.description)
+      const row = await createAccountBookmarkCollection(db, ownerAddress, {
+        name, description,
+        shareToken: input?.shared === true ? randomUUID() : null,
+      })
+      return { collection: toCollection(row) }
+    },
+
+    async updateBookmarkCollection(ownerAddress, rawId, input) {
+      const id = uuidParam(rawId, 'collection')
+      const name = input?.name === undefined ? undefined : collectionName(input.name)
+      const description = input?.description === undefined ? undefined : collectionDescription(input.description)
+      const shared = typeof input?.shared === 'boolean' ? input.shared : undefined
+      const row = await updateAccountBookmarkCollection(db, ownerAddress, id, { name, description, shared })
+      if (!row) throw notFound('The requested collection does not exist.')
+      const full = (await listAccountBookmarkCollections(db, ownerAddress)).find((item) => item.id === id)
+      return { collection: toCollection(full || row) }
+    },
+
+    async deleteBookmarkCollection(ownerAddress, rawId) {
+      const removed = await deleteAccountBookmarkCollection(db, ownerAddress, uuidParam(rawId, 'collection'))
+      if (!removed) throw notFound('The requested collection does not exist.')
+      return { deleted: true }
+    },
+
+    // Public read-only view of a shared collection (share-token capability).
+    async getSharedBookmarkCollection(shareToken) {
+      if (typeof shareToken !== 'string' || shareToken.length < 8 || shareToken.length > 100) {
+        throw notFound('The requested collection does not exist.')
+      }
+      const row = await getSharedBookmarkCollection(db, shareToken)
+      if (!row) throw notFound('The requested collection does not exist.')
+      return {
+        name: row.name,
+        description: row.description || '',
+        sharedAt: row.createdAt ? new Date(row.createdAt).toISOString() : null,
+        items: row.items.map(toBookmarkItem),
+      }
+    },
+
+    // --- Topic follows --------------------------------------------------------
+
+    async listTopicFollows(ownerAddress) {
+      const rows = await listAccountTopicFollows(db, ownerAddress)
+      return {
+        items: rows.map((row) => ({
+          topicId: row.topicId,
+          topicSlug: row.topicSlug,
+          topicName: row.topicName,
+          followedAt: row.followedAt ? new Date(row.followedAt).toISOString() : null,
+        })),
+      }
+    },
+
+    async followTopic(ownerAddress, rawSlug, following) {
+      const slug = articleSlug(rawSlug)
+      const topic = await findTopicBySlugOrName(db, slug)
+      if (!topic) throw notFound('The requested topic does not exist.')
+      if (following) await followAccountTopic(db, ownerAddress, topic.id)
+      else await unfollowAccountTopic(db, ownerAddress, topic.id)
+      return { topicSlug: topic.slug, following: Boolean(following) }
     },
 
     async getPreferences(ownerAddress) {
@@ -123,6 +321,7 @@ export function createAccountService(db) {
         notifyReviewActivity: row?.notifyReviewActivity !== false,
         notifyDiscussionReplies: row?.notifyDiscussionReplies !== false,
         notifyFollowedTopics: row?.notifyFollowedTopics !== false,
+        notifySourceHealth: row?.notifySourceHealth !== false,
       }
     },
 
@@ -136,6 +335,7 @@ export function createAccountService(db) {
         ['notifyReviewActivity', 'notify_review_activity'],
         ['notifyDiscussionReplies', 'notify_discussion_replies'],
         ['notifyFollowedTopics', 'notify_followed_topics'],
+        ['notifySourceHealth', 'notify_source_health'],
       ]) {
         if (input[field] !== undefined) {
           if (typeof input[field] !== 'boolean') throw badRequest(`${field} must be a boolean.`)
@@ -150,6 +350,7 @@ export function createAccountService(db) {
         notifyReviewActivity: flags.notify_review_activity ?? existing?.notifyReviewActivity ?? true,
         notifyDiscussionReplies: flags.notify_discussion_replies ?? existing?.notifyDiscussionReplies ?? true,
         notifyFollowedTopics: flags.notify_followed_topics ?? existing?.notifyFollowedTopics ?? true,
+        notifySourceHealth: flags.notify_source_health ?? existing?.notifySourceHealth ?? true,
       })
       return {
         theme: row.theme,
@@ -157,6 +358,7 @@ export function createAccountService(db) {
         notifyReviewActivity: row.notifyReviewActivity !== false,
         notifyDiscussionReplies: row.notifyDiscussionReplies !== false,
         notifyFollowedTopics: row.notifyFollowedTopics !== false,
+        notifySourceHealth: row.notifySourceHealth !== false,
       }
     },
   }

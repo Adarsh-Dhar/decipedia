@@ -25,6 +25,7 @@ import { createReviewService } from './services/review-service.mjs'
 import { createReferenceService } from './services/reference-service.mjs'
 import { createDiscussionService } from './services/discussion-service.mjs'
 import { createRelationshipService } from './services/relationship-service.mjs'
+import { createProvenanceService } from './services/provenance-service.mjs'
 
 const API_VERSION = '0.1.0'
 const NO_STORE = { 'Cache-Control': 'no-store' }
@@ -75,6 +76,9 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = n
     services.references = createReferenceService(db)
     services.discussions = createDiscussionService(db, { notify })
     services.relationships = createRelationshipService(db)
+    services.provenance = createProvenanceService(db, {
+      explorerTransactionUrl: publication.explorerTransactionUrl || process.env.GNO_TX_EXPLORER_URL || null,
+    })
   }
 
   async function dispatch(request, response, { method, pathname, searchParams, segments, identity, corsHeaders }) {
@@ -89,6 +93,15 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = n
         const matched = route.match(method, segments)
         if (matched) {
           const result = await route.handle(ctx, matched)
+          if (result?.raw) {
+            response.writeHead(result.status, {
+              'Content-Type': result.raw.contentType,
+              'X-Content-Type-Options': 'nosniff',
+              'Cache-Control': 'no-store',
+              ...corsHeaders,
+            })
+            return response.end(result.raw.content)
+          }
           return json(response, result.status, result.body, corsHeaders)
         }
       }
@@ -99,6 +112,15 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = n
       const matched = route.match(method, segments)
       if (matched) {
         const result = await route.handle(ctx, matched)
+        if (result?.raw) {
+          response.writeHead(result.status, {
+            'Content-Type': result.raw.contentType,
+            'X-Content-Type-Options': 'nosniff',
+            'Cache-Control': 'no-store',
+            ...corsHeaders,
+          })
+          return response.end(result.raw.content)
+        }
         return json(response, result.status, result.body, corsHeaders)
       }
     }

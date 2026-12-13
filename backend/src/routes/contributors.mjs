@@ -1,6 +1,6 @@
 import { badRequest, notFound, optionalParam, parseLimit } from '../http.mjs'
 
-const SORTS = ['articles', 'revisions', 'contributions', 'recent', 'verified', 'acceptedReviews', 'reviewsGiven']
+const SORTS = ['articles', 'revisions', 'contributions', 'recent', 'verified', 'reputation', 'discussion', 'approvalsGiven', 'reviewsReceived', 'reviewsGiven']
 const USERNAME_PATTERN = /^[a-zA-Z0-9_.-]{1,80}$/
 
 export function match(method, segments) {
@@ -14,6 +14,9 @@ export function match(method, segments) {
   }
   if (segments[0] === 'contributors' && segments[2] === 'activity' && segments.length === 3) {
     return { name: 'activity', username: segments[1] }
+  }
+  if (segments[0] === 'contributors' && segments[2] === 'expertise' && segments.length === 3) {
+    return { name: 'expertise', username: segments[1] }
   }
   if (segments[0] === 'contributors' && segments.length === 2) return { name: 'detail', username: segments[1] }
   return null
@@ -57,6 +60,9 @@ export async function handle(ctx, matched) {
         limit: parseLimit(searchParams),
       }),
     }
+  }
+  if (matched.name === 'expertise') {
+    return { status: 200, body: await services.contributors.getExpertise(username) }
   }
   if (matched.name === 'activity') {
     return {

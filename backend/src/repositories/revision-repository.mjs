@@ -22,7 +22,8 @@ const REVISION_SELECT = `
     rv.created_at as "revisionCreatedAt",
     rv.created_at::text as "revisionCursor",
     c.username as "authorUsername",
-    c.name as "author"
+    c.name as "author",
+    c.wallet_address as "authorWalletAddress"
   from content.article_revisions rv
   join content.articles a on a.id = rv.article_id
   left join content.topics t on t.id = rv.topic_id

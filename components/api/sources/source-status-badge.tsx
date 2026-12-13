@@ -8,6 +8,11 @@ const STATUS_LABELS: Record<ApiSourceCheck['status'], string> = {
   redirected: 'Redirected',
   broken: 'Broken',
   blocked: 'Blocked',
+  unauthorized: 'Requires authorization',
+  forbidden: 'Forbidden',
+  rate_limited: 'Rate limited',
+  soft_404: 'Soft 404',
+  paywall: 'Paywalled',
 }
 
 export function SourceStatusBadge({ status }: { status: ApiSourceCheck['status'] }) {

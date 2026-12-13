@@ -4,7 +4,7 @@ import { createNotification } from '../repositories/notification-repository.mjs'
 import { upsertSearchDocument } from '../repositories/search-repository.mjs'
 import { findTopicBySlugOrName, createTopic } from '../repositories/topic-repository.mjs'
 import { markPublicationIntentConfirmed } from '../repositories/publication-repository.mjs'
-import { notificationEnabled } from '../repositories/account-repository.mjs'
+import { notificationEnabled, listTopicFollowerAddresses } from '../repositories/account-repository.mjs'
 
 // Centralized publication/indexing pipeline.
 //
@@ -106,7 +106,49 @@ export async function publishArticleRevision(client, {
     body: `${summary} ${tags.join(' ')} ${content}`,
   })
 
+  await notifyTopicFollowers(client, {
+    topicId,
+    slug,
+    title,
+    authorId,
+    created,
+    sourceEventId: eventId,
+  })
+
   return { articleId, revisionId, revisionNumber, contentHash, eventId, created }
+}
+
+// Notifies wallets following the article's topic about the new revision.
+// The author is excluded and each recipient's notify_followed_topics
+// preference is honored. sourceEventId dedupes retries through the
+// notifications_source_event_uq index.
+async function notifyTopicFollowers(client, { topicId, slug, title, authorId, created, sourceEventId }) {
+  if (!topicId || !sourceEventId) return
+  const author = authorId
+    ? await client.query(
+        `select owner_address as "ownerAddress" from content.contributors where id = $1::uuid limit 1`,
+        [authorId],
+      )
+    : { rows: [] }
+  const authorAddress = author.rows[0]?.ownerAddress || null
+  const followers = await listTopicFollowerAddresses(client, topicId)
+  for (const follower of followers) {
+    if (follower === authorAddress) continue
+    // eslint-disable-next-line no-await-in-loop
+    if (!(await notificationEnabled(client, follower, 'notify_followed_topics'))) continue
+    // eslint-disable-next-line no-await-in-loop
+    try {
+      await createNotification(client, {
+        recipientAddress: follower,
+        title: 'New article in a followed topic',
+        body: `"${title}" was published.${created ? '' : ' A new revision is available.'}`,
+        targetUrl: `/articles/${slug}`,
+        sourceEventId,
+      })
+    } catch (error) {
+      if (error?.code !== '23505') throw error
+    }
+  }
 }
 
 function topicSlugFor(name) {

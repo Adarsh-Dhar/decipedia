@@ -60,16 +60,109 @@ function toSavedDraft(draft: ApiDraft): SavedDraft {
   }
 }
 
-export async function getSavedArticleSlugs(): Promise<string[]> {
-  const body = await accountFetch('/me/bookmarks') as { items?: string[] }
+export type SavedBookmark = {
+  articleSlug: string
+  collectionId: string | null
+  collectionName: string | null
+  readAt: string | null
+  progress: number | null
+  savedAt: string | null
+  article: {
+    slug: string
+    title: string
+    summary: string
+    topic: string
+    topicSlug: string | null
+    status: string
+    updatedAt: string | null
+  } | null
+}
+
+export async function getSavedBookmarks(): Promise<SavedBookmark[]> {
+  const body = await accountFetch('/me/bookmarks') as { items?: SavedBookmark[] }
   return body.items || []
 }
 
-export async function toggleSavedArticle(slug: string, saved: boolean) {
+export async function getSavedArticleSlugs(): Promise<string[]> {
+  const items = await getSavedBookmarks()
+  return items.map((item) => item.articleSlug)
+}
+
+export type BookmarkCollection = {
+  id: string
+  name: string
+  description: string
+  shareToken: string | null
+  shared: boolean
+  articleCount: number
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+export type TopicFollow = {
+  topicId: string
+  topicSlug: string
+  topicName: string
+  followedAt: string | null
+}
+
+export async function getBookmarkCollections(): Promise<BookmarkCollection[]> {
+  const body = await accountFetch('/me/bookmark-collections') as { items?: BookmarkCollection[] }
+  return body.items || []
+}
+
+export async function createBookmarkCollection(input: { name: string; description?: string; shared?: boolean }): Promise<BookmarkCollection> {
+  const body = await accountFetch('/me/bookmark-collections', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  }) as { collection?: BookmarkCollection }
+  return body.collection as BookmarkCollection
+}
+
+export async function updateBookmarkCollection(id: string, input: { name?: string; description?: string; shared?: boolean }): Promise<BookmarkCollection> {
+  const body = await accountFetch(`/me/bookmark-collections/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  }) as { collection?: BookmarkCollection }
+  return body.collection as BookmarkCollection
+}
+
+export async function deleteBookmarkCollection(id: string) {
+  await accountFetch(`/me/bookmark-collections/${encodeURIComponent(id)}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' } })
+}
+
+export async function updateSavedBookmark(articleSlug: string, input: { collectionId?: string | null; read?: boolean; progress?: number }) {
+  await accountFetch(`/me/bookmarks/${encodeURIComponent(articleSlug)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+}
+
+export async function getTopicFollows(): Promise<TopicFollow[]> {
+  const body = await accountFetch('/me/followed-topics') as { items?: TopicFollow[] }
+  return body.items || []
+}
+
+export async function setTopicFollow(topicSlug: string, following: boolean) {
+  await accountFetch(`/me/followed-topics/${encodeURIComponent(topicSlug)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ following }),
+  })
+}
+
+export function bookmarkExportUrl(format: 'json' | 'md' = 'json') {
+  return `/api/content/me/bookmarks/export?format=${format}`
+}
+
+export async function toggleSavedArticle(slug: string, saved: boolean, options: { collectionId?: string } = {}) {
   if (saved) {
     await accountFetch(`/me/bookmarks/${encodeURIComponent(slug)}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' } })
   } else {
-    await accountFetch('/me/bookmarks', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ articleSlug: slug }) })
+    await accountFetch('/me/bookmarks', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ articleSlug: slug, collectionId: options.collectionId }) })
   }
   return true
 }

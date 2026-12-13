@@ -1,6 +1,6 @@
 export type ApiContentPage =
   | 'home' | 'explore' | 'search' | 'topics' | 'topic' | 'contributors' | 'contributor'
-  | 'activity' | 'article' | 'article-new' | 'article-edit' | 'history' | 'history-compare'
+  | 'activity' | 'article' | 'article-new' | 'article-edit' | 'history' | 'history-compare' | 'provenance'
   | 'reviews' | 'discussion' | 'knowledge-graph' | 'moderation'
   | 'settings-notifications' | 'settings-preferences'
   | 'dashboard' | 'contributions' | 'saved' | 'notifications' | 'leaderboard' | 'unsupported'
@@ -11,12 +11,13 @@ export function resolveApiContentRoute(pathname: string) {
   const editMatch = pathname.match(/^\/articles\/([^/]+)\/edit$/)
   const reviewsMatch = pathname.match(/^\/articles\/([^/]+)\/reviews$/)
   const discussionMatch = pathname.match(/^\/articles\/([^/]+)\/discussion$/)
+  const provenanceMatch = pathname.match(/^\/articles\/([^/]+)\/provenance$/)
   const isNewArticle = pathname === '/articles/new'
   const articleMatch = isNewArticle ? null : pathname.match(/^\/articles\/([^/]+)$/)
   const topicMatch = pathname.match(/^\/topics\/([^/]+)$/)
   const contributorMatch = pathname.match(/^\/contributors\/([^/]+)$/)
   const historySlug = historyMatch?.[1] || compareMatch?.[1]
-  const articleSlug = articleMatch?.[1] || reviewsMatch?.[1] || discussionMatch?.[1]
+  const articleSlug = articleMatch?.[1] || reviewsMatch?.[1] || discussionMatch?.[1] || provenanceMatch?.[1]
   const page: ApiContentPage = pathname === '/' ? 'home'
     : pathname === '/explore' ? 'explore'
     : pathname === '/search' ? 'search'
@@ -32,6 +33,7 @@ export function resolveApiContentRoute(pathname: string) {
     : editMatch ? 'article-edit'
     : reviewsMatch ? 'reviews'
     : discussionMatch ? 'discussion'
+    : provenanceMatch ? 'provenance'
     : articleMatch ? 'article'
     : pathname === '/knowledge-graph' ? 'knowledge-graph'
     : pathname === '/moderation' ? 'moderation'

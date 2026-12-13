@@ -32,9 +32,39 @@ export function match(method, segments) {
     return { name: 'deleteDraft', draftId: segments[2] }
   }
   if (method === 'GET' && segments[1] === 'bookmarks' && segments.length === 2) return { name: 'listBookmarks' }
+  if (method === 'GET' && segments[1] === 'bookmarks' && segments[2] === 'export' && segments.length === 3) {
+    return { name: 'exportBookmarks' }
+  }
   if (method === 'PUT' && segments[1] === 'bookmarks' && segments.length === 2) return { name: 'addBookmark' }
+  if (method === 'PATCH' && segments[1] === 'bookmarks' && segments.length === 3) {
+    return { name: 'updateBookmark', articleSlug: segments[2] }
+  }
   if (method === 'DELETE' && segments[1] === 'bookmarks' && segments.length === 3) {
     return { name: 'removeBookmark', articleSlug: segments[2] }
+  }
+  if (method === 'GET' && segments[1] === 'bookmark-collections' && segments.length === 2) {
+    return { name: 'listBookmarkCollections' }
+  }
+  if (method === 'POST' && segments[1] === 'bookmark-collections' && segments.length === 2) {
+    return { name: 'createBookmarkCollection' }
+  }
+  if (method === 'PATCH' && segments[1] === 'bookmark-collections' && segments.length === 3) {
+    return { name: 'updateBookmarkCollection', collectionId: segments[2] }
+  }
+  if (method === 'DELETE' && segments[1] === 'bookmark-collections' && segments.length === 3) {
+    return { name: 'deleteBookmarkCollection', collectionId: segments[2] }
+  }
+  if (method === 'GET' && segments[1] === 'followed-topics' && segments.length === 2) {
+    return { name: 'listTopicFollows' }
+  }
+  if (method === 'PUT' && segments[1] === 'followed-topics' && segments.length === 3) {
+    return { name: 'followTopic', topicSlug: segments[2] }
+  }
+  if (method === 'POST' && segments[1] === 'drafts' && segments[3] === 'check-references' && segments.length === 4) {
+    return { name: 'checkDraftReferences', draftId: segments[2] }
+  }
+  if (method === 'POST' && segments[1] === 'articles' && segments[3] === 'sources' && segments[4] === 'recheck' && segments.length === 5) {
+    return { name: 'recheckArticleSources', slug: segments[2] }
   }
   if (method === 'GET' && segments[1] === 'preferences' && segments.length === 2) return { name: 'getPreferences' }
   if (method === 'PUT' && segments[1] === 'preferences' && segments.length === 2) return { name: 'setPreferences' }
@@ -188,13 +218,67 @@ export async function handle(ctx, matched) {
     return { status: 200, body: await services.account.listBookmarks(ownerAddress) }
   }
 
+  if (matched.name === 'exportBookmarks') {
+    const format = searchParams.get('format') === 'md' ? 'md' : 'json'
+    const result = await services.account.exportBookmarks(ownerAddress, format)
+    if (format === 'md') {
+      return {
+        status: 200,
+        raw: { contentType: 'text/markdown; charset=utf-8', content: result.content },
+      }
+    }
+    const { format: _format, content: _content, ...body } = result
+    return { status: 200, body }
+  }
+
   if (matched.name === 'addBookmark') {
     const body = await readJsonBody(ctx.request)
     return { status: 200, body: await services.account.addBookmark(ownerAddress, body) }
   }
 
+  if (matched.name === 'updateBookmark') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.account.updateBookmark(ownerAddress, matched.articleSlug, body) }
+  }
+
   if (matched.name === 'removeBookmark') {
     return { status: 200, body: await services.account.removeBookmark(ownerAddress, matched.articleSlug) }
+  }
+
+  if (matched.name === 'listBookmarkCollections') {
+    return { status: 200, body: await services.account.listBookmarkCollections(ownerAddress) }
+  }
+
+  if (matched.name === 'createBookmarkCollection') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 201, body: await services.account.createBookmarkCollection(ownerAddress, body) }
+  }
+
+  if (matched.name === 'updateBookmarkCollection') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.account.updateBookmarkCollection(ownerAddress, matched.collectionId, body) }
+  }
+
+  if (matched.name === 'deleteBookmarkCollection') {
+    return { status: 200, body: await services.account.deleteBookmarkCollection(ownerAddress, matched.collectionId) }
+  }
+
+  if (matched.name === 'listTopicFollows') {
+    return { status: 200, body: await services.account.listTopicFollows(ownerAddress) }
+  }
+
+  if (matched.name === 'followTopic') {
+    const body = await readJsonBody(ctx.request)
+    if (typeof body.following !== 'boolean') throw badRequest('following must be a boolean.')
+    return { status: 200, body: await services.account.followTopic(ownerAddress, matched.topicSlug, body.following) }
+  }
+
+  if (matched.name === 'checkDraftReferences') {
+    return { status: 200, body: await services.references.checkDraftReferences(ownerAddress, matched.draftId) }
+  }
+
+  if (matched.name === 'recheckArticleSources') {
+    return { status: 200, body: await services.references.recheckArticle(ownerAddress, decodeURIComponent(matched.slug)) }
   }
 
   if (matched.name === 'getPreferences') {

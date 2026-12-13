@@ -7,9 +7,29 @@ const SORTS = {
   contributions: { column: 'contributions', cast: '::int' },
   recent: { column: 'lastActivity', cast: '::timestamptz' },
   verified: { column: 'verifiedArticles', cast: '::int' },
-  acceptedReviews: { column: 'acceptedReviews', cast: '::int' },
+  reputation: { column: 'reputationScore', cast: '::float8' },
+  discussion: { column: 'discussionContributions', cast: '::int' },
+  approvalsGiven: { column: 'approvalsGiven', cast: '::int' },
+  reviewsReceived: { column: 'reviewsReceived', cast: '::int' },
   reviewsGiven: { column: 'reviewsGiven', cast: '::int' },
 }
+
+// Reputation score weights (see services/contributor-service.mjs for the
+// public breakdown). Raw signals are summed then decayed with a 180-day
+// half-life anchored at the contributor's last activity, so dormant accounts
+// slowly lose ranking ground without their history being rewritten.
+const REPUTATION_SCORE_SQL = `
+  coalesce(
+    round((
+      (base.verified_articles * 3
+      + base.reviews_received * 2
+      + base.approvals_given
+      + base.discussion_contributions)
+      * power(0.5, extract(epoch from (now() - base.last_activity)) / (180.0 * 86400))
+    )::numeric, 2),
+    0
+  )
+`
 
 const CONTRIBUTOR_SELECT = `
   select
@@ -30,32 +50,55 @@ const CONTRIBUTOR_SELECT = `
     stats.last_activity::text as "lastActivityCursor",
     stats.verified_articles as "verifiedArticles",
     stats.verified_revisions as "verifiedRevisions",
-    stats.accepted_reviews as "acceptedReviews",
+    stats.reviews_received as "reviewsReceived",
+    stats.approvals_given as "approvalsGiven",
     stats.reviews_given as "reviewsGiven",
-    stats.discussion_contributions as "discussionContributions"
+    stats.consensus_matches as "consensusMatches",
+    stats.discussion_contributions as "discussionContributions",
+    stats.reputation_score as "reputationScore"
   from content.contributors c
   join lateral (
-    select
-      count(distinct ar.article_id)::int as articles,
-      count(ar.id)::int as revisions,
-      max(ar.created_at) as last_activity,
-      count(distinct ar.article_id) filter (where ar.verification_status = 'verified')::int as verified_articles,
-      count(ar.id) filter (where ar.verification_status = 'verified')::int as verified_revisions,
-      (select count(*)::int from content.article_reviews rv
-        where rv.reviewer_contributor_id = c.id and rv.verdict = 'approved') as accepted_reviews,
-      (select count(*)::int from content.article_reviews rv
-        where rv.reviewer_contributor_id = c.id) as reviews_given,
-      (select count(*)::int from content.article_discussions dc
-        where dc.author_contributor_id = c.id and dc.status = 'visible') as discussion_contributions
-    from content.article_revisions ar
-    where ar.author_id = c.id
+    select base.*,
+      ${REPUTATION_SCORE_SQL} as reputation_score
+    from (
+      select
+        count(distinct ar.article_id)::int as articles,
+        count(ar.id)::int as revisions,
+        max(ar.created_at) as last_activity,
+        count(distinct ar.article_id) filter (where ar.verification_status = 'verified')::int as verified_articles,
+        count(ar.id) filter (where ar.verification_status = 'verified')::int as verified_revisions,
+        -- Quality signals: reviews received on this contributor's own
+        -- revisions, approvals they gave others, and how often their verdict
+        -- matched the request's majority verdict.
+        (select count(*)::int
+           from content.article_reviews rv
+           join content.article_review_requests rr on rr.id = rv.request_id
+           join content.article_revisions arv on arv.id = rr.revision_id
+          where arv.author_id = c.id and rv.verdict = 'approved') as reviews_received,
+        (select count(*)::int from content.article_reviews rv
+          where rv.reviewer_contributor_id = c.id and rv.verdict = 'approved') as approvals_given,
+        (select count(*)::int from content.article_reviews rv
+          where rv.reviewer_contributor_id = c.id) as reviews_given,
+        (select count(*)::int from content.article_reviews rv
+          where rv.reviewer_contributor_id = c.id
+            and rv.verdict = (
+              select x.verdict from content.article_reviews x
+               where x.request_id = rv.request_id
+               group by x.verdict
+               order by count(*) desc, x.verdict asc
+               limit 1)) as consensus_matches,
+        (select count(*)::int from content.article_discussions dc
+          where dc.author_contributor_id = c.id and dc.status = 'visible') as discussion_contributions
+      from content.article_revisions ar
+      where ar.author_id = c.id
+    ) base
   ) stats on true
   where c.is_public = true
 `
 
 export async function listContributors(db, { q, sort = 'recent', cursor: rawCursor, limit = 20 }) {
   const sortKey = SORTS[sort]
-  if (!sortKey) throw badRequest('sort must be one of: articles, revisions, contributions, recent, verified, acceptedReviews, reviewsGiven.')
+  if (!sortKey) throw badRequest('sort must be one of: articles, revisions, contributions, recent, verified, reputation, discussion, approvalsGiven, reviewsReceived, reviewsGiven.')
   const cursor = decodeCursor(rawCursor, 'contributors')
   if (cursor && cursor.sort !== sort) throw badRequest('The cursor does not match the requested sort order.')
 
@@ -96,6 +139,29 @@ export async function listContributorsByIds(db, ids) {
   const result = await db.query(`${CONTRIBUTOR_SELECT} and c.id = any($1::uuid[])`, [ids])
   const byId = new Map(result.rows.map((row) => [row.id, row]))
   return ids.map((id) => byId.get(id)).filter(Boolean)
+}
+
+// Per-topic reputation: the same quality signals as the profile stats,
+// grouped by the topic of each authored revision.
+export async function listContributorTopicStats(db, contributorId) {
+  const result = await db.query(
+    `select t.slug as "topicSlug", t.name as "topic",
+            count(distinct ar.article_id)::int as articles,
+            count(ar.id)::int as revisions,
+            count(distinct ar.article_id) filter (where ar.verification_status = 'verified')::int as "verifiedArticles",
+            (select count(*)::int
+               from content.article_reviews rv
+               join content.article_review_requests rr on rr.id = rv.request_id
+               join content.article_revisions arv on arv.id = rr.revision_id
+              where arv.author_id = $1::uuid and arv.topic_id = t.id and rv.verdict = 'approved') as "reviewsReceived"
+       from content.article_revisions ar
+       join content.topics t on t.id = ar.topic_id
+      where ar.author_id = $1::uuid
+      group by t.id, t.slug, t.name
+      order by articles desc, revisions desc`,
+    [contributorId],
+  )
+  return result.rows
 }
 
 export async function getContributorByUsername(db, username) {

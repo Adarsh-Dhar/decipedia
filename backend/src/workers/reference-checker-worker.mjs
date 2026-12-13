@@ -14,7 +14,8 @@
 // Or run continuously with REFERENCE_CHECK_INTERVAL_MS (default 3600000).
 
 import pg from 'pg'
-import { checkUrl } from '../services/reference-checker.mjs'
+import { checkUrl, extractReferenceIdentifier } from '../services/reference-checker.mjs'
+import { fetchReferenceMetadata } from '../services/reference-metadata.mjs'
 import { listStaleReferences, listUncheckedReferences, upsertReferenceCheck } from '../repositories/reference-repository.mjs'
 
 const { Pool } = pg
@@ -57,6 +58,13 @@ async function mapLimit(items, limit, fn) {
 
 async function checkCandidate({ revisionId, url }) {
   const outcome = await checkUrl(url)
+  const identifier = extractReferenceIdentifier(url)
+    || (outcome.finalUrl ? extractReferenceIdentifier(outcome.finalUrl) : null)
+  // Metadata lookups only run for checks that actually reached content;
+  // a broken or paywalled link gains nothing from a DOI/Crossref call.
+  const metadata = identifier && (outcome.status === 'reachable' || outcome.status === 'redirected')
+    ? await fetchReferenceMetadata(identifier)
+    : null
   await upsertReferenceCheck(db, {
     revisionId,
     url,
@@ -64,6 +72,12 @@ async function checkCandidate({ revisionId, url }) {
     httpStatus: outcome.httpStatus,
     finalUrl: outcome.finalUrl,
     errorCode: outcome.errorCode,
+    identifierType: identifier?.type ?? null,
+    identifier: identifier?.value ?? null,
+    title: metadata?.title ?? null,
+    publisher: metadata?.publisher ?? null,
+    publishedDate: metadata?.publishedDate ?? null,
+    details: outcome.details || {},
   })
   return outcome.status
 }

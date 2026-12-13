@@ -1,4 +1,5 @@
 import {
+  countRecentReviewsByContributor,
   createReviewRequest,
   getContributorOwnerAddress,
   getContributorReview,
@@ -10,9 +11,9 @@ import {
   listReviewsForRequests,
 } from '../repositories/review-repository.mjs'
 import { getArticleBySlug } from '../repositories/article-repository.mjs'
-import { getContributorByOwnerAddress } from '../repositories/contributor-repository.mjs'
+import { getContributorById, getContributorByOwnerAddress } from '../repositories/contributor-repository.mjs'
 import { notificationEnabled } from '../repositories/account-repository.mjs'
-import { badRequest, conflict, forbidden, notFound } from '../http.mjs'
+import { badRequest, conflict, forbidden, notFound, tooManyRequests } from '../http.mjs'
 import { iso } from '../http.mjs'
 
 const VERDICTS = new Set(['approved', 'changes_requested', 'rejected'])
@@ -161,6 +162,24 @@ export function createReviewService(db, { notify } = {}) {
 
       const existing = await getContributorReview(db, request.id, contributor.id)
       if (existing) throw conflict('You have already reviewed this request.')
+
+      // Anti-gaming guards. The daily cap limits review-farm velocity; the
+      // optional reputation floor (REVIEW_MIN_REPUTATION_SCORE, default 0 =
+      // off) lets operators require an established track record before a
+      // profile can cast verdicts.
+      const dailyLimit = Number(process.env.REVIEW_DAILY_LIMIT) || 50
+      const recent = await countRecentReviewsByContributor(db, contributor.id, { hours: 24 })
+      if (recent >= dailyLimit) {
+        throw tooManyRequests(`Review limit reached (${dailyLimit} per day). Try again later.`)
+      }
+      const minScore = Number(process.env.REVIEW_MIN_REPUTATION_SCORE) || 0
+      if (minScore > 0) {
+        const stats = await getContributorById(db, contributor.id)
+        const score = Number(stats?.reputationScore) || 0
+        if (score < minScore) {
+          throw forbidden(`A reputation score of ${minScore} is required to review articles.`)
+        }
+      }
 
       let reviewId
       try {

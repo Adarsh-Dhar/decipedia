@@ -7,6 +7,7 @@ import {
   getContributorByUsername,
   getContributorByWallet,
   getContributorClaimTarget,
+  listContributorTopicStats,
   listContributors,
   listContributorsByIds,
   normalizeWalletAddress,
@@ -134,6 +135,24 @@ export function createContributorService(db) {
 
       const row = await getContributorById(db, target.id)
       return { contributor: toContributor(row) }
+    },
+
+    // Per-topic reputation breakdown for a public contributor profile.
+    async getExpertise(username) {
+      const contributor = await getContributorByUsername(db, username)
+      if (!contributor || !contributor.isPublic) throw notFound('The requested contributor does not exist.')
+      const rows = await listContributorTopicStats(db, contributor.id)
+      return {
+        contributor: { username: contributor.username, name: contributor.name },
+        items: rows.map((row) => ({
+          topic: row.topic,
+          topicSlug: row.topicSlug,
+          articles: row.articles,
+          revisions: row.revisions,
+          verifiedArticles: row.verifiedArticles,
+          reviewsReceived: row.reviewsReceived,
+        })),
+      }
     },
 
     async listArticles(username, query) {

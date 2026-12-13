@@ -27,6 +27,10 @@ export function conflict(message = 'The request conflicts with the current resou
   return new HttpError(409, 'CONFLICT', message)
 }
 
+export function tooManyRequests(message = 'Too many requests. Try again later.') {
+  return new HttpError(429, 'RATE_LIMITED', message)
+}
+
 export function serviceUnavailable(message = 'The content service is unavailable.') {
   return new HttpError(503, 'SERVICE_UNAVAILABLE', message)
 }

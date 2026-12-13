@@ -48,14 +48,27 @@ export function toTopic(row, articleCount) {
 }
 
 export function toContributor(row) {
-  const reputation = row.verifiedArticles === undefined && row.verified_articles === undefined
+  const hasStats = row.verifiedArticles !== undefined || row.verified_articles !== undefined
+  const reputation = !hasStats
     ? null
     : {
         verifiedArticles: Number(row.verifiedArticles ?? row.verified_articles) || 0,
         verifiedRevisions: Number(row.verifiedRevisions ?? row.verified_revisions) || 0,
-        acceptedReviews: Number(row.acceptedReviews ?? row.accepted_reviews) || 0,
+        reviewsReceived: Number(row.reviewsReceived ?? row.reviews_received) || 0,
+        approvalsGiven: Number(row.approvalsGiven ?? row.approvals_given) || 0,
         reviewsGiven: Number(row.reviewsGiven ?? row.reviews_given) || 0,
+        consensusMatches: Number(row.consensusMatches ?? row.consensus_matches) || 0,
         discussionContributions: Number(row.discussionContributions ?? row.discussion_contributions) || 0,
+        score: Number(row.reputationScore ?? row.reputation_score) || 0,
+        // Explained score: weights mirror REPUTATION_SCORE_SQL in
+        // contributor-repository.mjs; the decay half-life is 180 days.
+        scoreBreakdown: {
+          verifiedArticles: Number(row.verifiedArticles ?? row.verified_articles) || 0,
+          reviewsReceived: Number(row.reviewsReceived ?? row.reviews_received) || 0,
+          approvalsGiven: Number(row.approvalsGiven ?? row.approvals_given) || 0,
+          discussionContributions: Number(row.discussionContributions ?? row.discussion_contributions) || 0,
+          decayHalfLifeDays: 180,
+        },
       }
   return {
     username: str(row.username),
@@ -79,6 +92,7 @@ export function toRevisionSummary(row) {
     number: Number(row.revisionNumber),
     author: str(row.author, 'Unknown'),
     authorUsername: nullable(row.authorUsername),
+    authorWalletAddress: nullable(row.authorWalletAddress),
     createdAt: iso(row.revisionCreatedAt) || new Date(0).toISOString(),
     summary: str(row.revisionSummary),
     contentHash: str(row.contentHash),

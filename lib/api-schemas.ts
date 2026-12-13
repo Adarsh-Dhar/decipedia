@@ -71,9 +71,19 @@ export const topicDetailSchema = z.object({ topic: topicSchema, relatedTopics: z
 export const contributorReputationSchema = z.object({
   verifiedArticles: z.number().int().nonnegative(),
   verifiedRevisions: z.number().int().nonnegative(),
-  acceptedReviews: z.number().int().nonnegative(),
+  reviewsReceived: z.number().int().nonnegative(),
+  approvalsGiven: z.number().int().nonnegative(),
   reviewsGiven: z.number().int().nonnegative(),
+  consensusMatches: z.number().int().nonnegative(),
   discussionContributions: z.number().int().nonnegative(),
+  score: z.number(),
+  scoreBreakdown: z.object({
+    verifiedArticles: z.number().int().nonnegative(),
+    reviewsReceived: z.number().int().nonnegative(),
+    approvalsGiven: z.number().int().nonnegative(),
+    discussionContributions: z.number().int().nonnegative(),
+    decayHalfLifeDays: z.number().int().positive(),
+  }).strict(),
 }).strict()
 export const contributorSchema = z.object({
   username: z.string(),
@@ -105,6 +115,7 @@ export const revisionSchema = z.object({
   number: z.number().int().positive(),
   author: z.string(),
   authorUsername: nullableString,
+  authorWalletAddress: nullableString.optional(),
   createdAt: z.string().datetime({ offset: true }),
   summary: z.string(),
   contentHash: z.string(),
@@ -156,14 +167,108 @@ export const accountDraftSchema = z.object({
 export const accountDraftListSchema = z.object({ items: z.array(accountDraftSchema) }).strict()
 export const accountDraftResponseSchema = z.object({ draft: accountDraftSchema }).strict()
 export const accountDraftDeleteSchema = z.object({ deleted: z.boolean() }).strict()
-export const bookmarkListSchema = z.object({ items: z.array(z.string()) }).strict()
+export const bookmarkArticleSchema = z.object({
+  slug: z.string(),
+  title: z.string(),
+  summary: z.string(),
+  topic: z.string(),
+  topicSlug: nullableString,
+  status: z.string(),
+  updatedAt: nullableString,
+}).strict()
+export const bookmarkItemSchema = z.object({
+  articleSlug: z.string(),
+  collectionId: nullableString,
+  collectionName: nullableString,
+  readAt: nullableString,
+  progress: z.number().int().min(0).max(100).nullable(),
+  savedAt: nullableString,
+  article: bookmarkArticleSchema.nullable(),
+}).strict()
+export const bookmarkListSchema = z.object({ items: z.array(bookmarkItemSchema) }).strict()
 export const bookmarkResponseSchema = z.object({ articleSlug: z.string(), saved: z.boolean() }).strict()
+export const bookmarkUpdateResponseSchema = z.object({ articleSlug: z.string(), updated: z.boolean() }).strict()
+export const bookmarkExportSchema = z.object({
+  exportedAt: z.string(),
+  items: z.array(bookmarkItemSchema),
+}).strict()
+export const bookmarkCollectionSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string(),
+  shareToken: nullableString,
+  shared: z.boolean(),
+  articleCount: z.number().int().nonnegative(),
+  createdAt: nullableString,
+  updatedAt: nullableString,
+}).strict()
+export const bookmarkCollectionListSchema = z.object({ items: z.array(bookmarkCollectionSchema) }).strict()
+export const bookmarkCollectionResponseSchema = z.object({ collection: bookmarkCollectionSchema }).strict()
+export const sharedBookmarkCollectionSchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  sharedAt: nullableString,
+  items: z.array(bookmarkItemSchema),
+}).strict()
+export const topicFollowSchema = z.object({
+  topicId: z.string(),
+  topicSlug: z.string(),
+  topicName: z.string(),
+  followedAt: nullableString,
+}).strict()
+export const topicFollowListSchema = z.object({ items: z.array(topicFollowSchema) }).strict()
+export const topicFollowResponseSchema = z.object({ topicSlug: z.string(), following: z.boolean() }).strict()
+// Source-health enums live here (before first use) and are reused by the
+// dedicated source-check schemas further below.
+export const sourceStatusSchema = z.enum(['pending', 'reachable', 'redirected', 'broken', 'blocked', 'unauthorized', 'forbidden', 'rate_limited', 'soft_404', 'paywall'])
+export const sourceSummarySchema = z.object({
+  total: z.number().int().nonnegative(),
+  healthy: z.number().int().nonnegative().optional(),
+  unhealthy: z.number().int().nonnegative().optional(),
+  duplicates: z.number().int().nonnegative().optional(),
+}).catchall(z.number().int().nonnegative())
+export const draftReferenceCheckSchema = z.object({
+  draftId: z.string(),
+  items: z.array(z.object({
+    url: z.string(),
+    status: sourceStatusSchema,
+    httpStatus: z.number().int().nullable(),
+    finalUrl: z.string().nullable(),
+    errorCode: nullableString,
+  }).strict()),
+  summary: sourceSummarySchema,
+}).strict()
+export const articleRecheckResponseSchema = z.object({
+  articleSlug: z.string(),
+  checked: z.number().int().nonnegative(),
+  summary: sourceSummarySchema,
+}).strict()
+export const contributorExpertiseSchema = z.object({
+  contributor: z.object({ username: z.string(), name: z.string() }).strict(),
+  items: z.array(z.object({
+    topic: z.string(),
+    topicSlug: z.string(),
+    articles: z.number().int().nonnegative(),
+    revisions: z.number().int().nonnegative(),
+    verifiedArticles: z.number().int().nonnegative(),
+    reviewsReceived: z.number().int().nonnegative(),
+  }).strict()),
+}).strict()
+export const articleProvenanceSchema = z.looseObject({
+  articleSlug: z.string(),
+  contentHashVersion: z.string(),
+  generatedAt: z.string(),
+  revisionCount: z.number().int().nonnegative(),
+  chain: z.object({ intact: z.boolean(), firstBreakAtRevision: z.number().int().nullable() }).strict(),
+  revisions: z.array(z.looseObject({})),
+})
 export const preferencesSchema = z.object({
   theme: z.enum(['light', 'dark', 'system']),
   notifyArticleUpdates: z.boolean().optional(),
   notifyReviewActivity: z.boolean().optional(),
   notifyDiscussionReplies: z.boolean().optional(),
   notifyFollowedTopics: z.boolean().optional(),
+  notifySourceHealth: z.boolean().optional(),
 }).strict()
 export const profileResponseSchema = z.object({ contributor: contributorSchema.nullable() }).strict()
 export const profileUpdateResponseSchema = z.object({ contributor: contributorSchema }).strict()
@@ -216,18 +321,31 @@ export const reviewSubmitResponseSchema = z.object({
 
 // --- Source health ---------------------------------------------------------
 
-export const sourceStatusSchema = z.enum(['pending', 'reachable', 'redirected', 'broken', 'blocked'])
 export const sourceCheckSchema = z.object({
-  url: httpUrl,
-  revisionId: z.string(),
+  url: z.string(),
+  revisionId: z.string().optional(),
   revisionNumber: z.number().int().positive().nullable().optional(),
   status: sourceStatusSchema,
   httpStatus: z.number().int().nullable(),
-  finalUrl: httpUrl.nullable(),
+  finalUrl: z.string().nullable(),
   checkedAt: z.string().datetime({ offset: true }).nullable(),
   errorCode: nullableString,
+  identifierType: z.enum(['doi', 'isbn']).nullable().optional(),
+  identifier: nullableString.optional(),
+  title: nullableString.optional(),
+  publisher: nullableString.optional(),
+  publishedDate: nullableString.optional(),
+  contentChanged: z.boolean().optional(),
+  soft404: z.boolean().optional(),
+  paywall: z.boolean().optional(),
 }).strict()
 export const articleSourcesResponseSchema = z.object({
+  articleSlug: z.string(),
+  revisionId: z.string().optional(),
+  items: z.array(sourceCheckSchema),
+  summary: sourceSummarySchema.optional(),
+}).strict()
+export const articleSourceHistoryResponseSchema = z.object({
   articleSlug: z.string(),
   items: z.array(sourceCheckSchema),
 }).strict()
@@ -392,6 +510,7 @@ export type ApiReview = z.infer<typeof reviewSchema>
 export type ApiArticleReviews = z.infer<typeof articleReviewsResponseSchema>
 export type ApiSourceCheck = z.infer<typeof sourceCheckSchema>
 export type ApiArticleSources = z.infer<typeof articleSourcesResponseSchema>
+export type ApiSourceHistoryResponse = z.infer<typeof articleSourceHistoryResponseSchema>
 export type ApiDiscussion = z.infer<typeof discussionSchema>
 export type ApiModerationReport = z.infer<typeof moderationReportSchema>
 export type ApiArticleRelation = z.infer<typeof articleRelationSchema>

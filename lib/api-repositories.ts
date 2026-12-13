@@ -46,6 +46,18 @@ import {
   searchResponseSchema,
   topicDetailSchema,
   topicPageSchema,
+  articleProvenanceSchema,
+  articleRecheckResponseSchema,
+  articleSourceHistoryResponseSchema,
+  bookmarkCollectionListSchema,
+  bookmarkCollectionResponseSchema,
+  bookmarkExportSchema,
+  bookmarkUpdateResponseSchema,
+  contributorExpertiseSchema,
+  draftReferenceCheckSchema,
+  sharedBookmarkCollectionSchema,
+  topicFollowListSchema,
+  topicFollowResponseSchema,
   type ApiActivityEvent,
   type ApiArticle,
   type ApiArticleRelation,
@@ -92,7 +104,12 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
         catch (error) { if (isNotFound(error)) return undefined; throw error }
       },
       reviews: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/reviews`, articleReviewsResponseSchema, signal),
-      sources: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/sources`, articleSourcesResponseSchema, signal),
+      sources: (slug: string, options: { revision?: string; signal?: AbortSignal } = {}) =>
+        get(`articles/${pathSegment(slug)}/sources${queryString({ revision: options.revision })}`, articleSourcesResponseSchema, options.signal),
+      sourcesHistory: (slug: string, signal?: AbortSignal) =>
+        get(`articles/${pathSegment(slug)}/sources/history`, articleSourceHistoryResponseSchema, signal),
+      provenance: (slug: string, signal?: AbortSignal) =>
+        get(`articles/${pathSegment(slug)}/provenance`, articleProvenanceSchema, signal),
       discussions: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/discussions`, discussionListResponseSchema, signal),
       relations: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/relations`, articleRelationsResponseSchema, signal),
     },
@@ -108,7 +125,7 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
       articles: (slug: string, query: ApiListQuery & { sort?: ApiArticleQuery['sort'] } = {}, signal?: AbortSignal): Promise<ApiPage<ApiArticleSummary>> => get(`topics/${pathSegment(slug)}/articles${queryString({ sort: query.sort, cursor: query.cursor, limit: query.limit })}`, articlePageSchema, signal),
     },
     contributors: {
-      list: (query: ApiListQuery & { query?: string; sort?: 'articles' | 'revisions' | 'contributions' | 'recent' | 'verified' | 'acceptedReviews' | 'reviewsGiven' } = {}, signal?: AbortSignal): Promise<ApiPage<ApiContributor>> => get(`contributors${queryString({ q: query.query, sort: query.sort, cursor: query.cursor, limit: query.limit })}`, contributorPageSchema, signal),
+      list: (query: ApiListQuery & { query?: string; sort?: 'articles' | 'revisions' | 'contributions' | 'recent' | 'verified' | 'reputation' | 'discussion' | 'approvalsGiven' | 'reviewsReceived' | 'reviewsGiven' } = {}, signal?: AbortSignal): Promise<ApiPage<ApiContributor>> => get(`contributors${queryString({ q: query.query, sort: query.sort, cursor: query.cursor, limit: query.limit })}`, contributorPageSchema, signal),
       async get(username: string, signal?: AbortSignal): Promise<{ contributor: ApiContributor; recentArticles?: ApiArticleSummary[] } | undefined> {
         try { return await get(`contributors/${pathSegment(username)}`, contributorDetailSchema, signal) }
         catch (error) { if (isNotFound(error)) return undefined; throw error }
@@ -116,6 +133,11 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
       byWallet: (address: string, signal?: AbortSignal): Promise<{ contributor: ApiContributor; recentArticles?: ApiArticleSummary[] }> => get(`contributors/by-wallet/${pathSegment(address)}`, contributorDetailSchema, signal),
       articles: (username: string, query: ApiListQuery = {}, signal?: AbortSignal): Promise<ApiPage<ApiArticleSummary>> => get(`contributors/${pathSegment(username)}/articles${queryString(query)}`, articlePageSchema, signal),
       activity: (username: string, query: ApiListQuery = {}, signal?: AbortSignal): Promise<ApiPage<ApiActivityEvent>> => get(`contributors/${pathSegment(username)}/activity${queryString(query)}`, activityPageSchema, signal),
+      expertise: (username: string, signal?: AbortSignal) => get(`contributors/${pathSegment(username)}/expertise`, contributorExpertiseSchema, signal),
+    },
+    shared: {
+      bookmarkCollection: (token: string, signal?: AbortSignal) =>
+        get(`shared/bookmark-collections/${pathSegment(token)}`, sharedBookmarkCollectionSchema, signal),
     },
     revisions: {
       list: (slug: string, query: ApiListQuery = {}, signal?: AbortSignal): Promise<ApiPage<ApiRevision>> => get(`articles/${pathSegment(slug)}/revisions${queryString(query)}`, revisionPageSchema, signal),
@@ -159,12 +181,29 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
       deleteDraft: (draftId: string, signal?: AbortSignal) =>
         del(`me/drafts/${pathSegment(draftId)}`, accountDraftDeleteSchema, signal),
       bookmarks: (signal?: AbortSignal) => get('me/bookmarks', bookmarkListSchema, signal),
-      addBookmark: (articleSlug: string, signal?: AbortSignal) =>
-        put('me/bookmarks', bookmarkResponseSchema, { articleSlug }, signal),
+      exportBookmarks: (signal?: AbortSignal) => get('me/bookmarks/export', bookmarkExportSchema, signal),
+      addBookmark: (articleSlug: string, options: { collectionId?: string; signal?: AbortSignal } = {}) =>
+        put('me/bookmarks', bookmarkResponseSchema, { articleSlug, collectionId: options.collectionId }, options.signal),
+      updateBookmark: (articleSlug: string, input: { collectionId?: string | null; read?: boolean; progress?: number }, signal?: AbortSignal) =>
+        patch(`me/bookmarks/${pathSegment(articleSlug)}`, bookmarkUpdateResponseSchema, input, signal),
       removeBookmark: (articleSlug: string, signal?: AbortSignal) =>
         del(`me/bookmarks/${pathSegment(articleSlug)}`, bookmarkResponseSchema, signal),
+      bookmarkCollections: (signal?: AbortSignal) => get('me/bookmark-collections', bookmarkCollectionListSchema, signal),
+      createBookmarkCollection: (input: { name: string; description?: string; shared?: boolean }, signal?: AbortSignal) =>
+        post('me/bookmark-collections', bookmarkCollectionResponseSchema, input, signal),
+      updateBookmarkCollection: (collectionId: string, input: { name?: string; description?: string; shared?: boolean }, signal?: AbortSignal) =>
+        patch(`me/bookmark-collections/${pathSegment(collectionId)}`, bookmarkCollectionResponseSchema, input, signal),
+      deleteBookmarkCollection: (collectionId: string, signal?: AbortSignal) =>
+        del(`me/bookmark-collections/${pathSegment(collectionId)}`, z.object({ deleted: z.boolean() }).strict(), signal),
+      topicFollows: (signal?: AbortSignal) => get('me/followed-topics', topicFollowListSchema, signal),
+      followTopic: (topicSlug: string, following: boolean, signal?: AbortSignal) =>
+        put(`me/followed-topics/${pathSegment(topicSlug)}`, topicFollowResponseSchema, { following }, signal),
+      checkDraftReferences: (draftId: string, signal?: AbortSignal) =>
+        post(`me/drafts/${pathSegment(draftId)}/check-references`, draftReferenceCheckSchema, {}, signal),
+      recheckArticleSources: (slug: string, signal?: AbortSignal) =>
+        post(`me/articles/${pathSegment(slug)}/sources/recheck`, articleRecheckResponseSchema, {}, signal),
       preferences: async (signal?: AbortSignal) => get('me/preferences', preferencesSchema, signal),
-      setPreferences: (input: { theme: 'light' | 'dark' | 'system'; notifyArticleUpdates?: boolean; notifyReviewActivity?: boolean; notifyDiscussionReplies?: boolean; notifyFollowedTopics?: boolean }, signal?: AbortSignal) =>
+      setPreferences: (input: { theme: 'light' | 'dark' | 'system'; notifyArticleUpdates?: boolean; notifyReviewActivity?: boolean; notifyDiscussionReplies?: boolean; notifyFollowedTopics?: boolean; notifySourceHealth?: boolean }, signal?: AbortSignal) =>
         put('me/preferences', preferencesSchema, input, signal),
       reviewRequests: (signal?: AbortSignal): Promise<{ items: ApiReviewRequest[] }> => get('me/review-requests', z.object({ items: z.array(reviewRequestSchema) }).strict(), signal),
       requestReview: (slug: string, signal?: AbortSignal) =>

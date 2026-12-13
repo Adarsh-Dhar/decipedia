@@ -199,6 +199,8 @@ export function requestOnce(target, method, { maxBodyBytes = MAX_BODY_BYTES } = 
   if (method === 'GET') headers.range = 'bytes=0-1023'
 
   return new Promise((resolve, reject) => {
+    const chunks = []
+    let received = 0
     const req = transport({
       protocol: parsed.protocol,
       hostname,
@@ -209,16 +211,21 @@ export function requestOnce(target, method, { maxBodyBytes = MAX_BODY_BYTES } = 
       lookup: pinnedLookup(addresses),
       servername: parsed.protocol === 'https:' ? hostname : undefined,
     }, (res) => {
-      let received = 0
       res.on('data', (chunk) => {
         received += chunk.length
+        if (received <= maxBodyBytes) chunks.push(chunk)
         if (received > maxBodyBytes) {
           res.destroy()
         }
       })
-      res.on('end', () => resolve({ status: res.statusCode || 0, headers: res.headers }))
+      const done = () => resolve({
+        status: res.statusCode || 0,
+        headers: res.headers,
+        body: Buffer.concat(chunks).toString('utf8'),
+      })
+      res.on('end', done)
       res.on('error', reject)
-      res.on('close', () => resolve({ status: res.statusCode || 0, headers: res.headers }))
+      res.on('close', done)
     })
     req.setTimeout(TIMEOUT_MS, () => req.destroy(Object.assign(new Error('The request timed out.'), { name: 'TimeoutError' })))
     req.on('error', reject)
@@ -252,29 +259,158 @@ export async function checkUrl(rawUrl, { requestImpl = requestOnce, lookupImpl =
       if (response.status >= 300 && response.status < 400) {
         const location = headerValue(response.headers, 'location')
         if (!location) {
-          return { status: 'broken', httpStatus: response.status, finalUrl: null, errorCode: 'redirect_without_location' }
+          return { status: 'broken', httpStatus: response.status, finalUrl: null, errorCode: 'redirect_without_location', details: {} }
         }
         current = new URL(location, target.url).href
         continue
       }
-      return classify(response.status, startUrl, target.url.href)
+      return classify(response, startUrl, target.url.href)
     }
-    return { status: 'broken', httpStatus: null, finalUrl: null, errorCode: 'too_many_redirects' }
+    return { status: 'broken', httpStatus: null, finalUrl: null, errorCode: 'too_many_redirects', details: {} }
   } catch (error) {
     const code = error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'timeout'
       : /not allowed|could not be resolved|Only http/.test(error?.message || '') ? 'blocked'
       : 'network_error'
-    return { status: code === 'blocked' ? 'blocked' : 'broken', httpStatus: null, finalUrl: null, errorCode: code }
+    return { status: code === 'blocked' ? 'blocked' : 'broken', httpStatus: null, finalUrl: null, errorCode: code, details: {} }
   }
 }
 
-function classify(status, startUrl, finalUrl) {
+// Content-level checks run only when a response body was actually fetched
+// (the GET fallback after a rejected HEAD). HEAD-only successes cannot be
+// sniffed, so they stay 'reachable'/'redirected'.
+const SOFT_404_PATTERNS = [
+  /<title[^>]*>[^<]*\b(404|page not found|not found)\b/i,
+  /\b(page|article|post|document)\s+(could not|cannot|can not)\s+be found\b/i,
+  /\bthe page you (are|were) looking for\b[^.]{0,80}\b(not found|does not exist|unavailable)\b/i,
+]
+const PAYWALL_PATTERNS = [
+  /\b(subscribe|subscription)\s+to\s+(continue|read|view|access|unlock)\b/i,
+  /\b(this|the)\s+(article|story|content|page)\s+is\s+(for\s+subscribers|behind\s+(a\s+)?paywall|premium)\b/i,
+  /\byou'?ve\s+(reached|hit)\s+your\s+(free\s+)?(article\s+)?limit\b/i,
+]
+
+function sniffBody(body) {
+  if (!body) return { soft404: false, paywall: false }
+  const head = body.slice(0, 16 * 1024)
+  return {
+    soft404: SOFT_404_PATTERNS.some((pattern) => pattern.test(head)),
+    paywall: PAYWALL_PATTERNS.some((pattern) => pattern.test(head)),
+  }
+}
+
+function responseDetails(response) {
+  const etag = headerValue(response.headers, 'etag')
+  const lastModified = headerValue(response.headers, 'last-modified')
+  const sniffed = sniffBody(response.body)
+  return {
+    ...(etag ? { etag: String(etag).slice(0, 300) } : {}),
+    ...(lastModified ? { lastModified: String(lastModified).slice(0, 100) } : {}),
+    ...(sniffed.soft404 ? { soft404: true } : {}),
+    ...(sniffed.paywall ? { paywall: true } : {}),
+  }
+}
+
+function classify(response, startUrl, finalUrl) {
   const redirected = finalUrl !== startUrl
-  if (status >= 200 && status < 300) {
-    return { status: redirected ? 'redirected' : 'reachable', httpStatus: status, finalUrl: redirected ? finalUrl : null, errorCode: null }
+  const details = responseDetails(response)
+  if (response.status >= 200 && response.status < 300) {
+    if (details.soft404) {
+      return { status: 'soft_404', httpStatus: response.status, finalUrl: null, errorCode: 'soft_404', details }
+    }
+    if (details.paywall) {
+      return { status: 'paywall', httpStatus: response.status, finalUrl: null, errorCode: 'paywall', details }
+    }
+    return { status: redirected ? 'redirected' : 'reachable', httpStatus: response.status, finalUrl: redirected ? finalUrl : null, errorCode: null, details }
   }
-  if (status === 401 || status === 403 || status === 429) {
-    return { status: 'blocked', httpStatus: status, finalUrl: null, errorCode: `http_${status}` }
+  // Auth/rate failures get their own buckets instead of one ambiguous
+  // "blocked" status.
+  if (response.status === 401) {
+    return { status: 'unauthorized', httpStatus: response.status, finalUrl: null, errorCode: 'http_401', details }
   }
-  return { status: 'broken', httpStatus: status, finalUrl: null, errorCode: `http_${status}` }
+  if (response.status === 403) {
+    return { status: 'forbidden', httpStatus: response.status, finalUrl: null, errorCode: 'http_403', details }
+  }
+  if (response.status === 429) {
+    return { status: 'rate_limited', httpStatus: response.status, finalUrl: null, errorCode: 'http_429', details }
+  }
+  return { status: 'broken', httpStatus: response.status, finalUrl: null, errorCode: `http_${response.status}`, details }
+}
+
+// --- Reference identifiers -------------------------------------------------
+//
+// References are stored as plain strings (often URLs). DOI and ISBN
+// identifiers are extracted so the checker can resolve canonical metadata
+// and deduplicate the same work cited through different links.
+
+const ISBN_CLEAN = /[^0-9Xx]/g
+
+// Normalizes an ISBN-10/13 to its canonical hyphenless form (uppercase X).
+// Returns null when the check digit is invalid.
+export function normalizeIsbn(raw) {
+  const cleaned = String(raw || '').replace(ISBN_CLEAN, '').toUpperCase()
+  if (cleaned.length === 10) {
+    let sum = 0
+    for (let i = 0; i < 9; i += 1) sum += (10 - i) * (cleaned.charCodeAt(i) - 48)
+    const check = (11 - (sum % 11)) % 11
+    const expected = cleaned[9] === 'X' ? 10 : cleaned.charCodeAt(9) - 48
+    if (check !== expected) return null
+    return cleaned
+  }
+  if (cleaned.length === 13) {
+    let sum = 0
+    for (let i = 0; i < 12; i += 1) sum += (i % 2 === 0 ? 1 : 3) * (cleaned.charCodeAt(i) - 48)
+    if ((10 - (sum % 10)) % 10 !== cleaned.charCodeAt(12) - 48) return null
+    return cleaned
+  }
+  return null
+}
+
+// Extracts a scholarly identifier from a reference string. Handles `doi:`,
+// doi.org/dx.doi.org URLs, bare "doi:10.x" text and explicit `isbn:` /
+// isbn.org forms. Returns { type: 'doi'|'isbn', value } or null.
+export function extractReferenceIdentifier(reference) {
+  const text = String(reference || '').trim()
+  if (!text) return null
+
+  const doiMatch = text.match(/^doi:\s*(10\.\d{4,9}\/\S+)$/i)
+    || text.match(/^(?:https?:\/\/)?(?:dx\.)?doi\.org\/(10\.\d{4,9}\/\S+)$/i)
+    || text.match(/^(10\.\d{4,9}\/\S+)$/)
+  if (doiMatch) {
+    const value = decodeURIComponent(doiMatch[1]).replace(/[.,;)\]]+$/, '')
+    return { type: 'doi', value: value.toLowerCase() }
+  }
+
+  const isbnMatch = text.match(/^isbn:\s*(\S+)$/i)
+    || text.match(/^(?:https?:\/\/)?(?:www\.)?isbn\.org\/(?:isbn\/)?(\S+)$/i)
+  if (isbnMatch) {
+    const value = normalizeIsbn(isbnMatch[1])
+    if (value) return { type: 'isbn', value }
+  }
+  return null
+}
+
+// Canonical dedupe key for a reference: scholarly identifiers collapse to
+// `id:type:value` so the same DOI cited via doi.org, dx.doi.org and `doi:`
+// forms counts once; plain URLs normalize scheme/host case, drop the
+// fragment and common tracking parameters, and remove a trailing slash.
+export function normalizeReferenceKey(reference) {
+  const identifier = extractReferenceIdentifier(reference)
+  if (identifier) return `id:${identifier.type}:${identifier.value}`
+  const text = String(reference || '').trim()
+  try {
+    const url = new URL(text)
+    if (url.protocol === 'http:' || url.protocol === 'https:') {
+      url.protocol = url.protocol.toLowerCase()
+      url.hostname = url.hostname.toLowerCase()
+      url.hash = ''
+      for (const key of [...url.searchParams.keys()]) {
+        if (/^(utm_|fbclid$|gclid$|mc_cid$|mc_eid$|ref$|ref_src$)/i.test(key)) url.searchParams.delete(key)
+      }
+      url.pathname = url.pathname.replace(/\/+$/, '') || '/'
+      return url.href
+    }
+  } catch {
+    // Not a URL — fall through to trimmed text.
+  }
+  return text.toLowerCase().replace(/\s+/g, ' ')
 }

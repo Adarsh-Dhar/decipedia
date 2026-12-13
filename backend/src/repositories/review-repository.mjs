@@ -128,6 +128,16 @@ export async function getContributorReview(db, requestId, reviewerContributorId)
   return result.rows[0] || null
 }
 
+export async function countRecentReviewsByContributor(db, contributorId, { hours = 24 } = {}) {
+  const result = await db.query(
+    `select count(*)::int as count from content.article_reviews
+      where reviewer_contributor_id = $1::uuid
+        and created_at > now() - ($2 || ' hours')::interval`,
+    [contributorId, String(hours)],
+  )
+  return result.rows[0]?.count || 0
+}
+
 export async function insertReview(db, { requestId, reviewerContributorId, verdict, summary }) {
   const result = await db.query(
     `insert into content.article_reviews (request_id, reviewer_contributor_id, verdict, summary)
