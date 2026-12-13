@@ -201,7 +201,9 @@ export function createDiscussionService(db, { notify } = {}) {
     },
 
     // Moderator: hide a visible discussion or restore a hidden one. Every
-    // action is appended to the moderation log with the actor identity.
+    // action is appended to the moderation log with the actor identity. The
+    // visibility change and the audit insert commit together: if either
+    // fails, both roll back.
     async moderateDiscussion(ownerAddress, rawId, input) {
       await requireModerator(ownerAddress)
       if (!UUID_PATTERN.test(rawId)) throw notFound('The requested discussion does not exist.')
@@ -211,10 +213,8 @@ export function createDiscussionService(db, { notify } = {}) {
       if (!discussion) throw notFound('The requested discussion does not exist.')
       if (discussion.status === 'deleted') throw conflict('A deleted discussion cannot be moderated.')
 
-      const status = action === 'hide' ? 'hidden' : 'visible'
-      const updated = await setDiscussionModerationStatus(db, { id: discussion.id, status })
-      if (!updated) throw conflict(`This discussion is already ${status === 'hidden' ? 'hidden' : 'visible'}.`)
-
+      // Validate the optional report before any mutation so a bad reportId
+      // cannot leave the discussion hidden without an audit record.
       let reportId = null
       if (typeof input?.reportId === 'string' && input.reportId) {
         if (!UUID_PATTERN.test(input.reportId)) throw badRequest('reportId is invalid.')
@@ -222,13 +222,22 @@ export function createDiscussionService(db, { notify } = {}) {
         if (!report || report.discussionId !== discussion.id) throw notFound('The requested report does not exist.')
         reportId = report.id
       }
-      await insertModerationAction(db, {
-        discussionId: discussion.id,
-        reportId,
-        action: status === 'hidden' ? 'hidden' : 'restored',
-        actorAddress: ownerAddress,
+
+      const status = action === 'hide' ? 'hidden' : 'visible'
+      const run = typeof db.withTransaction === 'function'
+        ? db.withTransaction
+        : async (callback) => callback(db)
+      return run(async (client) => {
+        const updated = await setDiscussionModerationStatus(client, { id: discussion.id, status })
+        if (!updated) throw conflict(`This discussion is already ${status === 'hidden' ? 'hidden' : 'visible'}.`)
+        await insertModerationAction(client, {
+          discussionId: discussion.id,
+          reportId,
+          action: status === 'hidden' ? 'hidden' : 'restored',
+          actorAddress: ownerAddress,
+        })
+        return { discussion: { id: discussion.id, status } }
       })
-      return { discussion: { id: discussion.id, status } }
     },
 
     // Moderator: mark an open report resolved.

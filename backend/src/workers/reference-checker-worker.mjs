@@ -79,21 +79,44 @@ async function runPass() {
   return { checked: outcomes.length }
 }
 
+let running = false
+let stopped = false
+
+async function tick() {
+  if (running || stopped) return
+  running = true
+  try {
+    await runPass()
+  } catch (error) {
+    console.error('reference-checker pass failed:', error)
+  } finally {
+    running = false
+  }
+}
+
 async function main() {
   if (once) {
     await runPass()
     await pool.end()
     return
   }
-  for (;;) {
-    try {
-      await runPass()
-    } catch (error) {
-      console.error('reference-checker pass failed:', error)
-    }
-    await new Promise((resolve) => setTimeout(resolve, intervalMs))
-  }
+  console.log(`reference-checker: polling every ${intervalMs}ms (batch=${batchSize}, concurrency=${concurrency})`)
+  await tick()
+  const timer = setInterval(tick, intervalMs)
+  // Keep the process alive for the interval loop; shutdown clears the timer
+  // and drains the pool so SIGTERM exits cleanly under process managers.
+  await new Promise(() => {})
+  clearInterval(timer)
 }
+
+async function shutdown() {
+  stopped = true
+  await pool.end().catch(() => undefined)
+  process.exit(0)
+}
+
+process.on('SIGINT', shutdown)
+process.on('SIGTERM', shutdown)
 
 main().catch(async (error) => {
   console.error('reference-checker failed:', error)

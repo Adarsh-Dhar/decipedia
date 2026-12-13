@@ -147,14 +147,20 @@ suite('notification preference flags (requires DECIPEDIA_TEST_DATABASE_URL)', ()
     const sent = []
     const reviews = createReviewService(pool, { notify: async (params) => sent.push(params) })
 
+    // Only the revision author may open a review request.
+    await assert.rejects(
+      () => reviews.requestReview(REQUESTER, 'ntf-review-article'),
+      (error) => error.status === 403,
+    )
+
     // Default (no preference row): the requester is notified.
-    const request = await reviews.requestReview(REQUESTER, 'ntf-review-article')
+    const request = await reviews.requestReview(AUTHOR, 'ntf-review-article')
     await reviews.submitReview(REVIEWER, request.request.id, { verdict: 'approved', summary: 'Looks good.' })
     assert.equal(sent.length, 1)
-    assert.equal(sent[0].recipientAddress, REQUESTER)
+    assert.equal(sent[0].recipientAddress, AUTHOR)
 
     // Opt out: a second request on a fresh article produces no notification.
-    await setPreference(REQUESTER, 'notify_review_activity', false)
+    await setPreference(AUTHOR, 'notify_review_activity', false)
     const client = await pool.connect()
     try {
       const snapshot = {
@@ -177,7 +183,7 @@ suite('notification preference flags (requires DECIPEDIA_TEST_DATABASE_URL)', ()
     } finally {
       client.release()
     }
-    const second = await reviews.requestReview(REQUESTER, 'ntf-review-article-2')
+    const second = await reviews.requestReview(AUTHOR, 'ntf-review-article-2')
     await reviews.submitReview(REVIEWER, second.request.id, { verdict: 'changes_requested', summary: 'Fix citations.' })
     assert.equal(sent.length, 1)
   })

@@ -238,4 +238,89 @@ suite('reference checker URL probing', () => {
     assert.equal(target.hostname, 'example.com')
     assert.deepEqual(target.addresses, [{ address: '93.184.216.34', family: 4 }])
   })
+
+  it('blocks IPv4-mapped IPv6 addresses with private IPv4 targets', async () => {
+    for (const host of [
+      '::ffff:127.0.0.1',
+      '::ffff:10.0.0.1',
+      '::ffff:192.168.1.1',
+      '::ffff:169.254.169.254',
+      // Hexadecimal group form of the same addresses.
+      '::ffff:7f00:1',
+      '::ffff:a00:1',
+      '::ffff:c0a8:101',
+    ]) {
+      await assert.rejects(
+        () => resolvePublicTarget(`http://[${host}]/`),
+        /not allowed/,
+        `expected ${host} to be blocked`,
+      )
+    }
+  })
+
+  it('blocks non-public IPv6 ranges', async () => {
+    for (const host of [
+      '::',
+      '::1',
+      'fe80::1',
+      'fe81::1',
+      'febf::ffff',
+      'fc00::1',
+      'fd12:3456::1',
+      'ff02::1',
+      'ff05::1:3',
+      '2001:db8::1',
+      '64:ff9b:1::1',
+    ]) {
+      await assert.rejects(
+        () => resolvePublicTarget(`http://[${host}]/`),
+        /not allowed/,
+        `expected ${host} to be blocked`,
+      )
+    }
+  })
+
+  it('blocks IPv4-embedded IPv6 translation forms with private targets', async () => {
+    for (const host of [
+      // NAT64 well-known prefix embedding 127.0.0.1 / 10.0.0.1.
+      '64:ff9b::7f00:1',
+      '64:ff9b::a00:1',
+      // 6to4 embedding 192.168.0.1 (c0a8:0001).
+      '2002:c0a8:1::1',
+      // Teredo client IPv4 is bitwise-NOT encoded: 10.0.0.1 -> f5ff:fffe.
+      '2001:0:4136:e378:8000:63bf:f5ff:fffe',
+      // IPv4-translated ::ffff:0:a.b.c.d form of 127.0.0.1.
+      '::ffff:0:7f00:1',
+    ]) {
+      await assert.rejects(
+        () => resolvePublicTarget(`http://[${host}]/`),
+        /not allowed/,
+        `expected ${host} to be blocked`,
+      )
+    }
+  })
+
+  it('allows public IPv6 addresses and public embedded IPv4 targets', async () => {
+    for (const host of [
+      '2606:4700:4700::1111',
+      '2001:4860:4860::8888',
+      '::ffff:8.8.8.8',
+      '::ffff:808:808',
+      '64:ff9b::808:808',
+    ]) {
+      // The URL parser normalizes IPv6 to hex groups, so assert on the
+      // resolved address family rather than the literal hostname.
+      const target = await resolvePublicTarget(`https://[${host}]/path`)
+      assert.equal(target.addresses[0].family, 6)
+    }
+  })
+
+  it('blocks IPv6 hosts that resolve to private addresses via DNS', async () => {
+    const result = await checkUrl('https://v6.example.com/', {
+      lookupImpl: async () => [{ address: 'fe80::1', family: 6 }],
+      requestImpl: async () => ({ status: 200, headers: {} }),
+    })
+    assert.equal(result.status, 'blocked')
+    assert.equal(result.errorCode, 'blocked')
+  })
 })

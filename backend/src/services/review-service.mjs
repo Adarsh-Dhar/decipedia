@@ -117,15 +117,27 @@ export function createReviewService(db, { notify } = {}) {
       if (!article) throw notFound('The requested article does not exist.')
       const contributor = requireContributor(await getContributorByOwnerAddress(db, ownerAddress))
       if (!article.revisionId) throw badRequest('This article has no published revision to review.')
+      // Author-only rule: the open review request for a revision belongs to
+      // the revision's author. An unrelated contributor must not be able to
+      // occupy the article's single open request slot.
+      if (article.authorId !== contributor.id) {
+        throw forbidden('Only the author of the current revision can request a review.')
+      }
 
       const existing = await getOpenRequestForRevision(db, article.revisionId)
       if (existing) throw conflict('A review request is already open for the current revision.')
 
-      const requestId = await createReviewRequest(db, {
-        articleId: article.id,
-        revisionId: article.revisionId,
-        requesterContributorId: contributor.id,
-      })
+      let requestId
+      try {
+        requestId = await createReviewRequest(db, {
+          articleId: article.id,
+          revisionId: article.revisionId,
+          requesterContributorId: contributor.id,
+        })
+      } catch (error) {
+        if (error?.code === '23505') throw conflict('A review request is already open for the current revision.')
+        throw error
+      }
       const request = await getReviewRequest(db, requestId)
       return { request: toRequest(request) }
     },

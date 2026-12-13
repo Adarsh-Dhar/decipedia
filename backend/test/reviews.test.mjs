@@ -33,6 +33,7 @@ const tokens = new Map([
   ['reviewer-a-token', REVIEWER_A],
   ['reviewer-b-token', REVIEWER_B],
   ['outsider-token', OUTSIDER],
+  ['ghost-token', 'rev-ghost-wallet'],
 ])
 
 async function json(path, { method = 'GET', token, body } = {}) {
@@ -143,14 +144,29 @@ suite('article reviews API (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
 
   it('rejects review requests without authentication or a contributor profile', async () => {
     assert.equal((await json('/v1/me/articles/rev-article/review-requests', { method: 'POST', body: {} })).status, 401)
-    const { status } = await json('/v1/me/articles/rev-article/review-requests', { method: 'POST', token: 'outsider-token', body: {} })
-    // outsider has a contributor profile, so the request should succeed; the
-    // author can also request (self-review is blocked at review time).
-    assert.ok([200, 201].includes(status))
+    // ghost has no contributor profile at all.
+    const noProfile = await json('/v1/me/articles/rev-article/review-requests', { method: 'POST', token: 'ghost-token', body: {} })
+    assert.equal(noProfile.status, 400)
+  })
+
+  it('enforces the author-only rule for review requests', async () => {
+    // The outsider has a contributor profile but did not author the current
+    // revision, so they cannot occupy the article's open review request.
+    const outsider = await json('/v1/me/articles/rev-article/review-requests', { method: 'POST', token: 'outsider-token', body: {} })
+    assert.equal(outsider.status, 403)
+
+    // The revision author can request a review of their own revision.
+    const author = await json('/v1/me/articles/rev-article/review-requests', { method: 'POST', token: 'author-token', body: {} })
+    assert.equal(author.status, 201)
+    assert.equal(author.body.request.status, 'open')
+
+    // A second request for the same revision conflicts.
+    const again = await json('/v1/me/articles/rev-article/review-requests', { method: 'POST', token: 'author-token', body: {} })
+    assert.equal(again.status, 409)
   })
 
   it('lets two different contributors review the same revision', async () => {
-    // Ensure an open request exists (created above by the outsider).
+    // Ensure an open request exists (created by the author above).
     const inboxA = await json('/v1/me/review-requests', { token: 'reviewer-a-token' })
     assert.equal(inboxA.status, 200)
     const request = inboxA.body.items.find((item) => item.articleSlug === 'rev-article' && item.status === 'open')
@@ -191,7 +207,7 @@ suite('article reviews API (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
   })
 
   it('creates a review notification for the requester', async () => {
-    const notices = await json('/v1/me/notifications?limit=50', { token: 'outsider-token' })
+    const notices = await json('/v1/me/notifications?limit=50', { token: 'author-token' })
     assert.equal(notices.status, 200)
     assert.ok(notices.body.items.some((item) => item.title === 'New review received'))
   })

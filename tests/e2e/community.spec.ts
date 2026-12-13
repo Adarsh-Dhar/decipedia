@@ -104,6 +104,16 @@ test.describe('community workflows', () => {
   })
 
   test('article review request and submission', async ({ browser }) => {
+    // A contributor who did not author the current revision cannot request a
+    // review or occupy the article's open review request.
+    const nonAuthorContext = await browser.newContext()
+    await fixture.login(nonAuthorContext, AUTHOR_B)
+    const nonAuthorPage = await nonAuthorContext.newPage()
+    await nonAuthorPage.goto(`/articles/${SLUG_A}/reviews`)
+    await nonAuthorPage.getByRole('button', { name: 'Request a review' }).click()
+    await expect(nonAuthorPage.getByText('Only the author of the current revision can request a review.')).toBeVisible({ timeout: 15_000 })
+    await nonAuthorContext.close()
+
     const authorContext = await browser.newContext()
     await fixture.login(authorContext, AUTHOR)
     const authorPage = await authorContext.newPage()
@@ -120,7 +130,9 @@ test.describe('community workflows', () => {
     await expect(summaryField).toBeVisible({ timeout: 15_000 })
     await summaryField.fill('E2E review: accurate and well sourced.')
     await reviewerPage.getByRole('button', { name: 'Submit review' }).click()
-    await expect(reviewerPage.getByText('E2E review: accurate and well sourced.')).toBeVisible({ timeout: 15_000 })
+    // The submitted review renders both in the request card and the review
+    // inbox card; assert on the first visible copy.
+    await expect(reviewerPage.getByText('E2E review: accurate and well sourced.').first()).toBeVisible({ timeout: 15_000 })
     await reviewerContext.close()
   })
 

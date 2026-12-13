@@ -1109,6 +1109,10 @@ paths:
       tags: [Reviews]
       operationId: requestArticleReview
       summary: Request community review of an article's current revision
+      description: >-
+        Only the author of the article's current published revision may open a
+        review request. At most one review request may be open per revision;
+        unrelated contributors cannot occupy that slot.
       security:
         - WalletSessionBearer: []
       parameters:
@@ -1127,6 +1131,12 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The caller is not the author of the article's current revision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':

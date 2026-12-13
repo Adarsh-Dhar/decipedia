@@ -15,13 +15,115 @@ function isPrivateIpv4(address) {
     || a >= 224
 }
 
+// Parses an IPv6 address (including '::' compression and an optional
+// dotted-quad IPv4 tail) into its eight 16-bit groups, or null when the
+// input is not a valid IPv6 address.
+function parseIpv6Groups(address) {
+  let input = address.toLowerCase()
+  const zoneIndex = input.indexOf('%')
+  if (zoneIndex !== -1) input = input.slice(0, zoneIndex)
+
+  // An IPv4 tail (e.g. ::ffff:192.0.2.1) occupies the last two groups.
+  const lastColon = input.lastIndexOf(':')
+  const tail = lastColon === -1 ? input : input.slice(lastColon + 1)
+  if (tail.includes('.')) {
+    const parts = tail.split('.')
+    if (parts.length !== 4) return null
+    const octets = parts.map((part) => (/^\d{1,3}$/.test(part) ? Number(part) : NaN))
+    if (octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) return null
+    const high = ((octets[0] << 8) | octets[1]).toString(16)
+    const low = ((octets[2] << 8) | octets[3]).toString(16)
+    input = `${input.slice(0, lastColon + 1)}${high}:${low}`
+  }
+
+  const separator = input.indexOf('::')
+  const toGroups = (section) => {
+    if (section === '') return []
+    const groups = []
+    for (const part of section.split(':')) {
+      if (!/^[0-9a-f]{1,4}$/.test(part)) return null
+      groups.push(parseInt(part, 16))
+    }
+    return groups
+  }
+
+  if (separator === -1) {
+    const groups = toGroups(input)
+    return groups && groups.length === 8 ? groups : null
+  }
+  if (input.indexOf('::', separator + 2) !== -1) return null
+  const head = toGroups(input.slice(0, separator))
+  const rest = toGroups(input.slice(separator + 2))
+  if (!head || !rest) return null
+  const missing = 8 - head.length - rest.length
+  if (missing < 1) return null
+  return [...head, ...Array(missing).fill(0), ...rest]
+}
+
+function ipv6Bytes(groups) {
+  const bytes = new Uint8Array(16)
+  groups.forEach((group, index) => {
+    bytes[index * 2] = group >> 8
+    bytes[index * 2 + 1] = group & 0xff
+  })
+  return bytes
+}
+
+function isZeroRange(bytes, from, to) {
+  for (let index = from; index < to; index += 1) {
+    if (bytes[index] !== 0) return false
+  }
+  return true
+}
+
+function embeddedIpv4(bytes, offset) {
+  return `${bytes[offset]}.${bytes[offset + 1]}.${bytes[offset + 2]}.${bytes[offset + 3]}`
+}
+
 function isPrivateIpv6(address) {
-  const normalized = address.toLowerCase()
-  if (normalized === '::1' || normalized === '::') return true
-  if (normalized.startsWith('fe80:') || normalized.startsWith('fc') || normalized.startsWith('fd')) return true
-  // IPv4-mapped IPv6 (::ffff:a.b.c.d)
-  const mapped = normalized.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/)
-  if (mapped) return isPrivateIpv4(mapped[1])
+  const groups = parseIpv6Groups(address)
+  if (!groups) return true
+  const bytes = ipv6Bytes(groups)
+
+  // Unspecified (::) and loopback (::1).
+  if (isZeroRange(bytes, 0, 16)) return true
+  if (isZeroRange(bytes, 0, 15) && bytes[15] === 1) return true
+
+  // IPv4-mapped ::ffff:a.b.c.d — including the hexadecimal group form
+  // (::ffff:7f00:1) because the parser normalizes both to the same bytes.
+  if (isZeroRange(bytes, 0, 10) && bytes[10] === 0xff && bytes[11] === 0xff) {
+    return isPrivateIpv4(embeddedIpv4(bytes, 12))
+  }
+  // IPv4-translated ::ffff:0:a.b.c.d.
+  if (isZeroRange(bytes, 0, 8) && bytes[8] === 0xff && bytes[9] === 0xff && bytes[10] === 0 && bytes[11] === 0) {
+    return isPrivateIpv4(embeddedIpv4(bytes, 12))
+  }
+  // Deprecated IPv4-compatible ::a.b.c.d (:: and ::1 handled above).
+  if (isZeroRange(bytes, 0, 12)) return isPrivateIpv4(embeddedIpv4(bytes, 12))
+  // NAT64 well-known prefix 64:ff9b::/96 embeds the IPv4 in the last 32 bits.
+  if (bytes[0] === 0x00 && bytes[1] === 0x64 && bytes[2] === 0xff && bytes[3] === 0x9b && isZeroRange(bytes, 4, 12)) {
+    return isPrivateIpv4(embeddedIpv4(bytes, 12))
+  }
+  // NAT64 local-use prefix 64:ff9b:1::/48 is not globally routable.
+  if (bytes[0] === 0x00 && bytes[1] === 0x64 && bytes[2] === 0xff && bytes[3] === 0x9b
+    && bytes[4] === 0x00 && bytes[5] === 0x01) {
+    return true
+  }
+  // 6to4 2002::/16 embeds the relay IPv4 in bytes 2-5.
+  if (bytes[0] === 0x20 && bytes[1] === 0x02) return isPrivateIpv4(embeddedIpv4(bytes, 2))
+  // Teredo 2001:0000::/32 obfuscates the client IPv4 (bitwise NOT) in the
+  // last 32 bits.
+  if (bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0x00 && bytes[3] === 0x00) {
+    return isPrivateIpv4([bytes[12] ^ 0xff, bytes[13] ^ 0xff, bytes[14] ^ 0xff, bytes[15] ^ 0xff].join('.'))
+  }
+  // Link-local fe80::/10.
+  if (bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0x80) return true
+  // Unique-local fc00::/7.
+  if ((bytes[0] & 0xfe) === 0xfc) return true
+  // Multicast ff00::/8.
+  if (bytes[0] === 0xff) return true
+  // Documentation prefix 2001:db8::/32 is never a routable destination.
+  if (bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0x0d && bytes[3] === 0xb8) return true
   return false
 }
 

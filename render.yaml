@@ -2,16 +2,40 @@
 #
 # 1. Push this repo to GitHub and create a Render account.
 # 2. New → Blueprint → select the repo; Render reads this file.
-# 3. Fill in the sync:false env vars in the Render dashboard:
-#      DATABASE_URL            staging Postgres connection string
-#      CORS_ALLOWED_ORIGINS    https://<staging-frontend-origin>
-#      SESSION_SECRET          openssl rand -base64 48 output
-#      INTERNAL_API_KEY        openssl rand -base64 48 output (same value on the frontend)
+# 3. Fill in the sync:false env vars in the Render dashboard. Each service
+#    uses a DIFFERENT least-privilege Postgres login role — create them once
+#    against the staging database (see "Database roles" below) and paste the
+#    matching connection string into each service:
+#      decipedia-api-staging            DATABASE_URL
+#                                      -> decipedia_api_login (member of the
+#                                         NOLOGIN group decipedia_backend)
+#      decipedia-gno-indexer-staging    DATABASE_URL
+#                                      -> decipedia_indexer_login (member of
+#                                         decipedia_indexer; can only update
+#                                         verification columns on revisions)
+#      decipedia-reference-checker-…    REFERENCE_CHECKER_DATABASE_URL
+#                                      -> decipedia_checker_worker (member of
+#                                         decipedia_reference_checker; read
+#                                         revisions, upsert reference_checks)
+#      shared: CORS_ALLOWED_ORIGINS (api only), SESSION_SECRET, INTERNAL_API_KEY,
+#             GNO_CHAIN_ID, GNO_RPC_URL, GNO_REALM_PATH/GNO_ARTICLE_REALM
 # 4. Apply supabase/migrations/ to the staging database BEFORE first boot
 #    (supabase db push --db-url <staging> or run each file with psql).
 # 5. After deploy, verify: curl -i https://<service>.onrender.com/v1/health
 # 6. Set BACKEND_API_URL=https://<service>.onrender.com/v1/ on the frontend
 #    and update the servers: block in openapi/openapi.yaml.
+#
+# Database roles (run once as a superuser on the staging database):
+#   create role decipedia_api_login login password '<secret-1>';
+#   grant decipedia_backend to decipedia_api_login;
+#   create role decipedia_indexer_login login password '<secret-2>';
+#   grant decipedia_indexer to decipedia_indexer_login;
+#   create role decipedia_checker_worker login password '<secret-3>';
+#   grant decipedia_reference_checker to decipedia_checker_worker;
+#
+# Shutdown behavior: both workers trap SIGINT/SIGTERM, stop scheduling new
+# passes and close their pool before exiting; Render sends SIGTERM on deploy
+# and SIGKILL after the shutdown grace period, so keep passes short.
 
 services:
   - type: web
@@ -44,3 +68,61 @@ services:
         sync: false
       # Render injects PORT automatically; server.mjs reads PORT as a
       # fallback when BACKEND_PORT is unset.
+
+  # Gno chain indexer: verifies publication intents against the Gno RPC and
+  # indexes confirmed revisions. Runs continuously; set GNO_INDEXER_ONCE=1
+  # only if you prefer an external scheduler instead of this worker.
+  - type: worker
+    name: decipedia-gno-indexer-staging
+    runtime: node
+    plan: starter
+    buildCommand: corepack enable && pnpm install --frozen-lockfile
+    startCommand: pnpm gno:indexer
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # Must be the decipedia_indexer_login role, NOT the API role: the
+      # indexer is the only writer of revision verification columns.
+      - key: DATABASE_URL
+        sync: false
+      - key: GNO_CHAIN_ID
+        value: onyx-1
+      - key: GNO_RPC_URL
+        value: https://rpc.onyx.testnets.gno.land:443
+      - key: GNO_REALM_PATH
+        sync: false
+      - key: GNO_ARTICLE_REALM
+        sync: false
+      # Optional tuning (defaults shown):
+      # - key: GNO_INDEXER_INTERVAL_MS
+      #   value: "15000"
+      # - key: GNO_INDEXER_BATCH_SIZE
+      #   value: "25"
+
+  # Reference checker: probes article source URLs for reachability and
+  # upserts content.reference_checks. Runs continuously; the worker traps
+  # SIGTERM, stops scheduling, drains its pool and exits. For a cron
+  # deployment instead, schedule the same command with `--once` appended —
+  # see README "Reference checker worker".
+  - type: worker
+    name: decipedia-reference-checker-staging
+    runtime: node
+    plan: starter
+    buildCommand: corepack enable && pnpm install --frozen-lockfile
+    startCommand: pnpm --filter @decipedia/backend worker:references
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # Must be the decipedia_checker_worker login (member of
+      # decipedia_reference_checker) — read revisions, upsert checks only.
+      - key: REFERENCE_CHECKER_DATABASE_URL
+        sync: false
+      # Optional tuning (defaults shown):
+      # - key: REFERENCE_CHECK_INTERVAL_MS
+      #   value: "3600000"
+      # - key: REFERENCE_CHECK_BATCH
+      #   value: "100"
+      # - key: REFERENCE_CHECK_CONCURRENCY
+      #   value: "4"
+      # - key: REFERENCE_RECHECK_HOURS
+      #   value: "168"

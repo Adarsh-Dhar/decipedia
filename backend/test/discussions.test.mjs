@@ -241,6 +241,44 @@ suite('article discussions and moderation API (requires DECIPEDIA_TEST_DATABASE_
     assert.deepEqual(actions.rows.map((row) => row.action), ['hidden', 'restored'])
     assert.ok(actions.rows.every((row) => row.actor_address === MODERATOR))
   })
+
+  it('moderates atomically under concurrent attempts and validates reports up front', async () => {
+    const created = await json('/v1/me/articles/disc-article/discussions', {
+      method: 'POST', token: 'commenter-token', body: { body: 'Concurrency check comment.' },
+    })
+    assert.equal(created.status, 201)
+    const discussionId = created.body.discussion.id
+
+    // An unknown or malformed reportId is rejected before any mutation.
+    const badReport = await json(`/v1/me/discussions/${discussionId}/moderation`, {
+      method: 'POST', token: 'moderator-token',
+      body: { action: 'hide', reportId: '33333333-3333-4333-8333-333333333333' },
+    })
+    assert.equal(badReport.status, 404)
+    const stillVisible = await json('/v1/articles/disc-article/discussions')
+    assert.ok(stillVisible.body.items.some((item) => item.id === discussionId && item.status === 'visible'))
+
+    // Two moderators racing to hide the same comment: exactly one wins, the
+    // loser gets 409, and exactly one audit row is written.
+    const [first, second] = await Promise.all([
+      json(`/v1/me/discussions/${discussionId}/moderation`, {
+        method: 'POST', token: 'moderator-token', body: { action: 'hide' },
+      }),
+      json(`/v1/me/discussions/${discussionId}/moderation`, {
+        method: 'POST', token: 'moderator-token', body: { action: 'hide' },
+      }),
+    ])
+    const statuses = [first.status, second.status].sort()
+    assert.deepEqual(statuses, [200, 409])
+
+    const state = await pool.query(
+      `select d.status, (select count(*)::int from content.discussion_moderation_actions a where a.discussion_id = d.id) as audits
+         from content.article_discussions d where d.id = $1::uuid`,
+      [discussionId],
+    )
+    assert.equal(state.rows[0].status, 'hidden')
+    assert.equal(state.rows[0].audits, 1)
+  })
 })
 
 async function cleanup(client) {
