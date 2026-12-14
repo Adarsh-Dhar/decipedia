@@ -65,6 +65,12 @@ tags:
     description: Article and bookmark collection exports in JSON, Markdown, HTML and PDF.
   - name: Collaborations
     description: Shared article workspaces with optimistic-locking conflict detection.
+  - name: Communities
+    description: Subject communities — curated article collections with stewards and a review queue.
+  - name: LearningPaths
+    description: Ordered article sequences with per-reader progress tracking.
+  - name: Governance
+    description: Editorial governance proposals, contributor voting and quorum-based outcomes.
   - name: DeveloperApi
     description: API-key-authenticated public developer endpoints under /v1/public/*.
 security: []
@@ -2445,6 +2451,1023 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  # --- Subject communities -------------------------------------------------
+
+  /v1/communities:
+    get:
+      tags: [Communities]
+      operationId: listCommunities
+      summary: List subject communities
+      parameters:
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200':
+          description: A page of communities.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityPage' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/communities/{slug}:
+    get:
+      tags: [Communities]
+      operationId: getCommunity
+      summary: Get a community with stewards, featured articles and the caller's role
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The community detail.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityDetailResponse' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/communities/{slug}/articles:
+    get:
+      tags: [Communities]
+      operationId: listCommunityArticles
+      summary: List a community's curated articles with review state
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200':
+          description: A page of curated articles.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityArticlePage' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/communities/{slug}/members:
+    get:
+      tags: [Communities]
+      operationId: listCommunityMembers
+      summary: List a community's members and stewards
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The member list.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMemberListResponse' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/communities:
+    get:
+      tags: [Communities]
+      operationId: listMyCommunities
+      summary: List communities the caller belongs to
+      security:
+        - WalletSessionBearer: []
+      responses:
+        '200':
+          description: The caller's communities.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityListResponse' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Communities]
+      operationId: createCommunity
+      summary: Create a subject community; the creator becomes its first steward
+      security:
+        - WalletSessionBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateCommunityRequest' }
+      responses:
+        '201':
+          description: The created community.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  community: { $ref: '#/components/schemas/Community' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/communities/{communityRef}:
+    get:
+      tags: [Communities]
+      operationId: getMyCommunity
+      summary: Get a community the caller belongs to, including their role
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: communityRef
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The community detail.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityDetailResponse' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/communities/{communityRef}/join:
+    post:
+      tags: [Communities]
+      operationId: joinCommunity
+      summary: Join a community as a member
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: communityRef
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Membership state after the call.
+          content:
+            application/json:
+              schema: { type: object }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/communities/{communityRef}/leave:
+    post:
+      tags: [Communities]
+      operationId: leaveCommunity
+      summary: Leave a community
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: communityRef
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Membership state after the call.
+          content:
+            application/json:
+              schema: { type: object }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/communities/{communityRef}/review-queue:
+    get:
+      tags: [Communities]
+      operationId: communityReviewQueue
+      summary: List curated articles flagged for steward review
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: communityRef
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Articles awaiting review.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityArticlePage' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/communities/{communityRef}/members:
+    get:
+      tags: [Communities]
+      operationId: listMyCommunityMembers
+      summary: List members of a community the caller belongs to
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: communityRef
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The member list.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMemberListResponse' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/communities/{communityRef}/members/{memberRef}:
+    patch:
+      tags: [Communities]
+      operationId: setCommunityMemberRole
+      summary: Promote or demote a member (stewards only)
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: communityRef
+          in: path
+          required: true
+          schema: { type: string }
+        - name: memberRef
+          in: path
+          required: true
+          description: Contributor id or username.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { type: string, enum: [member, steward] }
+      responses:
+        '200':
+          description: The updated member.
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Communities]
+      operationId: removeCommunityMember
+      summary: Remove a member from the community (stewards only)
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: communityRef
+          in: path
+          required: true
+          schema: { type: string }
+        - name: memberRef
+          in: path
+          required: true
+          description: Contributor id or username.
+          schema: { type: string }
+      responses:
+        '200':
+          description: Removal confirmation.
+          content:
+            application/json:
+              schema: { type: object }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/communities/{communityRef}/articles:
+    post:
+      tags: [Communities]
+      operationId: addCommunityArticle
+      summary: Curate an article into the community (stewards only)
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: communityRef
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [articleSlug]
+              properties:
+                articleSlug: { type: string }
+                featured: { type: boolean }
+      responses:
+        '201':
+          description: The curated article entry.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  item: { $ref: '#/components/schemas/CommunityArticle' }
+                  added: { type: boolean, description: False when the article was already curated. }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/communities/{communityRef}/articles/{articleSlug}:
+    delete:
+      tags: [Communities]
+      operationId: removeCommunityArticle
+      summary: Remove an article from the community's curated list (stewards only)
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: communityRef
+          in: path
+          required: true
+          schema: { type: string }
+        - name: articleSlug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Removal confirmation.
+          content:
+            application/json:
+              schema: { type: object }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/communities/{communityRef}/articles/{articleSlug}/review-flag:
+    post:
+      tags: [Communities]
+      operationId: flagCommunityArticle
+      summary: Flag a curated article for steward review (members)
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: communityRef
+          in: path
+          required: true
+          schema: { type: string }
+        - name: articleSlug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The updated curated entry.
+          content:
+            application/json:
+              schema: { type: object }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/communities/{communityRef}/articles/{articleSlug}/review:
+    post:
+      tags: [Communities]
+      operationId: reviewCommunityArticle
+      summary: Mark a flagged article as reviewed (stewards)
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: communityRef
+          in: path
+          required: true
+          schema: { type: string }
+        - name: articleSlug
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string, maxLength: 1000 }
+      responses:
+        '200':
+          description: The updated curated entry.
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  # --- Learning paths ------------------------------------------------------
+
+  /v1/learning-paths:
+    get:
+      tags: [LearningPaths]
+      operationId: listLearningPaths
+      summary: List published learning paths
+      parameters:
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200':
+          description: A page of published learning paths.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LearningPathPage' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/learning-paths/{slug}:
+    get:
+      tags: [LearningPaths]
+      operationId: getLearningPath
+      summary: Get a published learning path with its ordered articles
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The learning path detail.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LearningPathDetailResponse' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/learning-paths:
+    get:
+      tags: [LearningPaths]
+      operationId: listMyLearningPaths
+      summary: List the caller's learning paths with per-path progress
+      security:
+        - WalletSessionBearer: []
+      responses:
+        '200':
+          description: The caller's paths.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LearningPathPage' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [LearningPaths]
+      operationId: createLearningPath
+      summary: Create a draft learning path
+      security:
+        - WalletSessionBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateLearningPathRequest' }
+      responses:
+        '201':
+          description: The created path.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path: { $ref: '#/components/schemas/LearningPath' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/learning-paths/{pathRef}:
+    get:
+      tags: [LearningPaths]
+      operationId: getMyLearningPath
+      summary: Get one of the caller's paths (drafts included) with progress
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: pathRef
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The path detail.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LearningPathDetailResponse' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [LearningPaths]
+      operationId: updateLearningPath
+      summary: Update a path's title, description or status (author only)
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: pathRef
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateLearningPathRequest' }
+      responses:
+        '200':
+          description: The updated path.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path: { $ref: '#/components/schemas/LearningPath' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/learning-paths/{pathRef}/items:
+    post:
+      tags: [LearningPaths]
+      operationId: addLearningPathItem
+      summary: Append an article to a path (author only)
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: pathRef
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [articleSlug]
+              properties:
+                articleSlug: { type: string }
+                note: { type: string, maxLength: 500 }
+                position: { type: integer, minimum: 1 }
+      responses:
+        '201':
+          description: The updated path.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path: { $ref: '#/components/schemas/LearningPath' }
+                  added: { type: boolean, description: False when the article was already in the path. }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [LearningPaths]
+      operationId: reorderLearningPathItems
+      summary: Reorder a path's articles (author only)
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: pathRef
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [articleSlugs]
+              properties:
+                articleSlugs:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200':
+          description: The reordered path.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path: { $ref: '#/components/schemas/LearningPath' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/learning-paths/{pathRef}/items/{articleSlug}:
+    delete:
+      tags: [LearningPaths]
+      operationId: removeLearningPathItem
+      summary: Remove an article from a path (author only)
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: pathRef
+          in: path
+          required: true
+          schema: { type: string }
+        - name: articleSlug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The updated path.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path: { $ref: '#/components/schemas/LearningPath' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/learning-paths/{pathRef}/progress/{articleSlug}:
+    post:
+      tags: [LearningPaths]
+      operationId: completeLearningPathItem
+      summary: Mark a path article as completed for the caller
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: pathRef
+          in: path
+          required: true
+          schema: { type: string }
+        - name: articleSlug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The updated path with progress.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LearningPathDetailResponse' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [LearningPaths]
+      operationId: uncompleteLearningPathItem
+      summary: Mark a path article as not completed for the caller
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: pathRef
+          in: path
+          required: true
+          schema: { type: string }
+        - name: articleSlug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The updated path with progress.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LearningPathDetailResponse' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  # --- Editorial governance ------------------------------------------------
+
+  /v1/governance/proposals:
+    get:
+      tags: [Governance]
+      operationId: listGovernanceProposals
+      summary: List governance proposals
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [open, passed, failed, withdrawn] } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200':
+          description: A page of proposals.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GovernanceProposalPage' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/governance/proposals/{id}:
+    get:
+      tags: [Governance]
+      operationId: getGovernanceProposal
+      summary: Get a proposal with its vote tally and the caller's vote
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The proposal detail.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GovernanceProposalResponse' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/governance/proposals:
+    get:
+      tags: [Governance]
+      operationId: listMyGovernanceProposals
+      summary: List proposals authored by the caller
+      security:
+        - WalletSessionBearer: []
+      responses:
+        '200':
+          description: The caller's proposals.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GovernanceProposalPage' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Governance]
+      operationId: createGovernanceProposal
+      summary: Submit a governance proposal
+      security:
+        - WalletSessionBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateGovernanceProposalRequest' }
+      responses:
+        '201':
+          description: The created proposal.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  proposal: { $ref: '#/components/schemas/GovernanceProposal' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/governance/proposals/{proposalId}:
+    get:
+      tags: [Governance]
+      operationId: getMyGovernanceProposal
+      summary: Get one of the caller's proposals
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: proposalId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The proposal detail.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GovernanceProposalResponse' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/governance/proposals/{proposalId}/votes:
+    post:
+      tags: [Governance]
+      operationId: voteGovernanceProposal
+      summary: Cast or change a vote on an open proposal (one vote per contributor)
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: proposalId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [choice]
+              properties:
+                choice: { type: string, enum: [for, against, abstain] }
+      responses:
+        '201':
+          description: The updated proposal.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GovernanceProposalResponse' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/governance/proposals/{proposalId}/withdraw:
+    post:
+      tags: [Governance]
+      operationId: withdrawGovernanceProposal
+      summary: Withdraw an open proposal (author only)
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: proposalId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The withdrawn proposal.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GovernanceProposalResponse' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/governance/proposals/{proposalId}/close:
+    post:
+      tags: [Governance]
+      operationId: closeGovernanceProposal
+      summary: Finalize an open proposal's result once its voting window has closed
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: proposalId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The finalized proposal.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GovernanceProposalResponse' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
 components:
   securitySchemes:
     WalletSessionBearer:
@@ -3992,6 +5015,237 @@ components:
         tags: { type: array, items: { type: string, maxLength: 80 }, maxItems: 30 }
         content: { type: string, minLength: 1, maxLength: 200000 }
         referenceUrls: { type: array, items: { type: string, maxLength: 500 }, maxItems: 30 }
+
+    ContributorRef:
+      type: [object, 'null']
+      properties:
+        username: { type: string }
+        name: { type: string }
+
+    Community:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        description: { type: [string, 'null'] }
+        createdById: { type: [string, 'null'], format: uuid }
+        topic:
+          type: [object, 'null']
+          properties:
+            name: { type: string }
+            slug: { type: string }
+        createdBy: { $ref: '#/components/schemas/ContributorRef' }
+        memberCount: { type: integer }
+        articleCount: { type: integer }
+        viewerRole: { type: [string, 'null'], enum: [creator, steward, member, null] }
+        createdAt: { type: [string, 'null'], format: date-time }
+
+    CommunityListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Community' }
+
+    CommunityPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Community' }
+        nextCursor: { type: [string, 'null'] }
+
+    CommunityMember:
+      type: object
+      properties:
+        contributorId: { type: string, format: uuid }
+        role: { type: string, enum: [steward, member] }
+        joinedAt: { type: [string, 'null'], format: date-time }
+        contributor: { $ref: '#/components/schemas/ContributorRef' }
+        ownerAddress: { type: [string, 'null'] }
+
+    CommunityMemberListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/CommunityMember' }
+
+    CommunityArticle:
+      type: object
+      properties:
+        articleId: { type: string, format: uuid }
+        articleSlug: { type: string }
+        title: { type: string }
+        summary: { type: string }
+        tags: { type: array, items: { type: string } }
+        addedBy: { $ref: '#/components/schemas/ContributorRef' }
+        addedAt: { type: [string, 'null'], format: date-time }
+        review:
+          type: object
+          properties:
+            status: { type: string, enum: [none, requested, reviewed] }
+            flaggedAt: { type: [string, 'null'], format: date-time }
+            flaggedById: { type: [string, 'null'], format: uuid }
+            reviewedAt: { type: [string, 'null'], format: date-time }
+            reviewedById: { type: [string, 'null'], format: uuid }
+            note: { type: [string, 'null'] }
+
+    CommunityArticlePage:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/CommunityArticle' }
+        nextCursor: { type: [string, 'null'] }
+
+    CommunityDetailResponse:
+      type: object
+      properties:
+        community: { $ref: '#/components/schemas/Community' }
+        stewards:
+          type: array
+          items: { $ref: '#/components/schemas/CommunityMember' }
+        featuredArticles:
+          type: array
+          items: { $ref: '#/components/schemas/CommunityArticle' }
+
+    CreateCommunityRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        slug: { type: string, maxLength: 80, description: Defaults to a slug derived from name. }
+        description: { type: string, maxLength: 1000 }
+        topic: { type: string, description: Topic slug or name. }
+
+    LearningPathItem:
+      type: object
+      properties:
+        position: { type: integer }
+        articleId: { type: string, format: uuid }
+        articleSlug: { type: string }
+        title: { type: string }
+        summary: { type: string }
+        tags: { type: array, items: { type: string } }
+        note: { type: string }
+
+    LearningPathProgress:
+      type: object
+      properties:
+        completed: { type: integer }
+        total: { type: integer }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              articleId: { type: string, format: uuid }
+              completed: { type: boolean }
+
+    LearningPath:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        title: { type: string }
+        description: { type: [string, 'null'] }
+        author: { $ref: '#/components/schemas/ContributorRef' }
+        authorId: { type: [string, 'null'], format: uuid }
+        status: { type: string, enum: [draft, published, archived] }
+        publishedAt: { type: [string, 'null'], format: date-time }
+        itemCount: { type: integer }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/LearningPathItem' }
+        progress: { $ref: '#/components/schemas/LearningPathProgress' }
+        createdAt: { type: [string, 'null'], format: date-time }
+        updatedAt: { type: [string, 'null'], format: date-time }
+
+    LearningPathPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/LearningPath' }
+        nextCursor: { type: [string, 'null'] }
+
+    LearningPathDetailResponse:
+      type: object
+      properties:
+        path: { $ref: '#/components/schemas/LearningPath' }
+
+    CreateLearningPathRequest:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 160 }
+        slug: { type: string, maxLength: 80, description: Defaults to a slug derived from title. }
+        description: { type: string, maxLength: 1000 }
+
+    UpdateLearningPathRequest:
+      type: object
+      properties:
+        title: { type: string, minLength: 1, maxLength: 160 }
+        description: { type: string, maxLength: 1000 }
+        status: { type: string, enum: [draft, published, archived] }
+
+    GovernanceTally:
+      type: object
+      properties:
+        for: { type: integer }
+        against: { type: integer }
+        abstain: { type: integer }
+        total: { type: integer }
+        quorumMet: { type: boolean }
+        decided: { type: integer }
+        threshold: { type: number }
+
+    GovernanceProposal:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        body: { type: string }
+        category: { type: string, enum: [policy, editorial-rule, other] }
+        author: { $ref: '#/components/schemas/ContributorRef' }
+        status: { type: string, enum: [open, passed, failed, withdrawn], description: Effective status — an open proposal past closesAt reports its computed outcome. }
+        persistedStatus: { type: string, enum: [open, passed, failed, withdrawn] }
+        opensAt: { type: [string, 'null'], format: date-time }
+        closesAt: { type: [string, 'null'], format: date-time }
+        quorum: { type: integer }
+        passThreshold: { type: number }
+        tally: { $ref: '#/components/schemas/GovernanceTally' }
+        closedAt: { type: [string, 'null'], format: date-time }
+        viewerVote: { type: [string, 'null'], enum: [for, against, abstain, null] }
+        createdAt: { type: [string, 'null'], format: date-time }
+        updatedAt: { type: [string, 'null'], format: date-time }
+
+    GovernanceProposalPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/GovernanceProposal' }
+        nextCursor: { type: [string, 'null'] }
+
+    GovernanceProposalResponse:
+      type: object
+      properties:
+        proposal: { $ref: '#/components/schemas/GovernanceProposal' }
+        closed: { type: boolean, description: Present on the close endpoint; false when the proposal was already finalized. }
+
+    CreateGovernanceProposalRequest:
+      type: object
+      required: [title, body, closesAt]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        body: { type: string, minLength: 1, maxLength: 10000 }
+        category: { type: string, enum: [policy, editorial-rule, other], default: policy }
+        closesAt: { type: string, format: date-time }
+        quorum: { type: integer, minimum: 1, maximum: 100000, default: 5 }
+        passThreshold: { type: number, description: Fraction of decided votes required to pass; greater than 0.5 and at most 1. Default 0.667. }
 
 x-decipedia-contract-notes:
   status: frontend-approved-backend-unverified

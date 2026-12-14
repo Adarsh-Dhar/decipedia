@@ -2,6 +2,7 @@ export type ApiContentPage =
   | 'home' | 'explore' | 'search' | 'topics' | 'topic' | 'contributors' | 'contributor'
   | 'activity' | 'article' | 'article-new' | 'article-edit' | 'history' | 'history-compare' | 'provenance'
   | 'reviews' | 'discussion' | 'proposals' | 'disputes' | 'collaborate' | 'forks' | 'knowledge-graph' | 'moderation'
+  | 'communities' | 'community' | 'learning-paths' | 'learning-path' | 'governance' | 'governance-proposal'
   | 'settings-notifications' | 'settings-preferences' | 'settings-developer'
   | 'dashboard' | 'contributions' | 'saved' | 'notifications' | 'leaderboard' | 'unsupported'
 
@@ -20,6 +21,9 @@ export function resolveApiContentRoute(pathname: string) {
   const articleMatch = isNewArticle ? null : pathname.match(/^\/articles\/([^/]+)$/)
   const topicMatch = pathname.match(/^\/topics\/([^/]+)$/)
   const contributorMatch = pathname.match(/^\/contributors\/([^/]+)$/)
+  const communityMatch = pathname.match(/^\/communities\/([^/]+)$/)
+  const learningPathMatch = pathname.match(/^\/learning-paths\/([^/]+)$/)
+  const governanceProposalMatch = pathname.match(/^\/governance\/([^/]+)$/)
   const historySlug = historyMatch?.[1] || compareMatch?.[1]
   const articleSlug = articleMatch?.[1] || reviewsMatch?.[1] || discussionMatch?.[1] || proposalsMatch?.[1] || disputesMatch?.[1] || collaborateMatch?.[1] || forksMatch?.[1] || provenanceMatch?.[1]
   const page: ApiContentPage = pathname === '/' ? 'home'
@@ -43,6 +47,12 @@ export function resolveApiContentRoute(pathname: string) {
     : forksMatch ? 'forks'
     : provenanceMatch ? 'provenance'
     : articleMatch ? 'article'
+    : pathname === '/communities' ? 'communities'
+    : communityMatch ? 'community'
+    : pathname === '/learning-paths' ? 'learning-paths'
+    : learningPathMatch ? 'learning-path'
+    : pathname === '/governance' ? 'governance'
+    : governanceProposalMatch ? 'governance-proposal'
     : pathname === '/knowledge-graph' ? 'knowledge-graph'
     : pathname === '/moderation' ? 'moderation'
     : pathname === '/settings/notifications' ? 'settings-notifications'
@@ -56,7 +66,7 @@ export function resolveApiContentRoute(pathname: string) {
 
   return {
     page,
-    slug: topicMatch?.[1] || contributorMatch?.[1] || articleSlug || historySlug || editMatch?.[1] || '',
+    slug: topicMatch?.[1] || contributorMatch?.[1] || communityMatch?.[1] || learningPathMatch?.[1] || governanceProposalMatch?.[1] || articleSlug || historySlug || editMatch?.[1] || '',
     articleSlug,
     historySlug,
   }

@@ -88,19 +88,20 @@ Then set `REFERENCE_CHECKER_DATABASE_URL=postgresql://decipedia_checker_worker:<
 
 ### Gno realm
 
-`decipedia-gno/` contains a deployable Gno realm. It implements `PublishArticle`, the stateless `Login` sign-in attestation, plus query/`Render` functions and the exact `decipedia-content-hash/v1` canonicalization the indexer compares against. The local module path is `gno.land/r/dev/articles`; shared-network deployments must use an address-owned namespace such as `gno.land/r/<your-g1-address>/articles`. Install the Gno toolchain, then run `pnpm gno:test` and `pnpm gno:local`. See `decipedia-gno/README.md` for signatures, state layout, local RPC commands, deployment instructions and indexer wiring.
+`decipedia-gno/` contains a deployable Gno realm. It implements `PublishArticle` (owner-only revision publication), `PublishReviewedRevision` (proposer + review-hash path for reviewed merges), `ForkArticle` (forks an existing article revision, recording `ForkOrigin`), `GrantEditor`/`RevokeEditor` (owner-managed merge rights), the stateless `Login` sign-in attestation, plus query/`Render` functions and the exact `decipedia-content-hash/v1` canonicalization the indexer compares against. The local module path is `gno.land/r/dev/articles`; shared-network deployments must use an address-owned namespace such as `gno.land/r/<your-g1-address>/articles`. Install the Gno toolchain, then run `pnpm gno:test` and `pnpm gno:local`. See `decipedia-gno/README.md` for signatures, state layout, local RPC commands, deployment instructions and indexer wiring.
 
 ### Staging deployment
 
-`render.yaml` is a Render blueprint with three services, each using a **distinct least-privilege Postgres login role**:
+`render.yaml` is a Render blueprint with four services, each using a **distinct least-privilege Postgres login role**:
 
 | Service | Command | Database role |
 | --- | --- | --- |
 | `decipedia-api-staging` (web) | `pnpm --filter @decipedia/backend start` | `DATABASE_URL` → login member of `decipedia_backend` |
 | `decipedia-gno-indexer-staging` (worker) | `pnpm gno:indexer` | `DATABASE_URL` → login member of `decipedia_indexer` |
 | `decipedia-reference-checker-staging` (worker) | `pnpm --filter @decipedia/backend worker:references` | `REFERENCE_CHECKER_DATABASE_URL` → login member of `decipedia_reference_checker` |
+| `decipedia-embedding-worker-staging` (worker) | `pnpm --filter @decipedia/backend worker:embeddings` | `DATABASE_URL` → login member of `decipedia_embedding_worker` |
 
-Provision the login roles once against the staging database (the NOLOGIN group roles are created by `supabase/migrations/20261208000000_backend_roles.sql` and `20261214000000_reference_checks.sql`):
+Provision the login roles once against the staging database (the NOLOGIN group roles are created by `supabase/migrations/20261208000000_backend_roles.sql`, `20261214000000_reference_checks.sql` and the embedding migration):
 
 ```sql
 create role decipedia_api_login login password '<secret-1>';
@@ -109,6 +110,8 @@ create role decipedia_indexer_login login password '<secret-2>';
 grant decipedia_indexer to decipedia_indexer_login;
 create role decipedia_checker_worker login password '<secret-3>';
 grant decipedia_reference_checker to decipedia_checker_worker;
+create role decipedia_embedding_worker_login login password '<secret-4>';
+grant decipedia_embedding_worker to decipedia_embedding_worker_login;
 ```
 
 Fill in the `sync:false` env vars in the Render dashboard, apply `supabase/migrations/` to the staging database first, then set the frontend's `BACKEND_API_URL` to `https://<api-service>/v1/` and update `openapi/openapi.yaml`'s `servers:` entry.
@@ -118,8 +121,9 @@ Required environment per service:
 - **API**: `DATABASE_URL` (backend login), `CORS_ALLOWED_ORIGINS`, `SESSION_SECRET`, `INTERNAL_API_KEY`, `GNO_CHAIN_ID`, `GNO_RPC_URL`, `GNO_REALM_PATH` (or `GNO_ARTICLE_REALM`), optional `GNO_TX_EXPLORER_URL`.
 - **Indexer**: `DATABASE_URL` (indexer login — never the API role; it is the only writer of revision verification columns), `GNO_CHAIN_ID`, `GNO_RPC_URL`, `GNO_REALM_PATH` (or `GNO_ARTICLE_REALM`). Optional `GNO_INDEXER_INTERVAL_MS` (15s), `GNO_INDEXER_BATCH_SIZE` (25), `GNO_INDEXER_ONCE=1` for a single pass.
 - **Reference checker**: `REFERENCE_CHECKER_DATABASE_URL` (checker login). Optional `REFERENCE_CHECK_INTERVAL_MS` (1h), `REFERENCE_CHECK_BATCH` (100), `REFERENCE_CHECK_CONCURRENCY` (4), `REFERENCE_RECHECK_HOURS`, `REFERENCE_STALE_BATCH`.
+- **Embedding worker**: `DATABASE_URL` (embedding login), `EMBEDDING_API_URL`, `EMBEDDING_API_KEY`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS` (must match the API's semantic-search config). Optional `EMBEDDING_INTERVAL_MS` (5m), `EMBEDDING_BATCH` (25). Without provider credentials the worker logs and exits 0; semantic search returns no vector results until it runs.
 
-Shutdown behavior: the API drains on `SIGINT`/`SIGTERM` (`server.close` then pool end); both workers trap `SIGINT`/`SIGTERM`, stop scheduling new passes and close their database pool before exiting. Render sends `SIGTERM` on deploy/scale-down and `SIGKILL` after the shutdown grace period, so keep worker passes short.
+Shutdown behavior: the API drains on `SIGINT`/`SIGTERM` (`server.close` then pool end); the workers trap `SIGINT`/`SIGTERM`, stop scheduling new passes and close their database pool before exiting. Render sends `SIGTERM` on deploy/scale-down and `SIGKILL` after the shutdown grace period, so keep worker passes short.
 
 The staging smoke suite runs with `STAGING_BASE_URL` and optionally
 `STAGING_API_URL`: `pnpm test:e2e:staging`. CI skips that job's test step until

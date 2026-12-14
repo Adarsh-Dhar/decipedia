@@ -18,6 +18,14 @@ values (
 insert into content.articles (id, slug)
 values ('33333333-3333-3333-3333-333333333333', 'pgtap-article');
 
+insert into content.communities (id, slug, name, created_by_id)
+values (
+  '77777777-7777-7777-7777-777777777777',
+  'pgtap-community',
+  'pgTAP Community',
+  '22222222-2222-2222-2222-222222222222'
+);
+
 insert into content.article_revisions (
   id, article_id, revision_number, author_id, title, content
 ) values (
@@ -29,7 +37,7 @@ insert into content.article_revisions (
   'body'
 );
 
-select plan(59);
+select plan(104);
 
 -- Schema and tables ---------------------------------------------------------
 
@@ -333,6 +341,194 @@ select ok(
   has_table_privilege('decipedia_indexer', 'content.account_preferences', 'SELECT')
   and not has_table_privilege('decipedia_indexer', 'content.account_preferences', 'UPDATE'),
   'indexer may read notification preferences but not modify them'
+);
+
+-- Roadmap tables: proposals, forks, communities, embeddings, learning ------
+-- paths, governance, API keys, certificates, collaboration ------------------
+
+select has_table('content', 'edit_proposals', 'content.edit_proposals exists');
+select has_table('content', 'proposal_reviews', 'content.proposal_reviews exists');
+select has_table('content', 'revision_attributions', 'content.revision_attributions exists');
+select has_table('content', 'article_forks', 'content.article_forks exists');
+select has_table('content', 'claim_disputes', 'content.claim_disputes exists');
+select has_table('content', 'article_retractions', 'content.article_retractions exists');
+select has_table('content', 'communities', 'content.communities exists');
+select has_table('content', 'community_members', 'content.community_members exists');
+select has_table('content', 'community_articles', 'content.community_articles exists');
+select has_table('content', 'article_embeddings', 'content.article_embeddings exists');
+select has_table('content', 'embedding_failures', 'content.embedding_failures exists');
+select has_table('content', 'learning_paths', 'content.learning_paths exists');
+select has_table('content', 'learning_path_items', 'content.learning_path_items exists');
+select has_table('content', 'account_path_progress', 'content.account_path_progress exists');
+select has_table('content', 'governance_proposals', 'content.governance_proposals exists');
+select has_table('content', 'governance_votes', 'content.governance_votes exists');
+select has_table('content', 'api_keys', 'content.api_keys exists');
+select has_table('content', 'api_key_windows', 'content.api_key_windows exists');
+select has_table('content', 'attribution_certificates', 'content.attribution_certificates exists');
+select has_table('content', 'collaboration_workspaces', 'content.collaboration_workspaces exists');
+select has_table('content', 'collaboration_members', 'content.collaboration_members exists');
+select has_table('content', 'collaboration_snapshots', 'content.collaboration_snapshots exists');
+select has_table('content', 'proposal_contributors', 'content.proposal_contributors exists');
+select has_table('content', 'revision_contributors', 'content.revision_contributors exists');
+
+select has_column('content', 'community_articles', 'flagged_at', 'community_articles.flagged_at exists');
+select has_column('content', 'community_articles', 'flagged_by_id', 'community_articles.flagged_by_id exists');
+select has_column('content', 'community_articles', 'reviewed_at', 'community_articles.reviewed_at exists');
+select has_column('content', 'community_articles', 'reviewed_by_id', 'community_articles.reviewed_by_id exists');
+select has_column('content', 'community_articles', 'review_note', 'community_articles.review_note exists');
+
+select ok(
+  exists(
+    select 1 from pg_indexes
+    where schemaname = 'content'
+      and tablename = 'community_articles'
+      and indexname = 'community_articles_review_queue_idx'
+  ),
+  'community_articles_review_queue_idx index exists'
+);
+
+select ok(
+  exists(
+    select 1 from pg_indexes
+    where schemaname = 'content'
+      and tablename = 'article_embeddings'
+      and indexname = 'article_embeddings_hnsw_idx'
+  ),
+  'article_embeddings_hnsw_idx index exists'
+);
+
+-- Constraint checks ---------------------------------------------------------
+
+select throws_ok(
+  $$
+    insert into content.communities (slug, name, created_by_id)
+    values ('Bad Slug!', 'Bad', '22222222-2222-2222-2222-222222222222');
+  $$,
+  '23514',
+  null,
+  'community slugs must be lowercase kebab-case'
+);
+
+select throws_ok(
+  $$
+    insert into content.community_members (community_id, contributor_id, role)
+    values ('77777777-7777-7777-7777-777777777777', '22222222-2222-2222-2222-222222222222', 'admin');
+  $$,
+  '23514',
+  null,
+  'community member role is restricted to member/steward'
+);
+
+select throws_ok(
+  $$
+    insert into content.learning_paths (slug, title, author_id, status)
+    values ('pgtap-path', 'Path', '22222222-2222-2222-2222-222222222222', 'live');
+  $$,
+  '23514',
+  null,
+  'learning path status is restricted to draft/published/archived'
+);
+
+select throws_ok(
+  $$
+    insert into content.governance_proposals (title, body, author_id, closes_at)
+    values ('Bad window', 'Body', '22222222-2222-2222-2222-222222222222', now() - interval '1 day');
+  $$,
+  '23514',
+  null,
+  'governance proposal closes_at must be after opens_at'
+);
+
+select throws_ok(
+  $$
+    insert into content.api_keys (owner_address, name, key_prefix, key_hash)
+    values ('g1pgtapowner000000000000000000000000000000', 'Bad', 'dcp_live_x', 'not-a-hash');
+  $$,
+  '23514',
+  null,
+  'api key hashes must be sha256 hex'
+);
+
+select lives_ok(
+  $$
+    insert into content.governance_proposals (id, title, body, author_id, closes_at)
+    values ('55555555-5555-5555-5555-555555555555', 'Quorum test', 'Body',
+            '22222222-2222-2222-2222-222222222222', now() + interval '7 days');
+  $$,
+  'a valid governance proposal inserts'
+);
+
+select lives_ok(
+  $$
+    insert into content.governance_votes (proposal_id, voter_id, choice)
+    values ('55555555-5555-5555-5555-555555555555', '22222222-2222-2222-2222-222222222222', 'for');
+  $$,
+  'a governance vote inserts'
+);
+
+select throws_ok(
+  $$
+    insert into content.governance_votes (proposal_id, voter_id, choice)
+    values ('55555555-5555-5555-5555-555555555555', '22222222-2222-2222-2222-222222222222', 'for');
+  $$,
+  '23505',
+  null,
+  'one vote per contributor per proposal is enforced'
+);
+
+select throws_ok(
+  $$
+    insert into content.governance_votes (proposal_id, voter_id, choice)
+    values ('55555555-5555-5555-5555-555555555555', '66666666-6666-6666-6666-666666666666', 'maybe');
+  $$,
+  '23514',
+  null,
+  'governance vote choice is restricted to for/against/abstain'
+);
+
+-- Role permissions ----------------------------------------------------------
+
+select ok(
+  has_table_privilege('decipedia_backend', 'content.communities', 'SELECT')
+  and has_table_privilege('decipedia_backend', 'content.community_members', 'INSERT')
+  and has_table_privilege('decipedia_backend', 'content.community_articles', 'DELETE')
+  and has_table_privilege('decipedia_backend', 'content.learning_paths', 'UPDATE')
+  and has_table_privilege('decipedia_backend', 'content.account_path_progress', 'INSERT'),
+  'backend role can manage communities and learning paths'
+);
+
+select ok(
+  has_table_privilege('decipedia_backend', 'content.governance_proposals', 'INSERT')
+  and has_table_privilege('decipedia_backend', 'content.governance_votes', 'INSERT')
+  and has_table_privilege('decipedia_backend', 'content.governance_votes', 'SELECT')
+  and not has_table_privilege('decipedia_backend', 'content.governance_votes', 'UPDATE')
+  and not has_table_privilege('decipedia_backend', 'content.governance_votes', 'DELETE'),
+  'governance votes are insert-only for the backend role'
+);
+
+select ok(
+  has_table_privilege('decipedia_indexer', 'content.article_forks', 'INSERT')
+  and has_table_privilege('decipedia_indexer', 'content.revision_attributions', 'INSERT')
+  and has_table_privilege('decipedia_indexer', 'content.edit_proposals', 'SELECT')
+  and not has_table_privilege('decipedia_indexer', 'content.communities', 'INSERT')
+  and not has_table_privilege('decipedia_indexer', 'content.governance_votes', 'INSERT'),
+  'indexer records forks/attributions but cannot manage communities or votes'
+);
+
+select ok(
+  not has_table_privilege('authenticated', 'content.communities', 'SELECT')
+  and not has_table_privilege('authenticated', 'content.learning_paths', 'SELECT')
+  and not has_table_privilege('authenticated', 'content.governance_proposals', 'SELECT')
+  and not has_table_privilege('authenticated', 'content.api_keys', 'SELECT')
+  and not has_table_privilege('anon', 'content.article_embeddings', 'SELECT'),
+  'roadmap tables are not exposed to anon/authenticated roles'
+);
+
+select ok(
+  not has_table_privilege('decipedia_backend', 'content.revision_attributions', 'INSERT')
+  and has_table_privilege('decipedia_backend', 'content.revision_attributions', 'SELECT')
+  and not has_table_privilege('decipedia_backend', 'content.article_forks', 'INSERT'),
+  'backend reads fork/attribution data but only the indexer writes it'
 );
 
 select * from finish();

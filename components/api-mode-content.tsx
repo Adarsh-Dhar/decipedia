@@ -19,6 +19,9 @@ import { ApiKeyDashboard } from '@/components/api/developer/api-key-dashboard'
 import { ExportArticleDialog } from '@/components/api/developer/export-article-dialog'
 import { ModerationInbox } from '@/components/api/discussions/moderation-inbox'
 import { KnowledgeGraphPage, ArticleRelationsPanel } from '@/components/api/knowledge-graph/article-relations-panel'
+import { CommunitiesPage, CommunityDetailPage } from '@/components/api/communities/community-pages'
+import { LearningPathsPage, LearningPathDetailPage } from '@/components/api/learning-paths/learning-path-pages'
+import { GovernancePage, GovernanceProposalPage } from '@/components/api/governance/governance-pages'
 import { ArticleSourcesPanel } from '@/components/api/sources/article-sources-panel'
 import { NotificationSettings, ThemePreference } from '@/components/api/settings/notification-settings'
 import { TopicIcon } from '@/components/topic-icon'
@@ -293,6 +296,12 @@ export function ApiModeContent() {
   if (page === 'disputes' && articleSlug) return <ArticleDisputesPage slug={articleSlug} />
   if (page === 'collaborate' && articleSlug) return <ArticleCollaborationPage slug={articleSlug} />
   if (page === 'forks' && articleSlug) return <ArticleForksPage slug={articleSlug} />
+  if (page === 'communities') return <><PageHeading eyebrow="SUBJECT COMMUNITIES" title="Communities" description="Groups of contributors curating and reviewing articles around a shared subject."/><CommunitiesPage /></>
+  if (page === 'community' && slug) return <CommunityDetailPage slug={slug} />
+  if (page === 'learning-paths') return <><PageHeading eyebrow="LEARNING PATHS" title="Learning paths" description="Ordered article sequences that guide readers from fundamentals to depth."/><LearningPathsPage /></>
+  if (page === 'learning-path' && slug) return <LearningPathDetailPage slug={slug} />
+  if (page === 'governance') return <><PageHeading eyebrow="EDITORIAL GOVERNANCE" title="Governance" description="Community proposals for policies and editorial rules, decided by contributor vote."/><GovernancePage /></>
+  if (page === 'governance-proposal' && slug) return <GovernanceProposalPage id={slug} />
   if (page === 'knowledge-graph') return <KnowledgeGraphPage />
   if (page === 'moderation') return <><PageHeading eyebrow="COMMUNITY SAFETY" title="Moderation" description="Review reported comments and manage discussion visibility."/><ModerationInbox /></>
   if (page === 'settings-notifications') return <><PageHeading eyebrow="YOUR INBOX" title="Notification settings" description="Choose which updates Decipedia sends to your notification inbox."/><NotificationSettings /></>

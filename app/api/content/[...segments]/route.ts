@@ -216,6 +216,38 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
       result = query.from !== undefined && query.to !== undefined
         ? await auth.me.compareCollaborationSnapshots(segments[2], query.from, query.to, signal)
         : await auth.me.collaborationSnapshots(segments[2], signal)
+    } else if (segments[0] === 'communities' && segments.length === 1) {
+      result = await publicApi.communities.list({ cursor: query.cursor, limit: query.limit }, signal)
+    } else if (segments[0] === 'communities' && segments.length === 2) {
+      result = await publicApi.communities.get(segments[1], signal)
+    } else if (segments[0] === 'communities' && segments[2] === 'articles' && segments.length === 3) {
+      result = await publicApi.communities.articles(segments[1], { cursor: query.cursor, limit: query.limit }, signal)
+    } else if (segments[0] === 'communities' && segments[2] === 'members' && segments.length === 3) {
+      result = await publicApi.communities.members(segments[1], signal)
+    } else if (segments[0] === 'learning-paths' && segments.length === 1) {
+      result = await publicApi.learningPaths.list({ cursor: query.cursor, limit: query.limit }, signal)
+    } else if (segments[0] === 'learning-paths' && segments.length === 2) {
+      result = await publicApi.learningPaths.get(segments[1], signal)
+    } else if (segments[0] === 'governance' && segments[1] === 'proposals' && segments.length === 2) {
+      result = await publicApi.governance.proposals({ status: query.status, cursor: query.cursor, limit: query.limit }, signal)
+    } else if (segments[0] === 'governance' && segments[1] === 'proposals' && segments.length === 3) {
+      result = await publicApi.governance.proposal(segments[2], signal)
+    } else if (segments[0] === 'me' && segments[1] === 'communities' && segments.length === 2) {
+      result = await auth.me.communities(signal)
+    } else if (segments[0] === 'me' && segments[1] === 'communities' && segments.length === 3) {
+      result = await auth.me.getCommunity(segments[2], signal)
+    } else if (segments[0] === 'me' && segments[1] === 'communities' && segments[3] === 'review-queue' && segments.length === 4) {
+      result = await auth.me.communityReviewQueue(segments[2], signal)
+    } else if (segments[0] === 'me' && segments[1] === 'communities' && segments[3] === 'members' && segments.length === 4) {
+      result = await auth.me.communityMembers(segments[2], signal)
+    } else if (segments[0] === 'me' && segments[1] === 'learning-paths' && segments.length === 2) {
+      result = await auth.me.learningPaths(signal)
+    } else if (segments[0] === 'me' && segments[1] === 'learning-paths' && segments.length === 3) {
+      result = await auth.me.getLearningPath(segments[2], signal)
+    } else if (segments[0] === 'me' && segments[1] === 'governance' && segments[2] === 'proposals' && segments.length === 3) {
+      result = await auth.me.governanceProposals(signal)
+    } else if (segments[0] === 'me' && segments[1] === 'governance' && segments[2] === 'proposals' && segments.length === 4) {
+      result = await auth.me.governanceProposal(segments[3], signal)
     } else if (segments[0] === 'me' && segments[1] === 'moderation' && segments[2] === 'reports' && segments.length === 3) {
       result = await auth.me.moderationReports({ status: query.status, limit: query.limit }, signal)
     } else if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'relations' && segments.length === 4) {
@@ -363,6 +395,53 @@ const collaborationInviteSchema = z.object({
 const collaborationSubmitSchema = z.object({
   rationale: z.string().trim().max(2000).optional(),
 }).strict()
+const communityCreateSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  slug: z.string().trim().max(80).optional(),
+  description: z.string().trim().max(1000).optional(),
+  topic: z.string().trim().max(120).optional(),
+}).strict()
+const communityArticleAddSchema = z.object({
+  articleSlug: z.string().trim().min(1).max(160),
+}).strict()
+const communityReviewSchema = z.object({
+  note: z.string().trim().max(1000).optional(),
+}).strict()
+const communityMemberRoleSchema = z.object({
+  role: z.enum(['member', 'steward']),
+}).strict()
+const learningPathCreateSchema = z.object({
+  title: z.string().trim().min(1).max(160),
+  slug: z.string().trim().max(120).optional(),
+  description: z.string().trim().max(1000).optional(),
+}).strict()
+const learningPathUpdateSchema = z.object({
+  title: z.string().trim().min(1).max(160).optional(),
+  description: z.string().trim().max(1000).optional(),
+  status: z.enum(['draft', 'published', 'archived']).optional(),
+}).strict()
+const learningPathItemSchema = z.object({
+  articleSlug: z.string().trim().min(1).max(160),
+  note: z.string().trim().max(500).optional(),
+  position: z.number().int().min(1).optional(),
+}).strict()
+const learningPathReorderSchema = z.object({
+  articleSlugs: z.array(z.string().trim().min(1).max(160)).min(1).max(200),
+}).strict()
+const progressSchema = z.object({
+  completed: z.boolean().optional(),
+}).strict()
+const governanceCreateSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  body: z.string().trim().min(1).max(10_000),
+  category: z.enum(['policy', 'editorial-rule', 'other']).optional(),
+  closesAt: z.string().trim().min(1).max(64),
+  quorum: z.number().int().min(1).max(100000).optional(),
+  passThreshold: z.number().gt(0.5).max(1).optional(),
+}).strict()
+const governanceVoteSchema = z.object({
+  choice: z.enum(['for', 'against', 'abstain']),
+}).strict()
 
 export async function PATCH(request: NextRequest, context: { params: Promise<{ segments: string[] }> }) {
   try {
@@ -397,6 +476,24 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ s
       const parsed = bookmarkUpdateSchema.safeParse(await requestJson(request))
       if (!parsed.success) return apiError(new ApiClientError('The bookmark update is invalid.', 400))
       const result = await auth.me.updateBookmark(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'communities' && segments[3] === 'members' && segments.length === 5) {
+      const parsed = communityMemberRoleSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The member role update is invalid.', 400))
+      const result = await auth.me.setCommunityMemberRole(segments[2], segments[4], parsed.data.role, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'learning-paths' && segments.length === 3) {
+      const parsed = learningPathUpdateSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The learning path update is invalid.', 400))
+      const result = await auth.me.updateLearningPath(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'learning-paths' && segments[3] === 'items' && segments.length === 4) {
+      const parsed = learningPathReorderSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The learning path reorder is invalid.', 400))
+      const result = await auth.me.reorderLearningPathItems(segments[2], parsed.data.articleSlugs, request.signal)
       return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
     }
     if (segments[0] === 'me' && segments[1] === 'bookmark-collections' && segments.length === 3) {
@@ -580,6 +677,81 @@ export async function POST(request: NextRequest, context: { params: Promise<{ se
         : await auth.me.dismissDiscussionReport(segments[2], parsed.data, request.signal)
       return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
     }
+    if (segments[0] === 'me' && segments[1] === 'communities' && segments.length === 2) {
+      const parsed = communityCreateSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The community is invalid.', 400))
+      const result = await auth.me.createCommunity(parsed.data, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'communities' && segments.length === 4) {
+      const action = segments[3]
+      if (action === 'join' || action === 'leave') {
+        const result = action === 'join'
+          ? await auth.me.joinCommunity(segments[2], request.signal)
+          : await auth.me.leaveCommunity(segments[2], request.signal)
+        return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+      }
+      if (action === 'articles') {
+        const parsed = communityArticleAddSchema.safeParse(await requestJson(request))
+        if (!parsed.success) return apiError(new ApiClientError('The community article is invalid.', 400))
+        const result = await auth.me.addCommunityArticle(segments[2], parsed.data.articleSlug, request.signal)
+        return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+      }
+    }
+    if (segments[0] === 'me' && segments[1] === 'communities' && segments.length === 6 && segments[3] === 'articles') {
+      const articleSlug = segments[4]
+      if (segments[5] === 'review-flag') {
+        const result = await auth.me.flagCommunityArticle(segments[2], articleSlug, request.signal)
+        return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+      }
+      if (segments[5] === 'review') {
+        const parsed = communityReviewSchema.safeParse(await requestJson(request))
+        if (!parsed.success) return apiError(new ApiClientError('The community review is invalid.', 400))
+        const result = await auth.me.reviewCommunityArticle(segments[2], articleSlug, parsed.data, request.signal)
+        return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+      }
+    }
+    if (segments[0] === 'me' && segments[1] === 'learning-paths' && segments.length === 2) {
+      const parsed = learningPathCreateSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The learning path is invalid.', 400))
+      const result = await auth.me.createLearningPath(parsed.data, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'learning-paths' && segments.length === 4 && segments[3] === 'items') {
+      const parsed = learningPathItemSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The learning path item is invalid.', 400))
+      const result = await auth.me.addLearningPathItem(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'learning-paths' && segments.length === 5 && segments[3] === 'progress') {
+      const parsed = progressSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The progress update is invalid.', 400))
+      const result = await auth.me.completeLearningPathItem(segments[2], segments[4], parsed.data.completed !== false, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'governance' && segments[2] === 'proposals' && segments.length === 3) {
+      const parsed = governanceCreateSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The governance proposal is invalid.', 400))
+      const result = await auth.me.createGovernanceProposal(parsed.data, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'governance' && segments[2] === 'proposals' && segments.length === 5) {
+      const action = segments[4]
+      if (action === 'votes') {
+        const parsed = governanceVoteSchema.safeParse(await requestJson(request))
+        if (!parsed.success) return apiError(new ApiClientError('The vote is invalid.', 400))
+        const result = await auth.me.voteGovernanceProposal(segments[3], parsed.data.choice, request.signal)
+        return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+      }
+      if (action === 'withdraw') {
+        const result = await auth.me.withdrawGovernanceProposal(segments[3], request.signal)
+        return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+      }
+      if (action === 'close') {
+        const result = await auth.me.closeGovernanceProposal(segments[3], request.signal)
+        return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+      }
+    }
     if (segments[0] !== 'me' || segments[1] !== 'notifications' || segments[2] !== 'read-all' || segments.length !== 3) return apiError(new ApiClientError('The requested content resource does not exist.', 404))
     const result = await auth.me.markAllNotificationsRead(request.signal)
     return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
@@ -652,6 +824,22 @@ export async function DELETE(request: NextRequest, context: { params: Promise<{ 
     }
     if (segments[0] === 'me' && segments[1] === 'api-keys' && segments.length === 3) {
       const result = await auth.me.revokeApiKey(segments[2], request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'communities' && segments[3] === 'members' && segments.length === 5) {
+      const result = await auth.me.removeCommunityMember(segments[2], segments[4], request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'communities' && segments[3] === 'articles' && segments.length === 5) {
+      const result = await auth.me.removeCommunityArticle(segments[2], segments[4], request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'learning-paths' && segments.length === 5 && segments[3] === 'items') {
+      const result = await auth.me.removeLearningPathItem(segments[2], segments[4], request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'learning-paths' && segments.length === 5 && segments[3] === 'progress') {
+      const result = await auth.me.completeLearningPathItem(segments[2], segments[4], false, request.signal)
       return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
     }
     if (segments[0] === 'me' && segments[1] === 'collaborations' && segments[3] === 'members' && segments.length === 5) {

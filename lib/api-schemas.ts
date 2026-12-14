@@ -752,6 +752,144 @@ export const disputeListResponseSchema = z.object({ items: z.array(claimDisputeS
 export const disputeResponseSchema = z.object({ dispute: claimDisputeSchema }).strict()
 export const retractionResponseSchema = z.object({ retraction: articleRetractionSchema }).strict()
 
+// --- Subject communities -----------------------------------------------------
+
+export const communityRefSchema = z.object({ username: z.string(), name: z.string() }).strict()
+export const communitySchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  description: z.string(),
+  topic: z.object({ name: z.string(), slug: nullableString }).strict().nullable(),
+  createdBy: communityRefSchema.nullable(),
+  createdById: nullableString,
+  memberCount: z.number().int().nonnegative(),
+  articleCount: z.number().int().nonnegative(),
+  viewerRole: z.enum(['creator', 'steward', 'member']).nullable().optional(),
+  createdAt: z.string().datetime({ offset: true }).nullable().optional(),
+}).strict()
+export const communityPageSchema = z.object({ items: z.array(communitySchema), ...pageFields }).strict()
+export const communityMemberSchema = z.object({
+  contributorId: z.string(),
+  role: z.enum(['member', 'steward']),
+  joinedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  contributor: communityRefSchema.nullable(),
+  ownerAddress: nullableString,
+}).strict()
+export const communityMembersResponseSchema = z.object({ items: z.array(communityMemberSchema) }).strict()
+export const communityCuratedArticleSchema = z.object({
+  articleId: z.string(),
+  articleSlug: z.string(),
+  title: z.string(),
+  summary: z.string(),
+  tags: z.array(z.string()),
+  addedBy: communityRefSchema.nullable(),
+  addedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  review: z.object({
+    status: z.enum(['none', 'requested', 'reviewed']),
+    flaggedAt: z.string().datetime({ offset: true }).nullable().optional(),
+    flaggedById: nullableString,
+    reviewedAt: z.string().datetime({ offset: true }).nullable().optional(),
+    reviewedById: nullableString,
+    note: nullableString,
+  }).strict(),
+}).strict()
+export const communityArticlesResponseSchema = z.object({
+  items: z.array(communityCuratedArticleSchema),
+  ...pageFields,
+}).strict()
+export const communityDetailResponseSchema = z.object({
+  community: communitySchema,
+  stewards: z.array(communityMemberSchema),
+  featuredArticles: z.array(communityCuratedArticleSchema),
+}).strict()
+export const communityResponseSchema = z.object({ community: communitySchema }).strict()
+export const communityJoinResponseSchema = z.object({
+  communityId: z.string(),
+  role: z.string(),
+  joined: z.boolean().optional(),
+}).strict()
+export const communityItemResponseSchema = z.object({ item: communityCuratedArticleSchema, added: z.boolean().optional() }).strict()
+export const communityGenericResponseSchema = z.object({
+  communityId: z.string().optional(),
+  articleId: z.string().optional(),
+  contributorId: z.string().optional(),
+  member: communityMemberSchema.optional(),
+  item: communityCuratedArticleSchema.optional(),
+  removed: z.boolean().optional(),
+  left: z.boolean().optional(),
+}).strict()
+
+// --- Learning paths ---------------------------------------------------------
+
+export const learningPathItemSchema = z.object({
+  position: z.number().int().positive(),
+  articleId: z.string(),
+  articleSlug: z.string(),
+  title: z.string(),
+  summary: z.string(),
+  tags: z.array(z.string()),
+  note: z.string(),
+}).strict()
+export const learningPathProgressSchema = z.object({
+  completed: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+  items: z.array(z.object({ articleId: z.string(), completed: z.boolean() }).strict()),
+}).strict()
+export const learningPathSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  title: z.string(),
+  description: z.string().nullable(),
+  author: communityRefSchema.nullable(),
+  authorId: nullableString,
+  status: z.enum(['draft', 'published', 'archived']),
+  publishedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  itemCount: z.number().int().nonnegative().optional(),
+  items: z.array(learningPathItemSchema).optional(),
+  progress: learningPathProgressSchema.nullable().optional(),
+  createdAt: z.string().datetime({ offset: true }).nullable().optional(),
+  updatedAt: z.string().datetime({ offset: true }).nullable().optional(),
+}).strict()
+export const learningPathPageSchema = z.object({ items: z.array(learningPathSchema), ...pageFields }).strict()
+export const learningPathResponseSchema = z.object({ path: learningPathSchema, added: z.boolean().optional() }).strict()
+
+// --- Editorial governance ---------------------------------------------------
+
+export const governanceTallySchema = z.object({
+  for: z.number().int().nonnegative(),
+  against: z.number().int().nonnegative(),
+  abstain: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+  quorumMet: z.boolean(),
+  decided: z.number().int().nonnegative(),
+  threshold: z.number(),
+}).strict()
+export const governanceProposalSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  body: z.string(),
+  category: z.enum(['policy', 'editorial-rule', 'other']),
+  author: communityRefSchema.nullable(),
+  status: z.enum(['open', 'passed', 'failed', 'withdrawn']),
+  persistedStatus: z.enum(['open', 'passed', 'failed', 'withdrawn']).optional(),
+  opensAt: z.string().datetime({ offset: true }).nullable().optional(),
+  closesAt: z.string().datetime({ offset: true }).nullable().optional(),
+  quorum: z.number().int().positive(),
+  passThreshold: z.number(),
+  tally: governanceTallySchema.nullable().optional(),
+  closedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  viewerVote: z.enum(['for', 'against', 'abstain']).nullable().optional(),
+  createdAt: z.string().datetime({ offset: true }).nullable().optional(),
+  updatedAt: z.string().datetime({ offset: true }).nullable().optional(),
+}).strict()
+export const governanceProposalPageSchema = z.object({ items: z.array(governanceProposalSchema), ...pageFields }).strict()
+export const governanceProposalResponseSchema = z.object({ proposal: governanceProposalSchema }).strict()
+export const governanceCloseResponseSchema = z.object({
+  proposal: governanceProposalSchema,
+  closed: z.boolean(),
+}).strict()
+
 export type PreparedPublication = z.infer<typeof preparedPublicationSchema>
 export type PublicationStatusResponse = z.infer<typeof publicationStatusResponseSchema>
 export type ApiArticle = z.infer<typeof articleSchema>
@@ -789,4 +927,10 @@ export type ApiAttributionCertificate = z.infer<typeof attributionCertificateSch
 export type ApiCertificateVerifyResult = z.infer<typeof certificateVerifyResponseSchema>
 export type ApiKey = z.infer<typeof apiKeySchema>
 export type ApiKeyCreateResponse = z.infer<typeof apiKeyCreateResponseSchema>
+export type ApiCommunity = z.infer<typeof communitySchema>
+export type ApiCommunityMember = z.infer<typeof communityMemberSchema>
+export type ApiCommunityArticle = z.infer<typeof communityCuratedArticleSchema>
+export type ApiLearningPath = z.infer<typeof learningPathSchema>
+export type ApiLearningPathItem = z.infer<typeof learningPathItemSchema>
+export type ApiGovernanceProposal = z.infer<typeof governanceProposalSchema>
 export type ApiPage<T> = { items: T[]; nextCursor?: string | null; total?: number | null }

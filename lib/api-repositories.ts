@@ -79,6 +79,27 @@ import {
   sharedBookmarkCollectionSchema,
   topicFollowListSchema,
   topicFollowResponseSchema,
+  communitySchema,
+  communityPageSchema,
+  communityMembersResponseSchema,
+  communityArticlesResponseSchema,
+  communityDetailResponseSchema,
+  communityResponseSchema,
+  communityJoinResponseSchema,
+  communityItemResponseSchema,
+  communityGenericResponseSchema,
+  learningPathSchema,
+  learningPathPageSchema,
+  learningPathResponseSchema,
+  governanceProposalSchema,
+  governanceProposalPageSchema,
+  governanceProposalResponseSchema,
+  governanceCloseResponseSchema,
+  type ApiCommunity,
+  type ApiCommunityMember,
+  type ApiCommunityArticle,
+  type ApiLearningPath,
+  type ApiGovernanceProposal,
   type ApiActivityEvent,
   type ApiArticle,
   type ApiArticleRelation,
@@ -186,6 +207,34 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
     knowledgeGraph: {
       get: (options: { article?: string; depth?: number; limit?: number } = {}, signal?: AbortSignal): Promise<ApiKnowledgeGraph> =>
         get(`knowledge-graph${queryString({ article: options.article, depth: options.depth, limit: options.limit })}`, knowledgeGraphSchema, signal),
+    },
+    communities: {
+      list: (query: ApiListQuery = {}, signal?: AbortSignal): Promise<ApiPage<ApiCommunity>> =>
+        get(`communities${queryString(query)}`, communityPageSchema, signal),
+      async get(slug: string, signal?: AbortSignal) {
+        try { return await get(`communities/${pathSegment(slug)}`, communityDetailResponseSchema, signal) }
+        catch (error) { if (isNotFound(error)) return undefined; throw error }
+      },
+      articles: (slug: string, query: ApiListQuery = {}, signal?: AbortSignal): Promise<ApiPage<ApiCommunityArticle>> =>
+        get(`communities/${pathSegment(slug)}/articles${queryString(query)}`, communityArticlesResponseSchema, signal),
+      members: (slug: string, signal?: AbortSignal): Promise<{ items: ApiCommunityMember[] }> =>
+        get(`communities/${pathSegment(slug)}/members`, communityMembersResponseSchema, signal),
+    },
+    learningPaths: {
+      list: (query: ApiListQuery = {}, signal?: AbortSignal): Promise<ApiPage<ApiLearningPath>> =>
+        get(`learning-paths${queryString(query)}`, learningPathPageSchema, signal),
+      async get(slug: string, signal?: AbortSignal) {
+        try { return await get(`learning-paths/${pathSegment(slug)}`, learningPathResponseSchema, signal) }
+        catch (error) { if (isNotFound(error)) return undefined; throw error }
+      },
+    },
+    governance: {
+      proposals: (query: ApiListQuery & { status?: string } = {}, signal?: AbortSignal): Promise<ApiPage<ApiGovernanceProposal>> =>
+        get(`governance/proposals${queryString({ status: query.status, cursor: query.cursor, limit: query.limit })}`, governanceProposalPageSchema, signal),
+      async proposal(id: string, signal?: AbortSignal) {
+        try { return await get(`governance/proposals/${pathSegment(id)}`, governanceProposalResponseSchema, signal) }
+        catch (error) { if (isNotFound(error)) return undefined; throw error }
+      },
     },
     activity: {
       list: (query: ApiListQuery & { type?: ApiActivityEvent['type']; actor?: string; articleSlug?: string } = {}, signal?: AbortSignal): Promise<ApiPage<ApiActivityEvent>> => get(`activity${queryString(query)}`, activityPageSchema, signal),
@@ -318,6 +367,62 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
         post(`me/articles/${pathSegment(slug)}/retractions`, retractionResponseSchema, input, signal),
       withdrawRetraction: (retractionId: string, signal?: AbortSignal) =>
         post(`me/retractions/${pathSegment(retractionId)}/withdraw`, z.object({ ok: z.boolean() }).strict(), signal),
+      communities: (signal?: AbortSignal): Promise<{ items: ApiCommunity[] }> =>
+        get('me/communities', z.object({ items: z.array(communitySchema) }).strict(), signal),
+      createCommunity: (input: { name: string; slug?: string; description?: string; topic?: string }, signal?: AbortSignal) =>
+        post('me/communities', communityResponseSchema, input, signal),
+      getCommunity: (slugOrId: string, signal?: AbortSignal) =>
+        get(`me/communities/${pathSegment(slugOrId)}`, communityDetailResponseSchema, signal),
+      joinCommunity: (slugOrId: string, signal?: AbortSignal) =>
+        post(`me/communities/${pathSegment(slugOrId)}/join`, communityJoinResponseSchema, {}, signal),
+      leaveCommunity: (slugOrId: string, signal?: AbortSignal) =>
+        post(`me/communities/${pathSegment(slugOrId)}/leave`, communityGenericResponseSchema, {}, signal),
+      communityReviewQueue: (slugOrId: string, signal?: AbortSignal): Promise<{ items: ApiCommunityArticle[] }> =>
+        get(`me/communities/${pathSegment(slugOrId)}/review-queue`, communityArticlesResponseSchema, signal),
+      communityMembers: (slugOrId: string, signal?: AbortSignal): Promise<{ items: ApiCommunityMember[] }> =>
+        get(`me/communities/${pathSegment(slugOrId)}/members`, communityMembersResponseSchema, signal),
+      setCommunityMemberRole: (slugOrId: string, memberRef: string, role: 'member' | 'steward', signal?: AbortSignal) =>
+        patch(`me/communities/${pathSegment(slugOrId)}/members/${pathSegment(memberRef)}`, communityGenericResponseSchema, { role }, signal),
+      removeCommunityMember: (slugOrId: string, memberRef: string, signal?: AbortSignal) =>
+        del(`me/communities/${pathSegment(slugOrId)}/members/${pathSegment(memberRef)}`, communityGenericResponseSchema, signal),
+      addCommunityArticle: (slugOrId: string, articleSlug: string, signal?: AbortSignal) =>
+        post(`me/communities/${pathSegment(slugOrId)}/articles`, communityItemResponseSchema, { articleSlug }, signal),
+      removeCommunityArticle: (slugOrId: string, articleSlug: string, signal?: AbortSignal) =>
+        del(`me/communities/${pathSegment(slugOrId)}/articles/${pathSegment(articleSlug)}`, communityGenericResponseSchema, signal),
+      flagCommunityArticle: (slugOrId: string, articleSlug: string, signal?: AbortSignal) =>
+        post(`me/communities/${pathSegment(slugOrId)}/articles/${pathSegment(articleSlug)}/review-flag`, communityItemResponseSchema, {}, signal),
+      reviewCommunityArticle: (slugOrId: string, articleSlug: string, input: { note?: string } = {}, signal?: AbortSignal) =>
+        post(`me/communities/${pathSegment(slugOrId)}/articles/${pathSegment(articleSlug)}/review`, communityItemResponseSchema, input, signal),
+      learningPaths: (signal?: AbortSignal): Promise<{ items: ApiLearningPath[] }> =>
+        get('me/learning-paths', z.object({ items: z.array(learningPathSchema) }).strict(), signal),
+      createLearningPath: (input: { title: string; slug?: string; description?: string }, signal?: AbortSignal) =>
+        post('me/learning-paths', learningPathResponseSchema, input, signal),
+      getLearningPath: (slugOrId: string, signal?: AbortSignal) =>
+        get(`me/learning-paths/${pathSegment(slugOrId)}`, learningPathResponseSchema, signal),
+      updateLearningPath: (slugOrId: string, input: { title?: string; description?: string; status?: 'draft' | 'published' | 'archived' }, signal?: AbortSignal) =>
+        patch(`me/learning-paths/${pathSegment(slugOrId)}`, learningPathResponseSchema, input, signal),
+      addLearningPathItem: (slugOrId: string, input: { articleSlug: string; note?: string; position?: number }, signal?: AbortSignal) =>
+        post(`me/learning-paths/${pathSegment(slugOrId)}/items`, learningPathResponseSchema, input, signal),
+      reorderLearningPathItems: (slugOrId: string, articleSlugs: string[], signal?: AbortSignal) =>
+        patch(`me/learning-paths/${pathSegment(slugOrId)}/items`, learningPathResponseSchema, { articleSlugs }, signal),
+      removeLearningPathItem: (slugOrId: string, articleSlug: string, signal?: AbortSignal) =>
+        del(`me/learning-paths/${pathSegment(slugOrId)}/items/${pathSegment(articleSlug)}`, learningPathResponseSchema, signal),
+      completeLearningPathItem: (slugOrId: string, articleSlug: string, completed = true, signal?: AbortSignal) =>
+        completed
+          ? post(`me/learning-paths/${pathSegment(slugOrId)}/progress/${pathSegment(articleSlug)}`, learningPathResponseSchema, {}, signal)
+          : del(`me/learning-paths/${pathSegment(slugOrId)}/progress/${pathSegment(articleSlug)}`, learningPathResponseSchema, signal),
+      governanceProposals: (signal?: AbortSignal): Promise<{ items: ApiGovernanceProposal[] }> =>
+        get('me/governance/proposals', governanceProposalPageSchema, signal),
+      createGovernanceProposal: (input: { title: string; body: string; category?: string; closesAt: string; quorum?: number; passThreshold?: number }, signal?: AbortSignal) =>
+        post('me/governance/proposals', governanceProposalResponseSchema, input, signal),
+      governanceProposal: (id: string, signal?: AbortSignal) =>
+        get(`me/governance/proposals/${pathSegment(id)}`, governanceProposalResponseSchema, signal),
+      voteGovernanceProposal: (id: string, choice: 'for' | 'against' | 'abstain', signal?: AbortSignal) =>
+        post(`me/governance/proposals/${pathSegment(id)}/votes`, governanceProposalResponseSchema, { choice }, signal),
+      withdrawGovernanceProposal: (id: string, signal?: AbortSignal) =>
+        post(`me/governance/proposals/${pathSegment(id)}/withdraw`, governanceProposalResponseSchema, {}, signal),
+      closeGovernanceProposal: (id: string, signal?: AbortSignal) =>
+        post(`me/governance/proposals/${pathSegment(id)}/close`, governanceCloseResponseSchema, {}, signal),
     },
   }
 }

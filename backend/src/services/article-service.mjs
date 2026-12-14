@@ -1,4 +1,4 @@
-import { getArticleBySlug, getForkOrigin, listArticleForks } from '../repositories/article-repository.mjs'
+import { getArticleBySlug, getForkOrigin, listArticleForks, listArticles } from '../repositories/article-repository.mjs'
 import { toArticleDetail, toArticleSummary } from '../mappers.mjs'
 import { iso } from '../http.mjs'
 

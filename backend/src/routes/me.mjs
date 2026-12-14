@@ -161,6 +161,77 @@ export function match(method, segments) {
   if (method === 'POST' && segments[1] === 'retractions' && segments[3] === 'withdraw' && segments.length === 4) {
     return { name: 'withdrawRetraction', retractionId: segments[2] }
   }
+  if (segments[1] === 'communities' && segments.length === 2) {
+    if (method === 'GET') return { name: 'listMyCommunities' }
+    if (method === 'POST') return { name: 'createCommunity' }
+  }
+  if (segments[1] === 'communities' && segments.length >= 3) {
+    const communityRef = segments[2]
+    if (segments.length === 3) {
+      if (method === 'GET') return { name: 'getMyCommunity', communityRef }
+    }
+    if (segments.length === 4) {
+      const action = segments[3]
+      if (method === 'POST' && action === 'join') return { name: 'joinCommunity', communityRef }
+      if (method === 'POST' && action === 'leave') return { name: 'leaveCommunity', communityRef }
+      if (method === 'GET' && action === 'review-queue') return { name: 'communityReviewQueue', communityRef }
+      if (method === 'GET' && action === 'members') return { name: 'communityMembers', communityRef }
+      if (method === 'POST' && action === 'articles') return { name: 'addCommunityArticle', communityRef }
+    }
+    if (segments.length === 5 && segments[3] === 'members' && method === 'PATCH') {
+      return { name: 'setCommunityMemberRole', communityRef, memberRef: segments[4] }
+    }
+    if (segments.length === 5 && segments[3] === 'members' && method === 'DELETE') {
+      return { name: 'removeCommunityMember', communityRef, memberRef: segments[4] }
+    }
+    if (segments.length === 5 && segments[3] === 'articles' && method === 'DELETE') {
+      return { name: 'removeCommunityArticle', communityRef, articleSlug: segments[4] }
+    }
+    if (segments.length === 6 && segments[3] === 'articles' && segments[5] === 'review-flag' && method === 'POST') {
+      return { name: 'flagCommunityArticle', communityRef, articleSlug: segments[4] }
+    }
+    if (segments.length === 6 && segments[3] === 'articles' && segments[5] === 'review' && method === 'POST') {
+      return { name: 'reviewCommunityArticle', communityRef, articleSlug: segments[4] }
+    }
+  }
+  if (segments[1] === 'learning-paths' && segments.length === 2) {
+    if (method === 'GET') return { name: 'listMyLearningPaths' }
+    if (method === 'POST') return { name: 'createLearningPath' }
+  }
+  if (segments[1] === 'learning-paths' && segments.length >= 3) {
+    const pathRef = segments[2]
+    if (segments.length === 3) {
+      if (method === 'GET') return { name: 'getMyLearningPath', pathRef }
+      if (method === 'PATCH') return { name: 'updateLearningPath', pathRef }
+    }
+    if (segments.length === 4 && segments[3] === 'items') {
+      if (method === 'POST') return { name: 'addLearningPathItem', pathRef }
+      if (method === 'PATCH') return { name: 'reorderLearningPathItems', pathRef }
+    }
+    if (segments.length === 5 && segments[3] === 'items' && method === 'DELETE') {
+      return { name: 'removeLearningPathItem', pathRef, articleSlug: segments[4] }
+    }
+    if (segments.length === 5 && segments[3] === 'progress' && method === 'POST') {
+      return { name: 'completeLearningPathItem', pathRef, articleSlug: segments[4] }
+    }
+    if (segments.length === 5 && segments[3] === 'progress' && method === 'DELETE') {
+      return { name: 'uncompleteLearningPathItem', pathRef, articleSlug: segments[4] }
+    }
+  }
+  if (segments[1] === 'governance' && segments[2] === 'proposals' && segments.length === 3) {
+    if (method === 'GET') return { name: 'listMyGovernanceProposals' }
+    if (method === 'POST') return { name: 'createGovernanceProposal' }
+  }
+  if (segments[1] === 'governance' && segments[2] === 'proposals' && segments.length === 4) {
+    if (method === 'GET') return { name: 'getMyGovernanceProposal', proposalId: segments[3] }
+  }
+  if (segments[1] === 'governance' && segments[2] === 'proposals' && segments.length === 5) {
+    const proposalId = segments[3]
+    const action = segments[4]
+    if (method === 'POST' && action === 'votes') return { name: 'voteGovernanceProposal', proposalId }
+    if (method === 'POST' && action === 'withdraw') return { name: 'withdrawGovernanceProposal', proposalId }
+    if (method === 'POST' && action === 'close') return { name: 'closeGovernanceProposal', proposalId }
+  }
   return null
 }
 
@@ -553,6 +624,118 @@ export async function handle(ctx, matched) {
 
   if (matched.name === 'withdrawRetraction') {
     return { status: 200, body: await services.disputes.withdrawRetraction(ownerAddress, uuidParam(matched.retractionId)) }
+  }
+
+  // --- Subject communities -------------------------------------------------
+  if (matched.name === 'listMyCommunities') {
+    return { status: 200, body: await services.communities.mine(ownerAddress) }
+  }
+  if (matched.name === 'createCommunity') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 201, body: await services.communities.create(ownerAddress, body) }
+  }
+  if (matched.name === 'getMyCommunity') {
+    return { status: 200, body: await services.communities.getBySlug(matched.communityRef, { ownerAddress }) }
+  }
+  if (matched.name === 'joinCommunity') {
+    return { status: 200, body: await services.communities.join(ownerAddress, matched.communityRef) }
+  }
+  if (matched.name === 'leaveCommunity') {
+    return { status: 200, body: await services.communities.leave(ownerAddress, matched.communityRef) }
+  }
+  if (matched.name === 'communityReviewQueue') {
+    return { status: 200, body: await services.communities.reviewQueue(ownerAddress, matched.communityRef) }
+  }
+  if (matched.name === 'communityMembers') {
+    return { status: 200, body: await services.communities.members(matched.communityRef) }
+  }
+  if (matched.name === 'setCommunityMemberRole') {
+    const body = await readJsonBody(ctx.request)
+    return {
+      status: 200,
+      body: await services.communities.setMemberRole(ownerAddress, matched.communityRef, matched.memberRef, body?.role),
+    }
+  }
+  if (matched.name === 'removeCommunityMember') {
+    return { status: 200, body: await services.communities.removeMember(ownerAddress, matched.communityRef, matched.memberRef) }
+  }
+  if (matched.name === 'addCommunityArticle') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 201, body: await services.communities.addArticle(ownerAddress, matched.communityRef, body) }
+  }
+  if (matched.name === 'removeCommunityArticle') {
+    return { status: 200, body: await services.communities.removeArticle(ownerAddress, matched.communityRef, decodeURIComponent(matched.articleSlug)) }
+  }
+  if (matched.name === 'flagCommunityArticle') {
+    return { status: 200, body: await services.communities.flagForReview(ownerAddress, matched.communityRef, decodeURIComponent(matched.articleSlug)) }
+  }
+  if (matched.name === 'reviewCommunityArticle') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.communities.reviewArticle(ownerAddress, matched.communityRef, decodeURIComponent(matched.articleSlug), body) }
+  }
+
+  // --- Learning paths ------------------------------------------------------
+  if (matched.name === 'listMyLearningPaths') {
+    return { status: 200, body: await services.learningPaths.mine(ownerAddress) }
+  }
+  if (matched.name === 'createLearningPath') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 201, body: await services.learningPaths.create(ownerAddress, body) }
+  }
+  if (matched.name === 'getMyLearningPath') {
+    return { status: 200, body: await services.learningPaths.getBySlug(matched.pathRef, { ownerAddress }) }
+  }
+  if (matched.name === 'updateLearningPath') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.learningPaths.update(ownerAddress, matched.pathRef, body) }
+  }
+  if (matched.name === 'addLearningPathItem') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 201, body: await services.learningPaths.addItem(ownerAddress, matched.pathRef, body) }
+  }
+  if (matched.name === 'reorderLearningPathItems') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.learningPaths.reorder(ownerAddress, matched.pathRef, body) }
+  }
+  if (matched.name === 'removeLearningPathItem') {
+    return { status: 200, body: await services.learningPaths.removeItem(ownerAddress, matched.pathRef, decodeURIComponent(matched.articleSlug)) }
+  }
+  if (matched.name === 'completeLearningPathItem') {
+    const body = await readJsonBody(ctx.request)
+    return {
+      status: 200,
+      body: await services.learningPaths.markComplete(ownerAddress, matched.pathRef, decodeURIComponent(matched.articleSlug), {
+        completed: body?.completed !== false,
+      }),
+    }
+  }
+  if (matched.name === 'uncompleteLearningPathItem') {
+    return {
+      status: 200,
+      body: await services.learningPaths.markComplete(ownerAddress, matched.pathRef, decodeURIComponent(matched.articleSlug), { completed: false }),
+    }
+  }
+
+  // --- Editorial governance ------------------------------------------------
+  if (matched.name === 'listMyGovernanceProposals') {
+    return { status: 200, body: await services.governance.mine(ownerAddress) }
+  }
+  if (matched.name === 'createGovernanceProposal') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 201, body: await services.governance.create(ownerAddress, body) }
+  }
+  if (matched.name === 'getMyGovernanceProposal') {
+    return { status: 200, body: await services.governance.get(matched.proposalId, { ownerAddress }) }
+  }
+  if (matched.name === 'voteGovernanceProposal') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 201, body: await services.governance.vote(ownerAddress, uuidParam(matched.proposalId), body) }
+  }
+  if (matched.name === 'withdrawGovernanceProposal') {
+    return { status: 200, body: await services.governance.withdraw(ownerAddress, uuidParam(matched.proposalId)) }
+  }
+  if (matched.name === 'closeGovernanceProposal') {
+    return { status: 200, body: await services.governance.close(uuidParam(matched.proposalId)) }
   }
 
   return { status: 200, body: await services.notifications.markAllRead(ownerAddress) }

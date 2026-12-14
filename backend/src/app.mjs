@@ -13,6 +13,7 @@ import * as publicationRoutes from './routes/publications.mjs'
 import * as communityRoutes from './routes/community.mjs'
 import * as certificateRoutes from './routes/certificates.mjs'
 import * as publicApiRoutes from './routes/public-api.mjs'
+import * as roadmapRoutes from './routes/roadmap.mjs'
 import { extractApiKeyToken } from './auth/api-key-auth.mjs'
 import { createArticleService } from './services/article-service.mjs'
 import { createTopicService } from './services/topic-service.mjs'
@@ -36,11 +37,14 @@ import { createAttributionCertificateService } from './services/attribution-cert
 import { createApiKeyService } from './services/api-key-service.mjs'
 import { createExportService } from './services/export-service.mjs'
 import { createEmbedder } from './services/embedding-service.mjs'
+import { createCommunityService } from './services/community-service.mjs'
+import { createLearningPathService } from './services/learning-path-service.mjs'
+import { createGovernanceService } from './services/governance-service.mjs'
 
 const API_VERSION = '0.1.0'
 const NO_STORE = { 'Cache-Control': 'no-store' }
 
-const PUBLIC_ROUTES = [articleRoutes, topicRoutes, contributorRoutes, searchRoutes, revisionRoutes, activityRoutes, authRoutes, communityRoutes, certificateRoutes]
+const PUBLIC_ROUTES = [articleRoutes, topicRoutes, contributorRoutes, searchRoutes, revisionRoutes, activityRoutes, authRoutes, communityRoutes, certificateRoutes, roadmapRoutes]
 const PRIVATE_ROUTES = [meRoutes, publicationRoutes]
 const DEVELOPER_ROUTES = [publicApiRoutes]
 
@@ -103,6 +107,9 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = n
     })
     services.apiKeys = createApiKeyService(db)
     services.exports = createExportService(db)
+    services.communities = createCommunityService(db)
+    services.learningPaths = createLearningPathService(db)
+    services.governance = createGovernanceService(db)
   }
 
   async function dispatch(request, response, { method, pathname, searchParams, segments, identity, corsHeaders, apiKey = null, developerHeaders = {} }) {
@@ -247,34 +254,37 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = n
     // get 403 inside dispatch; rate limits get 429 here.
     let apiKey = null
     let developerHeaders = {}
-    if (isDeveloperNamespace(pathname)) {
-      const token = extractApiKeyToken(request)
-      if (!token) {
-        return json(response, 401, { error: { code: 'UNAUTHORIZED', message: 'A valid API key is required (Authorization: Bearer dcp_live_…).' } }, corsHeaders)
-      }
-      if (!services?.apiKeys) {
-        return json(response, 503, { error: { code: 'SERVICE_UNAVAILABLE', message: 'The developer API is not configured.' } }, corsHeaders)
-      }
-      apiKey = await services.apiKeys.validateKey(token)
-      if (!apiKey) {
-        return json(response, 401, { error: { code: 'UNAUTHORIZED', message: 'The API key is invalid, revoked or expired.' } }, corsHeaders)
-      }
-      try {
-        const rate = await services.apiKeys.enforceRateLimit(apiKey)
-        developerHeaders = rate.headers
-      } catch (error) {
-        if (error instanceof HttpError && error.status === 429) {
-          return json(response, 429, { error: { code: error.code, message: error.message, details: error.details ?? null } }, {
-            ...corsHeaders,
-            ...(error.details?.retryAfter ? { 'Retry-After': String(error.details.retryAfter) } : {}),
-          })
-        }
-        throw error
-      }
-      void services.apiKeys.touchLastUsed(apiKey)
-    }
 
     try {
+      if (isDeveloperNamespace(pathname)) {
+        const token = extractApiKeyToken(request)
+        if (!token) {
+          return json(response, 401, { error: { code: 'UNAUTHORIZED', message: 'A valid API key is required (Authorization: Bearer dcp_live_…).' } }, corsHeaders)
+        }
+        if (!services?.apiKeys) {
+          return json(response, 503, { error: { code: 'SERVICE_UNAVAILABLE', message: 'The developer API is not configured.' } }, corsHeaders)
+        }
+        apiKey = await services.apiKeys.validateKey(token)
+        if (!apiKey) {
+          return json(response, 401, { error: { code: 'UNAUTHORIZED', message: 'The API key is invalid, revoked or expired.' } }, corsHeaders)
+        }
+        try {
+          const rate = await services.apiKeys.enforceRateLimit(apiKey)
+          developerHeaders = rate.headers
+        } catch (error) {
+          if (error instanceof HttpError && error.status === 429) {
+            return json(response, 429, { error: { code: error.code, message: error.message, details: error.details ?? null } }, {
+              ...corsHeaders,
+              ...(error.details?.retryAfter ? { 'Retry-After': String(error.details.retryAfter) } : {}),
+            })
+          }
+          throw error
+        }
+        services.apiKeys.touchLastUsed(apiKey).catch((error) => {
+          console.error('Failed to update API key last-used timestamp:', error)
+        })
+      }
+
       if (method === 'GET' && pathname === '/v1/me') {
         let user = { id: identity.userId, username: null, displayName: null, walletAddress: identity.walletAddress || null }
         if (services) {
