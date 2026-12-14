@@ -11,6 +11,8 @@
     "start": "node src/server.mjs",
     "worker:references": "node src/workers/reference-checker-worker.mjs",
     "worker:embeddings": "node src/workers/embedding-worker.mjs",
+    "worker:archive": "node src/workers/archive-worker.mjs",
+    "worker:digest": "node src/workers/digest-worker.mjs",
     "test": "node --test"
   },
   "dependencies": {

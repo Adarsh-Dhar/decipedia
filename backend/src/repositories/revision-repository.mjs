@@ -69,3 +69,11 @@ export async function getRevisionById(db, articleId, revisionId) {
   )
   return result.rows[0] || null
 }
+
+export async function getRevisionByNumber(db, articleId, revisionNumber) {
+  const result = await db.query(
+    `${REVISION_SELECT} where rv.article_id = $1::uuid and rv.revision_number = $2 limit 1`,
+    [articleId, revisionNumber],
+  )
+  return result.rows[0] || null
+}

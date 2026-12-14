@@ -5,6 +5,8 @@ export type ApiContentPage =
   | 'communities' | 'community' | 'learning-paths' | 'learning-path' | 'governance' | 'governance-proposal'
   | 'settings-notifications' | 'settings-preferences' | 'settings-developer'
   | 'dashboard' | 'contributions' | 'saved' | 'notifications' | 'leaderboard' | 'unsupported'
+  | 'transparency' | 'knowledge-gaps' | 'entities' | 'entity' | 'watchlist'
+  | 'article-claims' | 'article-transparency' | 'article-analytics' | 'article-archive' | 'article-translations' | 'article-read'
 
 export function resolveApiContentRoute(pathname: string) {
   const compareMatch = pathname.match(/^\/articles\/([^/]+)\/history\/compare$/)
@@ -17,6 +19,13 @@ export function resolveApiContentRoute(pathname: string) {
   const collaborateMatch = pathname.match(/^\/articles\/([^/]+)\/collaborate$/)
   const forksMatch = pathname.match(/^\/articles\/([^/]+)\/forks$/)
   const provenanceMatch = pathname.match(/^\/articles\/([^/]+)\/provenance$/)
+  const claimsMatch = pathname.match(/^\/articles\/([^/]+)\/claims$/)
+  const articleTransparencyMatch = pathname.match(/^\/articles\/([^/]+)\/transparency$/)
+  const articleAnalyticsMatch = pathname.match(/^\/articles\/([^/]+)\/analytics$/)
+  const articleArchiveMatch = pathname.match(/^\/articles\/([^/]+)\/archive$/)
+  const articleTranslationsMatch = pathname.match(/^\/articles\/([^/]+)\/translations$/)
+  const articleReadMatch = pathname.match(/^\/articles\/([^/]+)\/read$/)
+  const entityMatch = pathname.match(/^\/entities\/([^/]+)$/)
   const isNewArticle = pathname === '/articles/new'
   const articleMatch = isNewArticle ? null : pathname.match(/^\/articles\/([^/]+)$/)
   const topicMatch = pathname.match(/^\/topics\/([^/]+)$/)
@@ -25,7 +34,7 @@ export function resolveApiContentRoute(pathname: string) {
   const learningPathMatch = pathname.match(/^\/learning-paths\/([^/]+)$/)
   const governanceProposalMatch = pathname.match(/^\/governance\/([^/]+)$/)
   const historySlug = historyMatch?.[1] || compareMatch?.[1]
-  const articleSlug = articleMatch?.[1] || reviewsMatch?.[1] || discussionMatch?.[1] || proposalsMatch?.[1] || disputesMatch?.[1] || collaborateMatch?.[1] || forksMatch?.[1] || provenanceMatch?.[1]
+  const articleSlug = articleMatch?.[1] || reviewsMatch?.[1] || discussionMatch?.[1] || proposalsMatch?.[1] || disputesMatch?.[1] || collaborateMatch?.[1] || forksMatch?.[1] || provenanceMatch?.[1] || claimsMatch?.[1] || articleTransparencyMatch?.[1] || articleAnalyticsMatch?.[1] || articleArchiveMatch?.[1] || articleTranslationsMatch?.[1] || articleReadMatch?.[1]
   const page: ApiContentPage = pathname === '/' ? 'home'
     : pathname === '/explore' ? 'explore'
     : pathname === '/search' ? 'search'
@@ -46,6 +55,12 @@ export function resolveApiContentRoute(pathname: string) {
     : collaborateMatch ? 'collaborate'
     : forksMatch ? 'forks'
     : provenanceMatch ? 'provenance'
+    : claimsMatch ? 'article-claims'
+    : articleTransparencyMatch ? 'article-transparency'
+    : articleAnalyticsMatch ? 'article-analytics'
+    : articleArchiveMatch ? 'article-archive'
+    : articleTranslationsMatch ? 'article-translations'
+    : articleReadMatch ? 'article-read'
     : articleMatch ? 'article'
     : pathname === '/communities' ? 'communities'
     : communityMatch ? 'community'
@@ -55,6 +70,11 @@ export function resolveApiContentRoute(pathname: string) {
     : governanceProposalMatch ? 'governance-proposal'
     : pathname === '/knowledge-graph' ? 'knowledge-graph'
     : pathname === '/moderation' ? 'moderation'
+    : pathname === '/transparency' ? 'transparency'
+    : pathname === '/knowledge-gaps' ? 'knowledge-gaps'
+    : pathname === '/entities' ? 'entities'
+    : entityMatch ? 'entity'
+    : pathname === '/watchlist' ? 'watchlist'
     : pathname === '/settings/notifications' ? 'settings-notifications'
     : pathname === '/settings/preferences' ? 'settings-preferences'
     : pathname === '/settings/developer' ? 'settings-developer'
@@ -66,7 +86,7 @@ export function resolveApiContentRoute(pathname: string) {
 
   return {
     page,
-    slug: topicMatch?.[1] || contributorMatch?.[1] || communityMatch?.[1] || learningPathMatch?.[1] || governanceProposalMatch?.[1] || articleSlug || historySlug || editMatch?.[1] || '',
+    slug: topicMatch?.[1] || contributorMatch?.[1] || communityMatch?.[1] || learningPathMatch?.[1] || governanceProposalMatch?.[1] || entityMatch?.[1] || articleSlug || historySlug || editMatch?.[1] || '',
     articleSlug,
     historySlug,
   }

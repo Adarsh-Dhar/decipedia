@@ -232,6 +232,73 @@ export function match(method, segments) {
     if (method === 'POST' && action === 'withdraw') return { name: 'withdrawGovernanceProposal', proposalId }
     if (method === 'POST' && action === 'close') return { name: 'closeGovernanceProposal', proposalId }
   }
+  // Watchlists: article and contributor follows.
+  if (segments[1] === 'follows' && segments.length === 2 && method === 'GET') {
+    return { name: 'listFollows' }
+  }
+  if (segments[1] === 'follows' && segments[2] === 'articles' && segments.length === 4) {
+    if (method === 'PUT') return { name: 'followArticle', articleSlug: decodeURIComponent(segments[3]) }
+    if (method === 'DELETE') return { name: 'unfollowArticle', articleSlug: decodeURIComponent(segments[3]) }
+  }
+  if (segments[1] === 'follows' && segments[2] === 'contributors' && segments.length === 4) {
+    if (method === 'PUT') return { name: 'followContributor', contributorRef: decodeURIComponent(segments[3]) }
+    if (method === 'DELETE') return { name: 'unfollowContributor', contributorRef: decodeURIComponent(segments[3]) }
+  }
+  if (segments[1] === 'digest' && segments.length === 2) {
+    if (method === 'GET') return { name: 'getDigest' }
+    if (method === 'POST') return { name: 'sendDigest' }
+  }
+  // Reviewer qualifications.
+  if (segments[1] === 'reviewer-qualifications' && segments.length === 2) {
+    if (method === 'GET') return { name: 'listQualifications' }
+    if (method === 'POST') return { name: 'requestQualification' }
+  }
+  if (segments[1] === 'reviewer-qualifications' && segments[2] === 'decisions' && segments.length === 4 && method === 'POST') {
+    return { name: 'decideQualification', contributorRef: decodeURIComponent(segments[3]) }
+  }
+  // Claims.
+  if (segments[1] === 'claims' && segments.length === 2 && method === 'GET') return { name: 'listMyClaims' }
+  if (segments[1] === 'claims' && segments.length === 3 && method === 'DELETE') {
+    return { name: 'deleteClaim', claimId: segments[2] }
+  }
+  if (segments[1] === 'articles' && segments[3] === 'claims' && segments.length === 4 && method === 'POST') {
+    return { name: 'createClaim', slug: segments[2] }
+  }
+  // Knowledge entities.
+  if (segments[1] === 'entities' && segments.length === 2) {
+    if (method === 'GET') return { name: 'listMyEntities' }
+    if (method === 'POST') return { name: 'createEntity' }
+  }
+  if (segments[1] === 'entities' && segments.length === 3) {
+    if (method === 'PATCH') return { name: 'updateEntity', entitySlug: segments[2] }
+  }
+  if (segments[1] === 'entity-relations' && segments.length === 2 && method === 'POST') {
+    return { name: 'proposeEntityRelation' }
+  }
+  if (segments[1] === 'entity-relations' && segments.length === 4 && segments[3] === 'decide' && method === 'POST') {
+    return { name: 'decideEntityRelation', relationId: segments[2] }
+  }
+  if (segments[1] === 'articles' && segments[3] === 'entities' && segments.length === 4) {
+    if (method === 'GET') return { name: 'articleEntities', slug: segments[2] }
+    if (method === 'POST') return { name: 'linkArticleEntity', slug: segments[2] }
+    if (method === 'DELETE') return { name: 'unlinkArticleEntity', slug: segments[2] }
+  }
+  // Translations.
+  if (segments[1] === 'articles' && segments[3] === 'translations' && segments.length === 4) {
+    if (method === 'POST') return { name: 'linkTranslation', slug: segments[2] }
+    if (method === 'DELETE') return { name: 'unlinkTranslation', slug: segments[2] }
+  }
+  if (segments[1] === 'articles' && segments[3] === 'language' && segments.length === 4 && method === 'PUT') {
+    return { name: 'setArticleLanguage', slug: segments[2] }
+  }
+  // Archive.
+  if (segments[1] === 'articles' && segments[3] === 'archive' && segments.length === 4 && method === 'POST') {
+    return { name: 'archiveArticle', slug: segments[2] }
+  }
+  // AI assists on drafts.
+  if (segments[1] === 'drafts' && segments[3] === 'citation-suggestions' && segments.length === 4 && method === 'POST') {
+    return { name: 'draftCitationSuggestions', draftId: segments[2] }
+  }
   return null
 }
 
@@ -736,6 +803,120 @@ export async function handle(ctx, matched) {
   }
   if (matched.name === 'closeGovernanceProposal') {
     return { status: 200, body: await services.governance.close(uuidParam(matched.proposalId)) }
+  }
+
+  // --- Watchlists ----------------------------------------------------------
+  if (matched.name === 'listFollows') {
+    const [articles, contributors] = await Promise.all([
+      services.follows.listArticleFollows(ownerAddress),
+      services.follows.listContributorFollows(ownerAddress),
+    ])
+    return { status: 200, body: { articles: articles.items, contributors: contributors.items } }
+  }
+  if (matched.name === 'followArticle') {
+    return { status: 200, body: await services.follows.followArticle(ownerAddress, decodeURIComponent(matched.articleSlug), true) }
+  }
+  if (matched.name === 'unfollowArticle') {
+    return { status: 200, body: await services.follows.followArticle(ownerAddress, decodeURIComponent(matched.articleSlug), false) }
+  }
+  if (matched.name === 'followContributor') {
+    return { status: 200, body: await services.follows.followContributor(ownerAddress, decodeURIComponent(matched.contributorRef), true) }
+  }
+  if (matched.name === 'unfollowContributor') {
+    return { status: 200, body: await services.follows.followContributor(ownerAddress, decodeURIComponent(matched.contributorRef), false) }
+  }
+  if (matched.name === 'getDigest') {
+    return { status: 200, body: await services.follows.digest(ownerAddress, { send: false }) }
+  }
+  if (matched.name === 'sendDigest') {
+    const body = await readJsonBody(ctx.request).catch(() => ({}))
+    return { status: 200, body: await services.follows.digest(ownerAddress, { send: body?.send === true }) }
+  }
+
+  // --- Reviewer qualifications ----------------------------------------------
+  if (matched.name === 'listQualifications') {
+    return { status: 200, body: await services.qualifications.mine(ownerAddress) }
+  }
+  if (matched.name === 'requestQualification') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 201, body: await services.qualifications.request(ownerAddress, body) }
+  }
+  if (matched.name === 'decideQualification') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.qualifications.decide(ownerAddress, decodeURIComponent(matched.contributorRef), body) }
+  }
+
+  // --- Claims ---------------------------------------------------------------
+  if (matched.name === 'listMyClaims') {
+    const contributor = await services.contributors.getByOwnerAddress(ownerAddress)
+    if (!contributor) return { status: 200, body: { items: [] } }
+    return { status: 200, body: await services.claims.listMine(contributor.id) }
+  }
+  if (matched.name === 'createClaim') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 201, body: await services.claims.create(ownerAddress, decodeURIComponent(matched.slug), body) }
+  }
+  if (matched.name === 'deleteClaim') {
+    return { status: 200, body: await services.claims.remove(ownerAddress, matched.claimId) }
+  }
+
+  // --- Knowledge entities ---------------------------------------------------
+  if (matched.name === 'listMyEntities') {
+    return { status: 200, body: await services.entities.mine(ownerAddress) }
+  }
+  if (matched.name === 'createEntity') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 201, body: await services.entities.create(ownerAddress, body) }
+  }
+  if (matched.name === 'updateEntity') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.entities.update(ownerAddress, decodeURIComponent(matched.entitySlug), body) }
+  }
+  if (matched.name === 'proposeEntityRelation') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 201, body: await services.entities.proposeRelation(ownerAddress, body) }
+  }
+  if (matched.name === 'decideEntityRelation') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.entities.decideRelation(ownerAddress, matched.relationId, body) }
+  }
+  if (matched.name === 'articleEntities') {
+    return { status: 200, body: await services.entities.articleEntities(decodeURIComponent(matched.slug)) }
+  }
+  if (matched.name === 'linkArticleEntity') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.entities.linkArticle(ownerAddress, decodeURIComponent(matched.slug), body) }
+  }
+  if (matched.name === 'unlinkArticleEntity') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.entities.linkArticle(ownerAddress, decodeURIComponent(matched.slug), { ...body, unlink: true }) }
+  }
+
+  // --- Translations ---------------------------------------------------------
+  if (matched.name === 'linkTranslation') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.translations.link(ownerAddress, decodeURIComponent(matched.slug), body) }
+  }
+  if (matched.name === 'unlinkTranslation') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.translations.unlink(ownerAddress, decodeURIComponent(matched.slug), body) }
+  }
+  if (matched.name === 'setArticleLanguage') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.translations.setLanguage(ownerAddress, decodeURIComponent(matched.slug), body) }
+  }
+
+  // --- Archive --------------------------------------------------------------
+  if (matched.name === 'archiveArticle') {
+    const body = await readJsonBody(ctx.request).catch(() => ({}))
+    return { status: 200, body: await services.archive.archiveArticle(ownerAddress, decodeURIComponent(matched.slug), body) }
+  }
+
+  // --- AI assists -----------------------------------------------------------
+  if (matched.name === 'draftCitationSuggestions') {
+    const body = await readJsonBody(ctx.request, 512 * 1024)
+    const text = typeof body?.text === 'string' ? body.text : ''
+    return { status: 200, body: await services.ai.citationSuggestions(null, { text, limit: 20 }) }
   }
 
   return { status: 200, body: await services.notifications.markAllRead(ownerAddress) }

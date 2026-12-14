@@ -1,0 +1,80 @@
+// Reviewer qualifications: topic-scoped credentials that let operators
+// require demonstrated expertise before a contributor can cast review
+// verdicts (REVIEW_REQUIRE_TOPIC_QUALIFICATION=1).
+
+export async function getQualification(db, contributorId, topicId) {
+  const result = await db.query(
+    `select contributor_id as "contributorId", topic_id as "topicId", status,
+            note, decided_by_id as "decidedById", created_at as "createdAt", decided_at as "decidedAt"
+       from content.reviewer_qualifications
+      where contributor_id = $1::uuid and topic_id = $2::uuid limit 1`,
+    [contributorId, topicId],
+  )
+  return result.rows[0] || null
+}
+
+export async function upsertQualificationRequest(db, { contributorId, topicId, note }) {
+  const result = await db.query(
+    `insert into content.reviewer_qualifications (contributor_id, topic_id, status, note)
+     values ($1::uuid, $2::uuid, 'pending', $3)
+     on conflict (contributor_id, topic_id) do update
+       set status = 'pending', note = excluded.note, decided_by_id = null, decided_at = null
+       where content.reviewer_qualifications.status <> 'approved'
+     returning contributor_id as "contributorId", topic_id as "topicId", status`,
+    [contributorId, topicId, note || null],
+  )
+  return result.rows[0] || null
+}
+
+export async function decideQualification(db, { contributorId, topicId, status, decidedById }) {
+  const result = await db.query(
+    `update content.reviewer_qualifications
+        set status = $3, decided_by_id = $4::uuid, decided_at = now()
+      where contributor_id = $1::uuid and topic_id = $2::uuid and status = 'pending'
+      returning contributor_id as "contributorId", topic_id as "topicId", status`,
+    [contributorId, topicId, status, decidedById],
+  )
+  return result.rows[0] || null
+}
+
+export async function listQualificationsForContributor(db, contributorId) {
+  const result = await db.query(
+    `select q.contributor_id as "contributorId", q.topic_id as "topicId",
+            t.slug as "topicSlug", t.name as "topicName",
+            q.status, q.note, q.created_at as "createdAt", q.decided_at as "decidedAt",
+            dc.username as "decidedByUsername", dc.name as "decidedByName"
+       from content.reviewer_qualifications q
+       join content.topics t on t.id = q.topic_id
+       left join content.contributors dc on dc.id = q.decided_by_id
+      where q.contributor_id = $1::uuid
+      order by q.created_at desc`,
+    [contributorId],
+  )
+  return result.rows
+}
+
+export async function listPendingQualifications(db, { limit = 100 } = {}) {
+  const result = await db.query(
+    `select q.contributor_id as "contributorId", q.topic_id as "topicId",
+            t.slug as "topicSlug", t.name as "topicName",
+            q.note, q.created_at as "createdAt",
+            c.username, c.name
+       from content.reviewer_qualifications q
+       join content.topics t on t.id = q.topic_id
+       join content.contributors c on c.id = q.contributor_id
+      where q.status = 'pending'
+      order by q.created_at asc
+      limit $1`,
+    [limit],
+  )
+  return result.rows
+}
+
+export async function isQualifiedReviewer(db, contributorId, topicId) {
+  const result = await db.query(
+    `select 1 from content.reviewer_qualifications
+      where contributor_id = $1::uuid and topic_id = $2::uuid and status = 'approved' limit 1`,
+    [contributorId, topicId],
+  )
+  return result.rows.length > 0
+}

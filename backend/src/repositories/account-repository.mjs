@@ -260,6 +260,7 @@ const NOTIFICATION_FLAGS = new Set([
   'notify_discussion_replies',
   'notify_followed_topics',
   'notify_source_health',
+  'notify_digest',
 ])
 
 export async function notificationEnabled(db, ownerAddress, flag) {
@@ -279,6 +280,7 @@ export async function getAccountPreferences(db, ownerAddress) {
             notify_discussion_replies as "notifyDiscussionReplies",
             notify_followed_topics as "notifyFollowedTopics",
             notify_source_health as "notifySourceHealth",
+            notify_digest as "notifyDigest",
             updated_at as "updatedAt"
        from content.account_preferences where owner_address = $1`,
     [ownerAddress],
@@ -290,8 +292,9 @@ export async function setAccountPreferences(db, ownerAddress, prefs) {
   const result = await db.query(
     `insert into content.account_preferences
        (owner_address, theme, notify_article_updates, notify_review_activity,
-        notify_discussion_replies, notify_followed_topics, notify_source_health, updated_at)
-     values ($1, $2, $3, $4, $5, $6, $7, now())
+        notify_discussion_replies, notify_followed_topics, notify_source_health,
+        notify_digest, updated_at)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, now())
      on conflict (owner_address) do update set
        theme = excluded.theme,
        notify_article_updates = excluded.notify_article_updates,
@@ -299,6 +302,7 @@ export async function setAccountPreferences(db, ownerAddress, prefs) {
        notify_discussion_replies = excluded.notify_discussion_replies,
        notify_followed_topics = excluded.notify_followed_topics,
        notify_source_health = excluded.notify_source_health,
+       notify_digest = excluded.notify_digest,
        updated_at = now()
      returning theme,
        notify_article_updates as "notifyArticleUpdates",
@@ -306,6 +310,7 @@ export async function setAccountPreferences(db, ownerAddress, prefs) {
        notify_discussion_replies as "notifyDiscussionReplies",
        notify_followed_topics as "notifyFollowedTopics",
        notify_source_health as "notifySourceHealth",
+       notify_digest as "notifyDigest",
        updated_at as "updatedAt"`,
     [
       ownerAddress,
@@ -315,6 +320,7 @@ export async function setAccountPreferences(db, ownerAddress, prefs) {
       prefs.notifyDiscussionReplies,
       prefs.notifyFollowedTopics,
       prefs.notifySourceHealth,
+      prefs.notifyDigest ?? true,
     ],
   )
   return result.rows[0]

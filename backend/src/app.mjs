@@ -40,11 +40,23 @@ import { createEmbedder } from './services/embedding-service.mjs'
 import { createCommunityService } from './services/community-service.mjs'
 import { createLearningPathService } from './services/learning-path-service.mjs'
 import { createGovernanceService } from './services/governance-service.mjs'
+import { createClaimService } from './services/claim-service.mjs'
+import { createTransparencyService } from './services/transparency-service.mjs'
+import { createEntityService } from './services/entity-service.mjs'
+import { createFollowService } from './services/follow-service.mjs'
+import { createAnalyticsService } from './services/analytics-service.mjs'
+import { createArchiveService } from './services/archive-service.mjs'
+import { createTranslationService } from './services/translation-service.mjs'
+import { createAiService } from './services/ai-service.mjs'
+import { createQualificationService } from './services/qualification-service.mjs'
+import * as trustRoutes from './routes/trust.mjs'
+import * as entityRoutes from './routes/entities.mjs'
+import * as aiRoutes from './routes/ai.mjs'
 
 const API_VERSION = '0.1.0'
 const NO_STORE = { 'Cache-Control': 'no-store' }
 
-const PUBLIC_ROUTES = [articleRoutes, topicRoutes, contributorRoutes, searchRoutes, revisionRoutes, activityRoutes, authRoutes, communityRoutes, certificateRoutes, roadmapRoutes]
+const PUBLIC_ROUTES = [articleRoutes, topicRoutes, contributorRoutes, searchRoutes, revisionRoutes, activityRoutes, authRoutes, communityRoutes, certificateRoutes, roadmapRoutes, trustRoutes, entityRoutes, aiRoutes]
 const PRIVATE_ROUTES = [meRoutes, publicationRoutes]
 const DEVELOPER_ROUTES = [publicApiRoutes]
 
@@ -110,6 +122,15 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = n
     services.communities = createCommunityService(db)
     services.learningPaths = createLearningPathService(db)
     services.governance = createGovernanceService(db)
+    services.claims = createClaimService(db)
+    services.transparency = createTransparencyService(db)
+    services.entities = createEntityService(db)
+    services.follows = createFollowService(db, { notify })
+    services.analytics = createAnalyticsService(db)
+    services.archive = createArchiveService(db)
+    services.translations = createTranslationService(db)
+    services.ai = createAiService(db)
+    services.qualifications = createQualificationService(db)
   }
 
   async function dispatch(request, response, { method, pathname, searchParams, segments, identity, corsHeaders, apiKey = null, developerHeaders = {} }) {

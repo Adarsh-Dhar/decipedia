@@ -13,6 +13,7 @@ import {
 import { getArticleBySlug } from '../repositories/article-repository.mjs'
 import { getContributorById, getContributorByOwnerAddress } from '../repositories/contributor-repository.mjs'
 import { notificationEnabled } from '../repositories/account-repository.mjs'
+import { isQualifiedReviewer } from '../repositories/qualification-repository.mjs'
 import { badRequest, conflict, forbidden, notFound, tooManyRequests } from '../http.mjs'
 import { iso } from '../http.mjs'
 
@@ -178,6 +179,18 @@ export function createReviewService(db, { notify } = {}) {
         const score = Number(stats?.reputationScore) || 0
         if (score < minScore) {
           throw forbidden(`A reputation score of ${minScore} is required to review articles.`)
+        }
+      }
+      // Optional topic-expertise gate: when enabled, only contributors with an
+      // approved reviewer qualification for the revision's topic may review.
+      if (process.env.REVIEW_REQUIRE_TOPIC_QUALIFICATION === '1') {
+        const revision = await db.query(
+          `select topic_id as "topicId" from content.article_revisions where id = $1::uuid limit 1`,
+          [request.revisionId],
+        )
+        const topicId = revision.rows[0]?.topicId
+        if (topicId && !(await isQualifiedReviewer(db, contributor.id, topicId))) {
+          throw forbidden('An approved reviewer qualification for this article\'s topic is required.')
         }
       }
 

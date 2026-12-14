@@ -11,7 +11,7 @@ const listQuerySchema = z.object({
   topic: z.string().trim().max(120).optional(),
   tag: z.string().trim().max(80).optional(),
   author: z.string().trim().max(80).optional(),
-  type: z.enum(['all', 'articles', 'topics', 'contributors', 'article-created', 'article-updated', 'revision-published']).optional(),
+  type: z.enum(['all', 'articles', 'topics', 'contributors', 'article-created', 'article-updated', 'revision-published', 'concept', 'person', 'organization', 'event']).optional(),
   sort: z.enum(['updated', 'reading', 'revisions', 'articles', 'contributions', 'recent', 'verified', 'reputation', 'discussion', 'approvalsGiven', 'reviewsReceived', 'reviewsGiven']).optional(),
   cursor: z.string().max(2048).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
@@ -27,6 +27,8 @@ const listQuerySchema = z.object({
   depth: z.coerce.number().int().min(1).max(3).optional(),
   from: z.coerce.number().int().positive().optional(),
   to: z.coerce.number().int().positive().optional(),
+  days: z.coerce.number().int().min(1).max(365).optional(),
+  entities: z.enum(['true', '1', 'false', '0']).optional(),
 })
 
 function queryParams(request: NextRequest) {
@@ -122,15 +124,49 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
       result = await publicApi.articles.forkSource(segments[1], signal)
     } else if (segments[0] === 'articles' && segments[2] === 'forks' && segments.length === 3) {
       result = await publicApi.articles.forks(segments[1], signal)
-    } else if (segments[0] === 'articles' && ['reviews', 'discussions', 'relations', 'proposals', 'disputes'].includes(segments[2]) && segments.length === 3) {
+    } else if (segments[0] === 'articles' && ['reviews', 'discussions', 'relations', 'proposals', 'disputes', 'claims', 'transparency', 'archive', 'analytics', 'translations'].includes(segments[2]) && segments.length === 3) {
       const slug = segments[1]
       if (segments[2] === 'reviews') result = await publicApi.articles.reviews(slug, signal)
       else if (segments[2] === 'discussions') result = await publicApi.articles.discussions(slug, signal)
       else if (segments[2] === 'proposals') result = await publicApi.articles.proposals(slug, signal)
       else if (segments[2] === 'disputes') result = await publicApi.articles.disputes(slug, signal)
+      else if (segments[2] === 'claims') result = await publicApi.articles.claims(slug, { revision: query.revision, status: query.status, signal })
+      else if (segments[2] === 'transparency') result = await publicApi.articles.transparency(slug, signal)
+      else if (segments[2] === 'archive') result = await publicApi.articles.archive(slug, signal)
+      else if (segments[2] === 'analytics') result = await publicApi.articles.analytics(slug, { days: query.days, signal })
+      else if (segments[2] === 'translations') result = await publicApi.articles.translations(slug, signal)
       else result = await publicApi.articles.relations(slug, signal)
+    } else if (segments[0] === 'articles' && segments[2] === 'ai' && segments.length === 4) {
+      const slug = segments[1]
+      const action = segments[3]
+      if (action === 'summary') result = await publicApi.ai.summary(slug, signal)
+      else if (action === 'quality') result = await publicApi.ai.quality(slug, signal)
+      else if (action === 'duplicates') result = await publicApi.ai.duplicates(slug, { limit: query.limit, signal })
+      else if (action === 'claims-detect') result = await publicApi.ai.detectClaims(slug, signal)
+      else if (action === 'assistant') {
+        const question = request.nextUrl.searchParams.get('q') || ''
+        if (question.length < 3) throw new ApiClientError('The assistant requires a question of at least 3 characters.', 400)
+        result = await publicApi.ai.assistant(slug, question, signal)
+      } else if (action === 'citation-suggestions') result = await publicApi.ai.citationSuggestions(slug, { text: request.nextUrl.searchParams.get('text') || undefined, limit: query.limit, signal })
+      else return apiError(new ApiClientError('The requested content resource does not exist.', 404))
     } else if (segments[0] === 'knowledge-graph' && segments.length === 1) {
-      result = await publicApi.knowledgeGraph.get({ article: query.article, depth: query.depth, limit: query.limit }, signal)
+      result = await publicApi.knowledgeGraph.get({ article: query.article, depth: query.depth, limit: query.limit, entities: query.entities === 'true' || query.entities === '1' }, signal)
+    } else if (segments[0] === 'entities' && segments.length === 1) {
+      result = await publicApi.entities.list({ type: query.type as 'concept' | 'person' | 'organization' | 'event' | undefined, q: query.q, cursor: query.cursor, limit: query.limit }, signal)
+    } else if (segments[0] === 'entities' && segments[2] === 'articles' && segments.length === 3) {
+      result = await publicApi.entities.articles(segments[1], signal)
+    } else if (segments[0] === 'entities' && segments[2] === 'relations' && segments.length === 3) {
+      result = await publicApi.entities.relations(segments[1], signal)
+    } else if (segments[0] === 'entities' && segments.length === 2) {
+      result = await publicApi.entities.get(segments[1], signal)
+    } else if (segments[0] === 'transparency' && segments.length === 1) {
+      result = await publicApi.trust.platformTransparency({ limit: query.limit, signal })
+    } else if (segments[0] === 'archive' && segments.length === 1) {
+      result = await publicApi.trust.archiveStatus(signal)
+    } else if (segments[0] === 'analytics' && segments.length === 1) {
+      result = await publicApi.trust.platformAnalytics({ days: query.days, limit: query.limit, signal })
+    } else if (segments[0] === 'knowledge-gaps' && segments.length === 1) {
+      result = await publicApi.ai.knowledgeGaps({ limit: query.limit, signal })
     } else if (segments[0] === 'search' && segments.length === 1) {
       if (!query.q || query.q.length < 2) throw new ApiClientError('Search requires at least two characters.', 400)
       result = await publicApi.search.query(query.q, { type: query.type as 'all' | 'articles' | 'topics' | 'contributors' | undefined, mode: query.mode, cursor: query.cursor, limit: query.limit }, signal)
@@ -252,6 +288,18 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
       result = await auth.me.moderationReports({ status: query.status, limit: query.limit }, signal)
     } else if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'relations' && segments.length === 4) {
       result = await auth.me.articleRelations(segments[2], signal)
+    } else if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'entities' && segments.length === 4) {
+      result = await auth.me.articleEntities(segments[2], signal)
+    } else if (segments[0] === 'me' && segments[1] === 'follows' && segments.length === 2) {
+      result = await auth.me.follows(signal)
+    } else if (segments[0] === 'me' && segments[1] === 'digest' && segments.length === 2) {
+      result = await auth.me.digest({ signal })
+    } else if (segments[0] === 'me' && segments[1] === 'reviewer-qualifications' && segments.length === 2) {
+      result = await auth.me.qualifications(signal)
+    } else if (segments[0] === 'me' && segments[1] === 'claims' && segments.length === 2) {
+      result = await auth.me.claims(signal)
+    } else if (segments[0] === 'me' && segments[1] === 'entities' && segments.length === 2) {
+      result = await auth.me.myEntities(signal)
     } else if (segments[0] === 'me' && segments.length === 1) {
       result = await auth.me.current(signal)
     } else if (segments[0] === 'publications' && segments.length === 2) {
@@ -317,6 +365,7 @@ const preferencesWriteSchema = z.object({
   notifyDiscussionReplies: z.boolean().optional(),
   notifyFollowedTopics: z.boolean().optional(),
   notifySourceHealth: z.boolean().optional(),
+  notifyDigest: z.boolean().optional(),
 }).strict()
 const reviewSubmitSchema = z.object({
   verdict: z.enum(['approved', 'changes_requested', 'rejected']),
@@ -442,6 +491,57 @@ const governanceCreateSchema = z.object({
 const governanceVoteSchema = z.object({
   choice: z.enum(['for', 'against', 'abstain']),
 }).strict()
+const claimCreateSchema = z.object({
+  claimText: z.string().trim().min(1).max(2000),
+  revisionId: z.string().max(64).optional(),
+  revisionNumber: z.number().int().positive().optional(),
+  referenceIndex: z.number().int().min(0).optional(),
+  evidenceUrls: z.array(urlValue).max(10).optional(),
+}).strict()
+const entityCreateSchema = z.object({
+  type: z.enum(['concept', 'person', 'organization', 'event']),
+  name: z.string().trim().min(1).max(200),
+  slug: z.string().trim().max(120).optional(),
+  description: z.string().trim().max(5000).optional(),
+}).strict()
+const entityUpdateSchema = z.object({
+  name: z.string().trim().min(1).max(200).optional(),
+  description: z.string().trim().max(5000).optional(),
+}).strict()
+const entityRelationCreateSchema = z.object({
+  source: z.string().trim().min(1).max(120),
+  target: z.string().trim().min(1).max(120),
+  relationType: z.enum(['related', 'part_of', 'caused_by', 'preceded_by', 'followed_by', 'member_of', 'works_at', 'occurred_at', 'about']),
+}).strict()
+const entityDecideSchema = z.object({ status: z.enum(['accepted', 'rejected']) }).strict()
+const entityLinkSchema = z.object({
+  entity: z.string().trim().min(1).max(120),
+  role: z.enum(['subject', 'mentions', 'related']).optional(),
+}).strict()
+const translationLinkWriteSchema = z.object({
+  translationSlug: z.string().trim().min(1).max(160),
+  language: z.string().trim().min(2).max(12).optional(),
+}).strict()
+const articleLanguageSchema = z.object({
+  language: z.string().trim().min(2).max(12),
+}).strict()
+const archiveRequestSchema = z.object({
+  revisionId: z.string().max(64).optional(),
+  revisionNumber: z.number().int().positive().optional(),
+  all: z.boolean().optional(),
+}).strict()
+const qualificationRequestSchema = z.object({
+  topic: z.string().trim().min(1).max(120),
+  note: z.string().trim().max(500).optional(),
+}).strict()
+const qualificationDecideSchema = z.object({
+  topic: z.string().trim().min(1).max(120),
+  status: z.enum(['approved', 'revoked']),
+}).strict()
+const digestSendSchema = z.object({ send: z.boolean().optional() }).strict()
+const draftCitationSchema = z.object({
+  text: z.string().max(200_000),
+}).strict()
 
 export async function PATCH(request: NextRequest, context: { params: Promise<{ segments: string[] }> }) {
   try {
@@ -494,6 +594,12 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ s
       const parsed = learningPathReorderSchema.safeParse(await requestJson(request))
       if (!parsed.success) return apiError(new ApiClientError('The learning path reorder is invalid.', 400))
       const result = await auth.me.reorderLearningPathItems(segments[2], parsed.data.articleSlugs, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'entities' && segments.length === 3) {
+      const parsed = entityUpdateSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The entity update is invalid.', 400))
+      const result = await auth.me.updateEntity(segments[2], parsed.data, request.signal)
       return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
     }
     if (segments[0] === 'me' && segments[1] === 'bookmark-collections' && segments.length === 3) {
@@ -752,6 +858,76 @@ export async function POST(request: NextRequest, context: { params: Promise<{ se
         return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
       }
     }
+    if (segments[0] === 'articles' && segments[2] === 'view' && segments.length === 3) {
+      const result = await publicApi.articles.recordView(segments[1], request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'digest' && segments.length === 2) {
+      const parsed = digestSendSchema.safeParse(await requestJson(request).catch(() => ({})))
+      if (!parsed.success) return apiError(new ApiClientError('The digest request is invalid.', 400))
+      const result = await auth.me.digest({ send: parsed.data.send === true, signal: request.signal })
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'reviewer-qualifications' && segments.length === 2) {
+      const parsed = qualificationRequestSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The qualification request is invalid.', 400))
+      const result = await auth.me.requestQualification(parsed.data, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'reviewer-qualifications' && segments[2] === 'decisions' && segments.length === 4) {
+      const parsed = qualificationDecideSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The qualification decision is invalid.', 400))
+      const result = await auth.me.decideQualification(segments[3], parsed.data, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'claims' && segments.length === 4) {
+      const parsed = claimCreateSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The claim is invalid.', 400))
+      const result = await auth.me.createClaim(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'entities' && segments.length === 2) {
+      const parsed = entityCreateSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The entity is invalid.', 400))
+      const result = await auth.me.createEntity(parsed.data, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'entity-relations' && segments.length === 2) {
+      const parsed = entityRelationCreateSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The entity relationship is invalid.', 400))
+      const result = await auth.me.proposeEntityRelation(parsed.data, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'entity-relations' && segments[3] === 'decide' && segments.length === 4) {
+      const parsed = entityDecideSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The relationship decision is invalid.', 400))
+      const result = await auth.me.decideEntityRelation(segments[2], parsed.data.status, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'entities' && segments.length === 4) {
+      const parsed = entityLinkSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The entity link is invalid.', 400))
+      const result = await auth.me.linkArticleEntity(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'translations' && segments.length === 4) {
+      const parsed = translationLinkWriteSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The translation link is invalid.', 400))
+      const result = await auth.me.linkTranslation(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'archive' && segments.length === 4) {
+      const parsed = archiveRequestSchema.safeParse(await requestJson(request).catch(() => ({})))
+      if (!parsed.success) return apiError(new ApiClientError('The archive request is invalid.', 400))
+      const result = await auth.me.archiveArticle(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'drafts' && segments[3] === 'citation-suggestions' && segments.length === 4) {
+      const parsed = draftCitationSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The citation request is invalid.', 400))
+      const result = await auth.me.draftCitationSuggestions(segments[2], parsed.data.text, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
     if (segments[0] !== 'me' || segments[1] !== 'notifications' || segments[2] !== 'read-all' || segments.length !== 3) return apiError(new ApiClientError('The requested content resource does not exist.', 404))
     const result = await auth.me.markAllNotificationsRead(request.signal)
     return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
@@ -793,6 +969,20 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ seg
       const parsed = preferencesWriteSchema.safeParse(await requestJson(request))
       if (!parsed.success) return apiError(new ApiClientError('The preferences are invalid.', 400))
       const result = await auth.me.setPreferences(parsed.data, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'follows' && segments[2] === 'articles' && segments.length === 4) {
+      const result = await auth.me.followArticle(segments[3], true, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'follows' && segments[2] === 'contributors' && segments.length === 4) {
+      const result = await auth.me.followContributor(segments[3], true, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'language' && segments.length === 4) {
+      const parsed = articleLanguageSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The language tag is invalid.', 400))
+      const result = await auth.me.setArticleLanguage(segments[2], parsed.data.language, request.signal)
       return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
     }
     return apiError(new ApiClientError('The requested content resource does not exist.', 404))
@@ -844,6 +1034,30 @@ export async function DELETE(request: NextRequest, context: { params: Promise<{ 
     }
     if (segments[0] === 'me' && segments[1] === 'collaborations' && segments[3] === 'members' && segments.length === 5) {
       const result = await auth.me.removeCollaborator(segments[2], segments[4], request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'follows' && segments[2] === 'articles' && segments.length === 4) {
+      const result = await auth.me.followArticle(segments[3], false, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'follows' && segments[2] === 'contributors' && segments.length === 4) {
+      const result = await auth.me.followContributor(segments[3], false, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'claims' && segments.length === 3) {
+      const result = await auth.me.deleteClaim(segments[2], request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'entities' && segments.length === 4) {
+      const parsed = entityLinkSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The entity unlink is invalid.', 400))
+      const result = await auth.me.unlinkArticleEntity(segments[2], { entity: parsed.data.entity }, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'translations' && segments.length === 4) {
+      const parsed = translationLinkWriteSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The translation unlink is invalid.', 400))
+      const result = await auth.me.unlinkTranslation(segments[2], { translationSlug: parsed.data.translationSlug }, request.signal)
       return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
     }
     return apiError(new ApiClientError('The requested content resource does not exist.', 404))

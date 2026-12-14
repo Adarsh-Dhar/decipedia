@@ -13,6 +13,7 @@ type Preferences = {
   notifyDiscussionReplies?: boolean
   notifySourceHealth?: boolean
   notifyFollowedTopics?: boolean
+  notifyDigest?: boolean
 }
 
 const TOGGLES: Array<{ key: keyof Preferences; label: string; hint: string }> = [
@@ -21,6 +22,7 @@ const TOGGLES: Array<{ key: keyof Preferences; label: string; hint: string }> = 
   { key: 'notifyDiscussionReplies', label: 'Discussion replies', hint: 'Notifications when someone replies to your comments or articles.' },
   { key: 'notifySourceHealth', label: 'Source health', hint: 'Notifications when a link in one of your articles breaks or is blocked.' },
   { key: 'notifyFollowedTopics', label: 'Followed topics', hint: 'Notifications when articles in topics you follow are published.' },
+  { key: 'notifyDigest', label: 'Weekly digest', hint: 'A weekly summary of revisions from articles, contributors and topics you follow.' },
 ]
 
 export function NotificationSettings() {

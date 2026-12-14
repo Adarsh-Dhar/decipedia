@@ -40,14 +40,15 @@ export function match(method, segments) {
 export async function handle(ctx, matched) {
   const { services, searchParams } = ctx
   if (matched.name === 'knowledgeGraph') {
-    return {
-      status: 200,
-      body: await services.relationships.graph({
-        articleSlug: searchParams.get('article') || undefined,
-        depth: searchParams.get('depth') || undefined,
-        limit: searchParams.get('limit') || undefined,
-      }),
+    const graph = await services.relationships.graph({
+      articleSlug: searchParams.get('article') || undefined,
+      depth: searchParams.get('depth') || undefined,
+      limit: searchParams.get('limit') || undefined,
+    })
+    if (searchParams.get('entities') === 'true' || searchParams.get('entities') === '1') {
+      graph.entities = await services.entities.graph({ limit: searchParams.get('limit') || undefined })
     }
+    return { status: 200, body: graph }
   }
   const slug = decodeURIComponent(matched.slug)
   if (!isValidSlug(slug)) throw notFound('The requested article does not exist.')

@@ -366,6 +366,7 @@ export function createAccountService(db) {
         notifyDiscussionReplies: row?.notifyDiscussionReplies !== false,
         notifyFollowedTopics: row?.notifyFollowedTopics !== false,
         notifySourceHealth: row?.notifySourceHealth !== false,
+        notifyDigest: row?.notifyDigest !== false,
       }
     },
 
@@ -380,6 +381,7 @@ export function createAccountService(db) {
         ['notifyDiscussionReplies', 'notify_discussion_replies'],
         ['notifyFollowedTopics', 'notify_followed_topics'],
         ['notifySourceHealth', 'notify_source_health'],
+        ['notifyDigest', 'notify_digest'],
       ]) {
         if (input[field] !== undefined) {
           if (typeof input[field] !== 'boolean') throw badRequest(`${field} must be a boolean.`)
@@ -395,6 +397,7 @@ export function createAccountService(db) {
         notifyDiscussionReplies: flags.notify_discussion_replies ?? existing?.notifyDiscussionReplies ?? true,
         notifyFollowedTopics: flags.notify_followed_topics ?? existing?.notifyFollowedTopics ?? true,
         notifySourceHealth: flags.notify_source_health ?? existing?.notifySourceHealth ?? true,
+        notifyDigest: flags.notify_digest ?? existing?.notifyDigest ?? true,
       })
       return {
         theme: row.theme,
@@ -403,6 +406,7 @@ export function createAccountService(db) {
         notifyDiscussionReplies: row.notifyDiscussionReplies !== false,
         notifyFollowedTopics: row.notifyFollowedTopics !== false,
         notifySourceHealth: row.notifySourceHealth !== false,
+        notifyDigest: row.notifyDigest !== false,
       }
     },
   }

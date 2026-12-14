@@ -1,0 +1,108 @@
+// Article claims: explicit mappings between a factual claim in a published
+// revision and the references that support it.
+
+const CLAIM_SELECT = `
+  select
+    cl.id,
+    cl.article_id as "articleId",
+    a.slug as "articleSlug",
+    cl.revision_id as "revisionId",
+    r.revision_number as "revisionNumber",
+    cl.claim_text as "claimText",
+    cl.reference_index as "referenceIndex",
+    cl.evidence_urls as "evidenceUrls",
+    cl.status,
+    cl.created_by_id as "createdById",
+    cl.created_at as "createdAt",
+    cl.updated_at as "updatedAt",
+    cb.username as "createdByUsername",
+    cb.name as "createdByName"
+  from content.article_claims cl
+  join content.articles a on a.id = cl.article_id
+  join content.article_revisions r on r.id = cl.revision_id
+  left join content.contributors cb on cb.id = cl.created_by_id
+`
+
+export async function insertClaim(db, claim) {
+  const result = await db.query(
+    `insert into content.article_claims
+       (article_id, revision_id, claim_text, reference_index, evidence_urls, created_by_id)
+     values ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid)
+     returning id`,
+    [claim.articleId, claim.revisionId, claim.claimText, claim.referenceIndex ?? null,
+     claim.evidenceUrls || [], claim.createdById || null],
+  )
+  return result.rows[0]?.id || null
+}
+
+export async function getClaim(db, id) {
+  const result = await db.query(`${CLAIM_SELECT} where cl.id = $1::uuid limit 1`, [id])
+  return result.rows[0] || null
+}
+
+export async function listClaimsForArticle(db, articleId, { status, limit = 200 } = {}) {
+  const clauses = ['cl.article_id = $1::uuid']
+  const params = [articleId]
+  if (status) { params.push(status); clauses.push(`cl.status = $${params.length}`) }
+  params.push(limit)
+  const result = await db.query(
+    `${CLAIM_SELECT} where ${clauses.join(' and ')}
+     order by cl.created_at desc, cl.id desc limit $${params.length}`,
+    params,
+  )
+  return result.rows
+}
+
+export async function listClaimsForRevision(db, revisionId) {
+  const result = await db.query(
+    `${CLAIM_SELECT} where cl.revision_id = $1::uuid order by cl.created_at, cl.id`,
+    [revisionId],
+  )
+  return result.rows
+}
+
+export async function setClaimStatus(db, { id, status, contributorId }) {
+  const result = await db.query(
+    `update content.article_claims
+        set status = $2, updated_at = now()
+      where id = $1::uuid
+        and ($3::uuid is null or created_by_id = $3::uuid or status <> 'retracted')
+      returning id`,
+    [id, status, contributorId || null],
+  )
+  return result.rows[0] || null
+}
+
+export async function deleteClaim(db, { id, contributorId }) {
+  const result = await db.query(
+    `delete from content.article_claims
+      where id = $1::uuid and created_by_id = $2::uuid
+      returning id`,
+    [id, contributorId],
+  )
+  return result.rows[0] || null
+}
+
+export async function listClaimsForContributor(db, contributorId, { limit = 100 } = {}) {
+  const result = await db.query(
+    `${CLAIM_SELECT}
+     where cl.created_by_id = $1::uuid
+     order by cl.created_at desc, cl.id desc
+     limit $2`,
+    [contributorId, limit],
+  )
+  return result.rows
+}
+
+export async function countClaimsForArticle(db, articleId) {
+  const result = await db.query(
+    `select count(*)::int as total,
+            count(*) filter (where status = 'active')::int as active,
+            count(*) filter (where status = 'verified')::int as verified,
+            count(*) filter (where status = 'disputed')::int as disputed,
+            count(*) filter (where reference_index is not null)::int as sourced
+       from content.article_claims where article_id = $1::uuid`,
+    [articleId],
+  )
+  return result.rows[0] || { total: 0, active: 0, verified: 0, disputed: 0, sourced: 0 }
+}

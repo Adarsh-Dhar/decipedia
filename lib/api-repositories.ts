@@ -95,6 +95,68 @@ import {
   governanceProposalPageSchema,
   governanceProposalResponseSchema,
   governanceCloseResponseSchema,
+  articleClaimsResponseSchema,
+  articleTransparencySchema,
+  platformTransparencySchema,
+  archiveStatusSchema,
+  articleArchiveResponseSchema,
+  archiveActionResponseSchema,
+  articleAnalyticsSchema,
+  platformAnalyticsSchema,
+  articleTranslationsResponseSchema,
+  viewResponseSchema,
+  translationLinkResponseSchema,
+  articleLanguageResponseSchema,
+  entityPageSchema,
+  entityDetailSchema,
+  entityArticlesResponseSchema,
+  entityRelationsResponseSchema,
+  entityListResponseSchema,
+  entityResponseSchema,
+  entityRelationResponseSchema,
+  entityLinkResponseSchema,
+  articleEntitiesResponseSchema,
+  knowledgeGapsResponseSchema,
+  aiSummarySchema,
+  aiQualitySchema,
+  aiDuplicatesSchema,
+  aiClaimsDetectSchema,
+  aiAssistantSchema,
+  aiCitationsSchema,
+  followsResponseSchema,
+  followToggleResponseSchema,
+  digestResponseSchema,
+  qualificationsResponseSchema,
+  qualificationActionResponseSchema,
+  claimListResponseSchema,
+  claimResponseSchema,
+  claimDeleteResponseSchema,
+  type ApiEntity,
+  type ApiEntityPage,
+  type ApiEntityDetail,
+  type ApiEntityRelation,
+  type ApiEntityLink,
+  type ApiArticleClaim,
+  type ApiArticleClaims,
+  type ApiArticleTransparency,
+  type ApiPlatformTransparency,
+  type ApiArchiveStatus,
+  type ApiArticleArchive,
+  type ApiArchiveRecord,
+  type ApiArticleAnalytics,
+  type ApiPlatformAnalytics,
+  type ApiArticleTranslations,
+  type ApiKnowledgeGaps,
+  type ApiAiSummary,
+  type ApiAiQuality,
+  type ApiAiDuplicates,
+  type ApiAiClaimsDetect,
+  type ApiAiAssistant,
+  type ApiAiCitations,
+  type ApiFollows,
+  type ApiDigest,
+  type ApiQualification,
+  type ApiQualifications,
   type ApiCommunity,
   type ApiCommunityMember,
   type ApiCommunityArticle,
@@ -139,6 +201,7 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
   const patch = <T>(path: string, schema: z.ZodType<T>, body: unknown, signal?: AbortSignal) => apiRequest({ path, schema, auth, init: { method: 'PATCH', body: JSON.stringify(body), signal } })
   const put = <T>(path: string, schema: z.ZodType<T>, body: unknown, signal?: AbortSignal) => apiRequest({ path, schema, auth, init: { method: 'PUT', body: JSON.stringify(body), signal } })
   const del = <T>(path: string, schema: z.ZodType<T>, signal?: AbortSignal) => apiRequest({ path, schema, auth, init: { method: 'DELETE', signal } })
+  const delBody = <T>(path: string, schema: z.ZodType<T>, body: unknown, signal?: AbortSignal) => apiRequest({ path, schema, auth, init: { method: 'DELETE', body: JSON.stringify(body), signal } })
 
   return {
     health: (signal?: AbortSignal) => get('health', healthSchema, signal),
@@ -161,6 +224,54 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
       disputes: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/disputes`, articleDisputesResponseSchema, signal),
       forks: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/forks`, articleForksResponseSchema, signal),
       forkSource: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/fork-source`, articleForkSourceResponseSchema, signal),
+      claims: (slug: string, options: { revision?: string; status?: string; signal?: AbortSignal } = {}) =>
+        get(`articles/${pathSegment(slug)}/claims${queryString({ revision: options.revision, status: options.status })}`, articleClaimsResponseSchema, options.signal),
+      transparency: (slug: string, signal?: AbortSignal): Promise<ApiArticleTransparency> =>
+        get(`articles/${pathSegment(slug)}/transparency`, articleTransparencySchema, signal),
+      archive: (slug: string, signal?: AbortSignal): Promise<ApiArticleArchive> =>
+        get(`articles/${pathSegment(slug)}/archive`, articleArchiveResponseSchema, signal),
+      analytics: (slug: string, options: { days?: number; signal?: AbortSignal } = {}): Promise<ApiArticleAnalytics> =>
+        get(`articles/${pathSegment(slug)}/analytics${queryString({ days: options.days })}`, articleAnalyticsSchema, options.signal),
+      translations: (slug: string, signal?: AbortSignal): Promise<ApiArticleTranslations> =>
+        get(`articles/${pathSegment(slug)}/translations`, articleTranslationsResponseSchema, signal),
+      recordView: (slug: string, signal?: AbortSignal): Promise<{ articleSlug: string; counted: boolean }> =>
+        post(`articles/${pathSegment(slug)}/view`, viewResponseSchema, {}, signal),
+    },
+    trust: {
+      platformTransparency: (options: { limit?: number; signal?: AbortSignal } = {}): Promise<ApiPlatformTransparency> =>
+        get(`transparency${queryString({ limit: options.limit })}`, platformTransparencySchema, options.signal),
+      archiveStatus: (signal?: AbortSignal): Promise<ApiArchiveStatus> =>
+        get('archive', archiveStatusSchema, signal),
+      platformAnalytics: (options: { days?: number; limit?: number; signal?: AbortSignal } = {}): Promise<ApiPlatformAnalytics> =>
+        get(`analytics${queryString({ days: options.days, limit: options.limit })}`, platformAnalyticsSchema, options.signal),
+    },
+    entities: {
+      list: (query: { type?: string; q?: string } & ApiListQuery = {}, signal?: AbortSignal): Promise<ApiEntityPage> =>
+        get(`entities${queryString({ type: query.type, q: query.q, cursor: query.cursor, limit: query.limit })}`, entityPageSchema, signal),
+      async get(slug: string, signal?: AbortSignal): Promise<ApiEntityDetail | undefined> {
+        try { return await get(`entities/${pathSegment(slug)}`, entityDetailSchema, signal) }
+        catch (error) { if (isNotFound(error)) return undefined; throw error }
+      },
+      articles: (slug: string, signal?: AbortSignal): Promise<{ items: ApiEntityLink[] }> =>
+        get(`entities/${pathSegment(slug)}/articles`, entityArticlesResponseSchema, signal),
+      relations: (slug: string, signal?: AbortSignal): Promise<{ items: ApiEntityRelation[] }> =>
+        get(`entities/${pathSegment(slug)}/relations`, entityRelationsResponseSchema, signal),
+    },
+    ai: {
+      knowledgeGaps: (options: { limit?: number; signal?: AbortSignal } = {}): Promise<ApiKnowledgeGaps> =>
+        get(`knowledge-gaps${queryString({ limit: options.limit })}`, knowledgeGapsResponseSchema, options.signal),
+      summary: (slug: string, signal?: AbortSignal): Promise<ApiAiSummary> =>
+        get(`articles/${pathSegment(slug)}/ai/summary`, aiSummarySchema, signal),
+      quality: (slug: string, signal?: AbortSignal): Promise<ApiAiQuality> =>
+        get(`articles/${pathSegment(slug)}/ai/quality`, aiQualitySchema, signal),
+      duplicates: (slug: string, options: { limit?: number; signal?: AbortSignal } = {}): Promise<ApiAiDuplicates> =>
+        get(`articles/${pathSegment(slug)}/ai/duplicates${queryString({ limit: options.limit })}`, aiDuplicatesSchema, options.signal),
+      detectClaims: (slug: string, signal?: AbortSignal): Promise<ApiAiClaimsDetect> =>
+        get(`articles/${pathSegment(slug)}/ai/claims-detect`, aiClaimsDetectSchema, signal),
+      assistant: (slug: string, question: string, signal?: AbortSignal): Promise<ApiAiAssistant> =>
+        get(`articles/${pathSegment(slug)}/ai/assistant${queryString({ q: question })}`, aiAssistantSchema, signal),
+      citationSuggestions: (slug: string, options: { text?: string; limit?: number; signal?: AbortSignal } = {}): Promise<ApiAiCitations> =>
+        get(`articles/${pathSegment(slug)}/ai/citation-suggestions${queryString({ text: options.text, limit: options.limit })}`, aiCitationsSchema, options.signal),
     },
     certificates: {
       forRevision: (slug: string, revisionId: string, signal?: AbortSignal) =>
@@ -205,8 +316,8 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
       compare: (slug: string, fromRevisionId: string, toRevisionId: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/revisions/compare${queryString({ fromRevisionId, toRevisionId })}`, revisionComparisonSchema, signal),
     },
     knowledgeGraph: {
-      get: (options: { article?: string; depth?: number; limit?: number } = {}, signal?: AbortSignal): Promise<ApiKnowledgeGraph> =>
-        get(`knowledge-graph${queryString({ article: options.article, depth: options.depth, limit: options.limit })}`, knowledgeGraphSchema, signal),
+      get: (options: { article?: string; depth?: number; limit?: number; entities?: boolean } = {}, signal?: AbortSignal): Promise<ApiKnowledgeGraph> =>
+        get(`knowledge-graph${queryString({ article: options.article, depth: options.depth, limit: options.limit, entities: options.entities ? 'true' : undefined })}`, knowledgeGraphSchema, signal),
     },
     communities: {
       list: (query: ApiListQuery = {}, signal?: AbortSignal): Promise<ApiPage<ApiCommunity>> =>
@@ -294,7 +405,7 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
       recheckArticleSources: (slug: string, signal?: AbortSignal) =>
         post(`me/articles/${pathSegment(slug)}/sources/recheck`, articleRecheckResponseSchema, {}, signal),
       preferences: async (signal?: AbortSignal) => get('me/preferences', preferencesSchema, signal),
-      setPreferences: (input: { theme: 'light' | 'dark' | 'system'; notifyArticleUpdates?: boolean; notifyReviewActivity?: boolean; notifyDiscussionReplies?: boolean; notifyFollowedTopics?: boolean; notifySourceHealth?: boolean }, signal?: AbortSignal) =>
+      setPreferences: (input: { theme: 'light' | 'dark' | 'system'; notifyArticleUpdates?: boolean; notifyReviewActivity?: boolean; notifyDiscussionReplies?: boolean; notifyFollowedTopics?: boolean; notifySourceHealth?: boolean; notifyDigest?: boolean }, signal?: AbortSignal) =>
         put('me/preferences', preferencesSchema, input, signal),
       reviewRequests: (signal?: AbortSignal): Promise<{ items: ApiReviewRequest[] }> => get('me/review-requests', z.object({ items: z.array(reviewRequestSchema) }).strict(), signal),
       requestReview: (slug: string, signal?: AbortSignal) =>
@@ -423,6 +534,64 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
         post(`me/governance/proposals/${pathSegment(id)}/withdraw`, governanceProposalResponseSchema, {}, signal),
       closeGovernanceProposal: (id: string, signal?: AbortSignal) =>
         post(`me/governance/proposals/${pathSegment(id)}/close`, governanceCloseResponseSchema, {}, signal),
+      // Watchlists, digest, qualifications.
+      follows: (signal?: AbortSignal): Promise<ApiFollows> =>
+        get('me/follows', followsResponseSchema, signal),
+      followArticle: (articleSlug: string, following: boolean, signal?: AbortSignal) =>
+        following
+          ? put(`me/follows/articles/${pathSegment(articleSlug)}`, followToggleResponseSchema, {}, signal)
+          : del(`me/follows/articles/${pathSegment(articleSlug)}`, followToggleResponseSchema, signal),
+      followContributor: (contributorRef: string, following: boolean, signal?: AbortSignal) =>
+        following
+          ? put(`me/follows/contributors/${pathSegment(contributorRef)}`, followToggleResponseSchema, {}, signal)
+          : del(`me/follows/contributors/${pathSegment(contributorRef)}`, followToggleResponseSchema, signal),
+      digest: (options: { send?: boolean; signal?: AbortSignal } = {}): Promise<ApiDigest> =>
+        options.send
+          ? post('me/digest', digestResponseSchema, { send: true }, options.signal)
+          : get('me/digest', digestResponseSchema, options.signal),
+      qualifications: (signal?: AbortSignal): Promise<ApiQualifications> =>
+        get('me/reviewer-qualifications', qualificationsResponseSchema, signal),
+      requestQualification: (input: { topic: string; note?: string }, signal?: AbortSignal) =>
+        post('me/reviewer-qualifications', qualificationActionResponseSchema, input, signal),
+      decideQualification: (contributorRef: string, input: { topic: string; status: 'approved' | 'revoked' }, signal?: AbortSignal) =>
+        post(`me/reviewer-qualifications/decisions/${pathSegment(contributorRef)}`, qualificationActionResponseSchema, input, signal),
+      // Claims.
+      claims: (signal?: AbortSignal): Promise<{ items: ApiArticleClaim[] }> =>
+        get('me/claims', claimListResponseSchema, signal),
+      createClaim: (slug: string, input: { claimText: string; revisionId?: string; revisionNumber?: number; referenceIndex?: number; evidenceUrls?: string[] }, signal?: AbortSignal) =>
+        post(`me/articles/${pathSegment(slug)}/claims`, claimResponseSchema, input, signal),
+      deleteClaim: (claimId: string, signal?: AbortSignal) =>
+        del(`me/claims/${pathSegment(claimId)}`, claimDeleteResponseSchema, signal),
+      // Knowledge entities.
+      myEntities: (signal?: AbortSignal): Promise<{ items: ApiEntity[] }> =>
+        get('me/entities', entityListResponseSchema, signal),
+      createEntity: (input: { type: string; name: string; slug?: string; description?: string }, signal?: AbortSignal) =>
+        post('me/entities', entityResponseSchema, input, signal),
+      updateEntity: (entitySlug: string, input: { name?: string; description?: string }, signal?: AbortSignal) =>
+        patch(`me/entities/${pathSegment(entitySlug)}`, entityResponseSchema, input, signal),
+      proposeEntityRelation: (input: { source: string; target: string; relationType: string }, signal?: AbortSignal) =>
+        post('me/entity-relations', entityRelationResponseSchema, input, signal),
+      decideEntityRelation: (relationId: string, status: 'accepted' | 'rejected', signal?: AbortSignal) =>
+        post(`me/entity-relations/${pathSegment(relationId)}/decide`, entityRelationResponseSchema, { status }, signal),
+      articleEntities: (slug: string, signal?: AbortSignal): Promise<{ items: ApiEntityLink[] }> =>
+        get(`me/articles/${pathSegment(slug)}/entities`, articleEntitiesResponseSchema, signal),
+      linkArticleEntity: (slug: string, input: { entity: string; role?: string }, signal?: AbortSignal) =>
+        post(`me/articles/${pathSegment(slug)}/entities`, entityLinkResponseSchema, input, signal),
+      unlinkArticleEntity: (slug: string, input: { entity: string }, signal?: AbortSignal) =>
+        delBody(`me/articles/${pathSegment(slug)}/entities`, entityLinkResponseSchema, input, signal),
+      // Translations.
+      linkTranslation: (slug: string, input: { translationSlug: string; language?: string }, signal?: AbortSignal) =>
+        post(`me/articles/${pathSegment(slug)}/translations`, translationLinkResponseSchema, input, signal),
+      unlinkTranslation: (slug: string, input: { translationSlug: string }, signal?: AbortSignal) =>
+        delBody(`me/articles/${pathSegment(slug)}/translations`, translationLinkResponseSchema, input, signal),
+      setArticleLanguage: (slug: string, language: string, signal?: AbortSignal) =>
+        put(`me/articles/${pathSegment(slug)}/language`, articleLanguageResponseSchema, { language }, signal),
+      // Archive.
+      archiveArticle: (slug: string, input: { revisionId?: string; revisionNumber?: number; all?: boolean } = {}, signal?: AbortSignal) =>
+        post(`me/articles/${pathSegment(slug)}/archive`, archiveActionResponseSchema, input, signal),
+      // AI assists on drafts.
+      draftCitationSuggestions: (draftId: string, text: string, signal?: AbortSignal): Promise<ApiAiCitations> =>
+        post(`me/drafts/${pathSegment(draftId)}/citation-suggestions`, aiCitationsSchema, { text }, signal),
     },
   }
 }

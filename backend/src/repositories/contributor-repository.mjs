@@ -24,6 +24,8 @@ const REPUTATION_SCORE_SQL = `
       (base.verified_articles * 3
       + base.reviews_received * 2
       + base.approvals_given
+      + base.corrections_accepted * 2
+      + base.claims_mapped
       + base.discussion_contributions)
       * power(0.5, extract(epoch from (now() - base.last_activity)) / (180.0 * 86400))
     )::numeric, 2),
@@ -105,7 +107,15 @@ const CONTRIBUTOR_SELECT = `
                order by count(*) desc, x.verdict asc
                limit 1)) as consensus_matches,
         (select count(*)::int from content.article_discussions dc
-          where dc.author_contributor_id = c.id and dc.status = 'visible') as discussion_contributions
+          where dc.author_contributor_id = c.id and dc.status = 'visible') as discussion_contributions,
+        -- Corrections: disputes this contributor reported that were accepted
+        -- (i.e. led to a correction or retraction).
+        (select count(*)::int from content.claim_disputes cd
+          where cd.reporter_id = c.id and cd.status = 'accepted') as corrections_accepted,
+        -- Verifiability effort: claim-to-source mappings on own revisions.
+        (select count(*)::int from content.article_claims cl
+           join content.article_revisions cr on cr.id = cl.revision_id
+          where cr.author_id = c.id and cl.status <> 'retracted') as claims_mapped
       from content.article_revisions ar
       where ar.author_id = c.id
     ) base

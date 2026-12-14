@@ -80,6 +80,34 @@ export async function clearEmbeddingFailure(db, { revisionId, model }) {
 // Cosine-similarity search over current-revision embeddings. Only published
 // articles whose current revision carries an embedding for `model` are
 // eligible. Returns article summaries ordered by similarity desc.
+// Nearest neighbors of a specific revision's embedding (used for duplicate
+// detection). Excludes nothing — callers filter out the source article.
+export async function nearestArticlesToRevision(db, { revisionId, model, limit = 10, minSimilarity = 0 }) {
+  const result = await db.query(
+    `select a.id, 1 - (e.embedding <=> src.embedding) as similarity
+       from content.article_embeddings src
+       join content.article_embeddings e
+         on e.model = src.model and e.article_id <> src.article_id
+       join content.articles a on a.id = e.article_id and a.current_revision_id = e.revision_id
+      where src.revision_id = $1::uuid and src.model = $2
+        and a.status = 'published'
+        and (1 - (e.embedding <=> src.embedding)) >= $4
+      order by e.embedding <=> src.embedding asc, a.id asc
+      limit $3`,
+    [revisionId, model, limit, minSimilarity],
+  )
+  const ids = result.rows.map((row) => row.id)
+  const similarityById = new Map(result.rows.map((row) => [row.id, row.similarity]))
+  const articles = await listArticlesByIds(db, ids)
+  const byId = new Map(articles.map((row) => [row.id, toArticleSummary(row)]))
+  const items = []
+  for (const id of ids) {
+    const article = byId.get(id)
+    if (article) items.push({ article, similarity: similarityById.get(id) })
+  }
+  return items
+}
+
 export async function semanticSearchArticles(db, { embedding, model, limit = 20, minSimilarity = 0 }) {
   const result = await db.query(
     `select a.id, 1 - (e.embedding <=> $1::vector) as similarity

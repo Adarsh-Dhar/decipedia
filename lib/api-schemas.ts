@@ -355,6 +355,7 @@ export const preferencesSchema = z.object({
   notifyDiscussionReplies: z.boolean().optional(),
   notifyFollowedTopics: z.boolean().optional(),
   notifySourceHealth: z.boolean().optional(),
+  notifyDigest: z.boolean().optional(),
 }).strict()
 export const profileResponseSchema = z.object({ contributor: contributorSchema.nullable() }).strict()
 export const profileUpdateResponseSchema = z.object({ contributor: contributorSchema }).strict()
@@ -527,6 +528,11 @@ export const knowledgeGraphSchema = z.object({
     targetSlug: z.string(),
     relationType: relationTypeSchema,
   }).strict()),
+  entities: z.looseObject({
+    nodes: z.array(z.looseObject({ id: z.string() })),
+    edges: z.array(z.looseObject({ id: z.string() })),
+    links: z.array(z.looseObject({ articleSlug: z.string() })),
+  }).optional(),
 }).strict()
 
 export const articleWriteInputSchema = z.object({
@@ -934,3 +940,285 @@ export type ApiLearningPath = z.infer<typeof learningPathSchema>
 export type ApiLearningPathItem = z.infer<typeof learningPathItemSchema>
 export type ApiGovernanceProposal = z.infer<typeof governanceProposalSchema>
 export type ApiPage<T> = { items: T[]; nextCursor?: string | null; total?: number | null }
+
+// --- Product expansion phase -------------------------------------------------
+
+export const articleClaimSchema = z.object({
+  id: z.string(),
+  articleId: z.string(),
+  articleSlug: z.string(),
+  revisionId: z.string(),
+  revisionNumber: z.number().int().nullable().optional(),
+  claimText: z.string(),
+  referenceIndex: z.number().int().nullable().optional(),
+  referenceUrl: z.string().nullable().optional(),
+  evidenceUrls: z.array(z.string()),
+  status: z.string(),
+  createdBy: contributorRefSchema.optional(),
+  createdAt: z.string().nullable().optional(),
+  updatedAt: z.string().nullable().optional(),
+}).strict()
+
+export const articleClaimsResponseSchema = z.object({
+  articleSlug: z.string(),
+  currentRevisionId: z.string().nullable().optional(),
+  items: z.array(articleClaimSchema),
+  counts: z.object({
+    total: z.number().int(), active: z.number().int(), verified: z.number().int(),
+    disputed: z.number().int(), sourced: z.number().int(),
+  }).strict(),
+}).strict()
+export type ApiArticleClaim = z.infer<typeof articleClaimSchema>
+export type ApiArticleClaims = z.infer<typeof articleClaimsResponseSchema>
+
+export const transparencyDimensionSchema = z.object({
+  key: z.string(), label: z.string(), score: z.number(),
+  explanation: z.string(), pending: z.boolean().optional(),
+}).strict()
+
+export const articleTransparencySchema = z.object({
+  articleSlug: z.string(),
+  score: z.number().int(),
+  grade: z.string(),
+  generatedAt: z.string(),
+  dimensions: z.array(transparencyDimensionSchema),
+  signals: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])),
+}).strict()
+export type ApiArticleTransparency = z.infer<typeof articleTransparencySchema>
+
+export const platformTransparencySchema = z.object({
+  generatedAt: z.string(),
+  articlesAssessed: z.number().int(),
+  averageScore: z.number().nullable(),
+  gradeDistribution: z.record(z.string(), z.number().int()),
+  items: z.array(z.object({ slug: z.string(), title: z.string(), score: z.number().int(), grade: z.string() }).strict()),
+}).strict()
+export type ApiPlatformTransparency = z.infer<typeof platformTransparencySchema>
+
+export const archiveRecordSchema = z.object({
+  id: z.string(),
+  revisionId: z.string(),
+  revisionNumber: z.number().int().nullable().optional(),
+  archiveUri: z.string(),
+  contentHash: z.string(),
+  bytes: z.number().int().nullable().optional(),
+  status: z.string(),
+  replicas: z.array(z.unknown()),
+  archivedAt: z.string().nullable().optional(),
+}).strict()
+
+export const articleArchiveResponseSchema = z.object({
+  articleSlug: z.string(),
+  currentRevisionArchived: z.boolean(),
+  items: z.array(archiveRecordSchema),
+}).strict()
+export type ApiArchiveRecord = z.infer<typeof archiveRecordSchema>
+export type ApiArticleArchive = z.infer<typeof articleArchiveResponseSchema>
+
+export const archiveStatusSchema = z.object({
+  total: z.number().int(), archived: z.number().int(), failed: z.number().int(),
+  bytes: z.number(), lastArchivedAt: z.string().nullable(),
+  storage: z.string(), mirrorConfigured: z.boolean(),
+  policy: z.object({ retention: z.string(), granularity: z.string(), integrity: z.string() }).strict(),
+}).strict()
+export type ApiArchiveStatus = z.infer<typeof archiveStatusSchema>
+
+export const articleAnalyticsSchema = z.object({
+  articleSlug: z.string(),
+  days: z.number().int(),
+  totalViews: z.number().int(),
+  recentViews: z.number().int(),
+  lastViewDay: z.string().nullable(),
+  series: z.array(z.object({ day: z.string(), views: z.number().int() }).strict()),
+  revisionCount: z.number().int().nullable(),
+}).strict()
+export type ApiArticleAnalytics = z.infer<typeof articleAnalyticsSchema>
+
+export const platformAnalyticsSchema = z.object({
+  days: z.number().int(),
+  items: z.array(z.object({ articleSlug: z.string(), title: z.string(), views: z.number().int() }).strict()),
+}).strict()
+export type ApiPlatformAnalytics = z.infer<typeof platformAnalyticsSchema>
+
+const translationLinkSchema = z.object({
+  direction: z.string(),
+  articleId: z.string(),
+  articleSlug: z.string(),
+  title: z.string(),
+  summary: z.string(),
+  language: z.string(),
+  createdBy: contributorRefSchema.optional(),
+  createdAt: z.string().nullable().optional(),
+}).strict()
+
+export const articleTranslationsResponseSchema = z.object({
+  articleSlug: z.string(),
+  language: z.string(),
+  translations: z.array(translationLinkSchema),
+  translatedBy: z.array(translationLinkSchema),
+}).strict()
+export type ApiArticleTranslations = z.infer<typeof articleTranslationsResponseSchema>
+
+export const entitySchema = z.object({
+  id: z.string(), type: z.string(), slug: z.string(), name: z.string(), description: z.string(),
+  articleCount: z.number().int(), relationCount: z.number().int(),
+  createdBy: contributorRefSchema.optional(),
+  createdAt: z.string().nullable().optional(), updatedAt: z.string().nullable().optional(),
+}).strict()
+export type ApiEntity = z.infer<typeof entitySchema>
+
+export const entityPageSchema = z.object({ items: z.array(entitySchema), ...pageFields }).strict()
+export type ApiEntityPage = ApiPage<ApiEntity>
+
+export const entityRelationSchema = z.object({
+  id: z.string(),
+  source: z.object({ id: z.string(), slug: z.string(), name: z.string(), type: z.string() }).strict(),
+  target: z.object({ id: z.string(), slug: z.string(), name: z.string(), type: z.string() }).strict(),
+  relationType: z.string(), status: z.string(),
+  createdBy: contributorRefSchema.optional(),
+  createdAt: z.string().nullable().optional(), decidedAt: z.string().nullable().optional(),
+}).strict()
+export type ApiEntityRelation = z.infer<typeof entityRelationSchema>
+
+export const entityLinkSchema = z.object({
+  articleId: z.string(), articleSlug: z.string(), title: z.string(),
+  entity: z.object({ id: z.string(), slug: z.string(), name: z.string(), type: z.string() }).strict(),
+  role: z.string(), createdAt: z.string().nullable().optional(),
+}).strict()
+export type ApiEntityLink = z.infer<typeof entityLinkSchema>
+
+export const entityDetailSchema = z.object({
+  entity: entitySchema,
+  relations: z.array(entityRelationSchema),
+  articles: z.array(entityLinkSchema),
+}).strict()
+export type ApiEntityDetail = z.infer<typeof entityDetailSchema>
+
+export const entityArticlesResponseSchema = z.object({ items: z.array(entityLinkSchema) }).strict()
+export const entityRelationsResponseSchema = z.object({ items: z.array(entityRelationSchema) }).strict()
+
+export const knowledgeGapsResponseSchema = z.object({
+  mode: z.string(),
+  assessed: z.number().int(),
+  items: z.array(z.object({
+    articleSlug: z.string(), title: z.string(), summary: z.string(),
+    words: z.number().int(), references: z.number().int(), claims: z.number().int(), reviews: z.number().int(),
+    missing: z.array(z.string()), score: z.number().int(),
+    updatedAt: z.string().nullable().optional(),
+  }).strict()),
+}).strict()
+export type ApiKnowledgeGaps = z.infer<typeof knowledgeGapsResponseSchema>
+
+export const aiSummarySchema = z.object({
+  articleSlug: z.string(), mode: z.string(), summary: z.string(), lead: z.string().nullable(),
+  readingTime: z.number().int(), disclaimer: z.string(),
+}).strict()
+export type ApiAiSummary = z.infer<typeof aiSummarySchema>
+
+export const aiQualitySchema = z.object({
+  articleSlug: z.string(), mode: z.string(), score: z.number().int(), grade: z.string(),
+  stats: z.object({ words: z.number().int(), sections: z.number().int(), references: z.number().int(), claims: z.number().int() }).strict(),
+  issues: z.array(z.object({ code: z.string(), severity: z.string(), message: z.string() }).strict()),
+  suggestions: z.array(z.object({ code: z.string(), message: z.string() }).strict()),
+  disclaimer: z.string(),
+}).strict()
+export type ApiAiQuality = z.infer<typeof aiQualitySchema>
+
+export const aiDuplicatesSchema = z.object({
+  articleSlug: z.string(), mode: z.string(), available: z.boolean(),
+  model: z.string().optional(), threshold: z.number().optional(),
+  message: z.string().optional(), disclaimer: z.string().optional(),
+  items: z.array(z.object({
+    articleSlug: z.string(), title: z.string(), summary: z.string(),
+    similarity: z.number(), updatedAt: z.string().nullable().optional(),
+  }).strict()),
+}).strict()
+export type ApiAiDuplicates = z.infer<typeof aiDuplicatesSchema>
+
+export const aiClaimsDetectSchema = z.object({
+  articleSlug: z.string(), mode: z.string(), referenceCount: z.number().int(), recordedClaims: z.number().int(),
+  items: z.array(z.object({ text: z.string(), sentenceIndex: z.number().int(), needsSource: z.boolean() }).strict()),
+  disclaimer: z.string(),
+}).strict()
+export type ApiAiClaimsDetect = z.infer<typeof aiClaimsDetectSchema>
+
+export const aiAssistantSchema = z.object({
+  articleSlug: z.string(), mode: z.string(), question: z.string(), answer: z.string(),
+  passages: z.array(z.object({ heading: z.string().nullable(), text: z.string(), relevance: z.number() }).strict()),
+  disclaimer: z.string(),
+}).strict()
+export type ApiAiAssistant = z.infer<typeof aiAssistantSchema>
+
+export const aiCitationsSchema = z.object({
+  articleSlug: z.string().nullable(), mode: z.string(),
+  existingReferences: z.array(z.object({ index: z.number().int(), url: z.string() }).strict()),
+  uncitedSentences: z.array(z.object({ text: z.string(), sentenceIndex: z.number().int() }).strict()),
+  knownSources: z.array(z.object({ url: z.string(), title: z.string().nullable(), publisher: z.string().nullable() }).strict()),
+  suggestedSources: z.array(z.object({
+    url: z.string(), title: z.string().nullable(), publisher: z.string().nullable(),
+    suggestedFor: z.string().optional(), articleSlug: z.string().optional(),
+  }).strict()),
+  disclaimer: z.string(),
+}).strict()
+export type ApiAiCitations = z.infer<typeof aiCitationsSchema>
+
+export const followedArticleSchema = z.object({
+  articleId: z.string(), articleSlug: z.string(), title: z.string(), summary: z.string(),
+  tags: z.array(z.string()), followedAt: z.string().nullable().optional(),
+}).strict()
+export const followedContributorSchema = z.object({
+  contributorId: z.string(), username: z.string(), name: z.string(), bio: z.string().nullable(),
+  followedAt: z.string().nullable().optional(),
+}).strict()
+export const followsResponseSchema = z.object({
+  articles: z.array(followedArticleSchema), contributors: z.array(followedContributorSchema),
+}).strict()
+export type ApiFollows = z.infer<typeof followsResponseSchema>
+
+export const digestResponseSchema = z.object({
+  week: z.string(), since: z.string(), itemCount: z.number().int(),
+  items: z.array(z.object({
+    articleSlug: z.string(), title: z.string(), revisionNumber: z.number().int(),
+    revisionSummary: z.string(), createdAt: z.string().nullable(),
+    author: contributorRefSchema.optional(), via: z.string(), topicName: z.string().nullable(),
+  }).strict()),
+  sent: z.boolean(), alreadySentThisWeek: z.boolean(), notificationsEnabled: z.boolean(),
+}).strict()
+export type ApiDigest = z.infer<typeof digestResponseSchema>
+
+export const qualificationSchema = z.object({
+  contributorId: z.string(), topicId: z.string(),
+  topic: z.object({ name: z.string(), slug: z.string() }).strict().nullable().optional(),
+  status: z.string(), note: z.string().nullable().optional(),
+  decidedBy: contributorRefSchema.optional(),
+  createdAt: z.string().nullable().optional(), decidedAt: z.string().nullable().optional(),
+  contributor: z.object({ username: z.string(), name: z.string() }).strict().optional(),
+}).strict()
+export const qualificationsResponseSchema = z.object({ items: z.array(qualificationSchema) }).strict()
+export type ApiQualification = z.infer<typeof qualificationSchema>
+export type ApiQualifications = z.infer<typeof qualificationsResponseSchema>
+
+export const claimListResponseSchema = z.object({ items: z.array(articleClaimSchema) }).strict()
+export const entityListResponseSchema = z.object({ items: z.array(entitySchema) }).strict()
+export const entityRelationResponseSchema = z.object({ relation: entityRelationSchema }).strict()
+export const articleEntitiesResponseSchema = z.object({ items: z.array(entityLinkSchema) }).strict()
+export const translationLinkResponseSchema = z.object({
+  articleSlug: z.string(), translationSlug: z.string(), language: z.string(), linked: z.boolean(),
+}).strict()
+export const articleLanguageResponseSchema = z.object({ articleSlug: z.string(), language: z.string() }).strict()
+export const archiveActionResponseSchema = z.object({
+  articleSlug: z.string(),
+  record: archiveRecordSchema.optional(),
+  archived: z.number().int().optional(),
+  items: z.array(archiveRecordSchema).optional(),
+}).passthrough()
+export const viewResponseSchema = z.object({ articleSlug: z.string(), counted: z.boolean() }).strict()
+
+export const followToggleResponseSchema = z.looseObject({ following: z.boolean() })
+export const claimResponseSchema = z.object({ claim: articleClaimSchema }).strict()
+export const claimDeleteResponseSchema = z.object({ id: z.string(), removed: z.boolean() }).strict()
+export const entityResponseSchema = z.object({ entity: entitySchema }).strict()
+export const entityLinkResponseSchema = z.looseObject({
+  articleSlug: z.string(), entitySlug: z.string(), linked: z.boolean(), role: z.string().optional(),
+})
+export const qualificationActionResponseSchema = z.object({ qualification: z.looseObject({}) }).strict()
