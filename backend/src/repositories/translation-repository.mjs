@@ -25,6 +25,7 @@ const TRANSLATION_SELECT = `
     r.title,
     r.summary,
     t.language,
+    t.based_on_revision_id as "basedOnRevisionId",
     t.created_by_id as "createdById",
     t.created_at as "createdAt",
     cb.username as "createdByUsername",
@@ -35,13 +36,16 @@ const TRANSLATION_SELECT = `
   left join content.contributors cb on cb.id = t.created_by_id
 `
 
-export async function insertTranslation(db, { articleId, translationArticleId, language, createdById }) {
+export async function insertTranslation(db, { articleId, translationArticleId, language, createdById, basedOnRevisionId }) {
   const result = await db.query(
-    `insert into content.article_translations (article_id, translation_article_id, language, created_by_id)
-     values ($1::uuid, $2::uuid, $3, $4::uuid)
-     on conflict (article_id, translation_article_id) do nothing
+    `insert into content.article_translations (article_id, translation_article_id, language, created_by_id, based_on_revision_id)
+     values ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid)
+     on conflict (article_id, translation_article_id) do update
+       set language = excluded.language,
+           based_on_revision_id = excluded.based_on_revision_id,
+           created_by_id = excluded.created_by_id
      returning article_id as "articleId"`,
-    [articleId, translationArticleId, language, createdById || null],
+    [articleId, translationArticleId, language, createdById || null, basedOnRevisionId || null],
   )
   return result.rows[0] || null
 }
@@ -74,7 +78,9 @@ export async function listTranslationsPointingTo(db, articleId) {
        sr.title,
        sr.summary,
        t.language,
+       t.based_on_revision_id as "basedOnRevisionId",
        t.created_at as "createdAt",
+       src.current_revision_id as "sourceCurrentRevisionId",
        cb.username as "createdByUsername",
        cb.name as "createdByName"
      from content.article_translations t

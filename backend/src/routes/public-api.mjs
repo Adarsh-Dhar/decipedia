@@ -49,6 +49,7 @@ export async function handle(ctx, matched) {
         topic: optionalParam(searchParams, 'topic', 120),
         tag: optionalParam(searchParams, 'tag', 80),
         author: optionalParam(searchParams, 'author', 80),
+        language: optionalParam(searchParams, 'language', 12),
         sort,
         cursor: optionalParam(searchParams, 'cursor', 2048),
         limit: parseLimit(searchParams),
@@ -122,12 +123,13 @@ export async function handle(ctx, matched) {
   }
 
   // knowledgeGraph
-  return {
-    status: 200,
-    body: await services.relationships.graph({
-      articleSlug: searchParams.get('article') || undefined,
-      depth: searchParams.get('depth') || undefined,
-      limit: searchParams.get('limit') || undefined,
-    }),
+  const graph = await services.relationships.graph({
+    articleSlug: searchParams.get('article') || undefined,
+    depth: searchParams.get('depth') || undefined,
+    limit: searchParams.get('limit') || undefined,
+  })
+  if (searchParams.get('entities') === 'true' || searchParams.get('entities') === '1') {
+    graph.entities = await services.entities.graph({ limit: searchParams.get('limit') || undefined })
   }
+  return { status: 200, body: graph }
 }

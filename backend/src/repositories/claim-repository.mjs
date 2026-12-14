@@ -61,14 +61,54 @@ export async function listClaimsForRevision(db, revisionId) {
   return result.rows
 }
 
-export async function setClaimStatus(db, { id, status, contributorId }) {
+// Status transitions are always recorded through recordClaimStatusChange so
+// every update carries an immutable claim_status_events row in the same call.
+export async function setClaimStatus(db, { id, status }) {
   const result = await db.query(
     `update content.article_claims
         set status = $2, updated_at = now()
-      where id = $1::uuid
-        and ($3::uuid is null or created_by_id = $3::uuid or status <> 'retracted')
-      returning id`,
-    [id, status, contributorId || null],
+      where id = $1::uuid and status <> $2
+      returning id, status`,
+    [id, status],
+  )
+  return result.rows[0] || null
+}
+
+export async function insertClaimStatusEvent(db, event) {
+  const result = await db.query(
+    `insert into content.claim_status_events
+       (claim_id, from_status, to_status, reason, evidence_urls, actor_id, source)
+     values ($1::uuid, $2, $3, $4, $5, $6::uuid, $7)
+     returning id`,
+    [event.claimId, event.fromStatus, event.toStatus, event.reason || null,
+     event.evidenceUrls || [], event.actorId || null, event.source || 'reviewer'],
+  )
+  return result.rows[0]?.id || null
+}
+
+export async function listClaimStatusEvents(db, claimId, { limit = 100 } = {}) {
+  const result = await db.query(
+    `select e.id, e.claim_id as "claimId", e.from_status as "fromStatus",
+            e.to_status as "toStatus", e.reason, e.evidence_urls as "evidenceUrls",
+            e.source, e.created_at as "createdAt",
+            c.username as "actorUsername", c.name as "actorName"
+       from content.claim_status_events e
+       left join content.contributors c on c.id = e.actor_id
+      where e.claim_id = $1::uuid
+      order by e.created_at asc, e.id asc
+      limit $2`,
+    [claimId, limit],
+  )
+  return result.rows
+}
+
+export async function findOpenDisputeForClaim(db, { revisionId, claimText }) {
+  const result = await db.query(
+    `select id from content.claim_disputes
+      where revision_id = $1::uuid and status = 'open'
+        and lower(btrim(claim_text)) = lower(btrim($2))
+      limit 1`,
+    [revisionId, claimText],
   )
   return result.rows[0] || null
 }

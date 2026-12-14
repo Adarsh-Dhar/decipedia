@@ -11,6 +11,7 @@ const listQuerySchema = z.object({
   topic: z.string().trim().max(120).optional(),
   tag: z.string().trim().max(80).optional(),
   author: z.string().trim().max(80).optional(),
+  language: z.string().trim().max(12).optional(),
   type: z.enum(['all', 'articles', 'topics', 'contributors', 'article-created', 'article-updated', 'revision-published', 'concept', 'person', 'organization', 'event']).optional(),
   sort: z.enum(['updated', 'reading', 'revisions', 'articles', 'contributions', 'recent', 'verified', 'reputation', 'discussion', 'approvalsGiven', 'reviewsReceived', 'reviewsGiven']).optional(),
   cursor: z.string().max(2048).optional(),
@@ -77,7 +78,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
         }
       }
     } else if (segments[0] === 'articles' && segments.length === 1) {
-      result = await publicApi.articles.list({ query: query.q, topic: query.topic, tag: query.tag, author: query.author, sort: query.sort as 'updated' | 'reading' | 'revisions' | undefined, cursor: query.cursor, limit: query.limit }, signal)
+      result = await publicApi.articles.list({ query: query.q, topic: query.topic, tag: query.tag, author: query.author, language: query.language, sort: query.sort as 'updated' | 'reading' | 'revisions' | undefined, cursor: query.cursor, limit: query.limit }, signal)
     } else if (segments[0] === 'articles' && segments.length === 2) {
       const article = await publicApi.articles.get(segments[1], signal)
       result = article ? { article } : undefined
@@ -124,6 +125,10 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
       result = await publicApi.articles.forkSource(segments[1], signal)
     } else if (segments[0] === 'articles' && segments[2] === 'forks' && segments.length === 3) {
       result = await publicApi.articles.forks(segments[1], signal)
+    } else if (segments[0] === 'articles' && segments[2] === 'claims' && segments.length === 4) {
+      result = await publicApi.articles.claim(segments[1], segments[3], signal)
+    } else if (segments[0] === 'articles' && segments[2] === 'archive' && segments.length === 4) {
+      result = await publicApi.articles.archiveSnapshot(segments[1], segments[3], signal)
     } else if (segments[0] === 'articles' && ['reviews', 'discussions', 'relations', 'proposals', 'disputes', 'claims', 'transparency', 'archive', 'analytics', 'translations'].includes(segments[2]) && segments.length === 3) {
       const slug = segments[1]
       if (segments[2] === 'reviews') result = await publicApi.articles.reviews(slug, signal)
@@ -163,6 +168,8 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
       result = await publicApi.trust.platformTransparency({ limit: query.limit, signal })
     } else if (segments[0] === 'archive' && segments.length === 1) {
       result = await publicApi.trust.archiveStatus(signal)
+    } else if (segments[0] === 'archive' && segments[1] === 'snapshots' && segments.length === 3) {
+      result = await publicApi.trust.archiveSnapshotByHash(segments[2], signal)
     } else if (segments[0] === 'analytics' && segments.length === 1) {
       result = await publicApi.trust.platformAnalytics({ days: query.days, limit: query.limit, signal })
     } else if (segments[0] === 'knowledge-gaps' && segments.length === 1) {
@@ -296,6 +303,10 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
       result = await auth.me.digest({ signal })
     } else if (segments[0] === 'me' && segments[1] === 'reviewer-qualifications' && segments.length === 2) {
       result = await auth.me.qualifications(signal)
+    } else if (segments[0] === 'me' && segments[1] === 'reviewer-qualifications' && segments[2] === 'pending' && segments.length === 3) {
+      result = await auth.me.pendingQualifications(signal)
+    } else if (segments[0] === 'me' && segments[1] === 'reviewer-qualifications' && segments[2] === 'topics' && segments.length === 4) {
+      result = await auth.me.topicQualifications(segments[3], signal)
     } else if (segments[0] === 'me' && segments[1] === 'claims' && segments.length === 2) {
       result = await auth.me.claims(signal)
     } else if (segments[0] === 'me' && segments[1] === 'entities' && segments.length === 2) {
@@ -498,6 +509,11 @@ const claimCreateSchema = z.object({
   referenceIndex: z.number().int().min(0).optional(),
   evidenceUrls: z.array(urlValue).max(10).optional(),
 }).strict()
+const claimDecisionSchema = z.object({
+  status: z.enum(['active', 'verified', 'disputed', 'retracted']),
+  reason: z.string().trim().min(3).max(2000),
+  evidenceUrls: z.array(urlValue).max(10).optional(),
+}).strict()
 const entityCreateSchema = z.object({
   type: z.enum(['concept', 'person', 'organization', 'event']),
   name: z.string().trim().min(1).max(200),
@@ -536,7 +552,10 @@ const qualificationRequestSchema = z.object({
 }).strict()
 const qualificationDecideSchema = z.object({
   topic: z.string().trim().min(1).max(120),
-  status: z.enum(['approved', 'revoked']),
+  status: z.enum(['approved', 'rejected', 'revoked']),
+}).strict()
+const qualificationRevokeAllSchema = z.object({
+  reason: z.string().trim().max(500).optional(),
 }).strict()
 const digestSendSchema = z.object({ send: z.boolean().optional() }).strict()
 const draftCitationSchema = z.object({
@@ -880,11 +899,23 @@ export async function POST(request: NextRequest, context: { params: Promise<{ se
       const result = await auth.me.decideQualification(segments[3], parsed.data, request.signal)
       return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
     }
+    if (segments[0] === 'me' && segments[1] === 'reviewer-qualifications' && segments[3] === 'revoke-all' && segments.length === 4) {
+      const parsed = qualificationRevokeAllSchema.safeParse(await requestJson(request).catch(() => ({})))
+      if (!parsed.success) return apiError(new ApiClientError('The revocation request is invalid.', 400))
+      const result = await auth.me.revokeAllQualifications(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
     if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'claims' && segments.length === 4) {
       const parsed = claimCreateSchema.safeParse(await requestJson(request))
       if (!parsed.success) return apiError(new ApiClientError('The claim is invalid.', 400))
       const result = await auth.me.createClaim(segments[2], parsed.data, request.signal)
       return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'claims' && segments[3] === 'decide' && segments.length === 4) {
+      const parsed = claimDecisionSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The claim decision is invalid.', 400))
+      const result = await auth.me.decideClaim(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
     }
     if (segments[0] === 'me' && segments[1] === 'entities' && segments.length === 2) {
       const parsed = entityCreateSchema.safeParse(await requestJson(request))

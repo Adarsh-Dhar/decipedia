@@ -19,6 +19,7 @@ export function toArticleSummary(row) {
     tags: Array.isArray(row.tags) ? row.tags.map(String) : [],
     author: str(row.author, 'Unknown'),
     authorUsername: nullable(row.authorUsername),
+    language: nullable(row.language) || 'en',
     updatedAt: iso(row.updatedAt) || new Date(0).toISOString(),
     readingTime: Math.max(1, Number(row.readingTime) || 1),
     revisions: Math.max(1, Number(row.revisions) || 1),

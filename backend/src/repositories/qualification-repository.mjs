@@ -30,7 +30,8 @@ export async function decideQualification(db, { contributorId, topicId, status, 
   const result = await db.query(
     `update content.reviewer_qualifications
         set status = $3, decided_by_id = $4::uuid, decided_at = now()
-      where contributor_id = $1::uuid and topic_id = $2::uuid and status = 'pending'
+      where contributor_id = $1::uuid and topic_id = $2::uuid
+        and (status = 'pending' or ($3 = 'revoked' and status = 'approved'))
       returning contributor_id as "contributorId", topic_id as "topicId", status`,
     [contributorId, topicId, status, decidedById],
   )
@@ -66,6 +67,32 @@ export async function listPendingQualifications(db, { limit = 100 } = {}) {
       order by q.created_at asc
       limit $1`,
     [limit],
+  )
+  return result.rows
+}
+
+export async function listApprovedReviewersForTopic(db, topicId, { limit = 100 } = {}) {
+  const result = await db.query(
+    `select q.contributor_id as "contributorId",
+            c.username, c.name, c.reputation_score as "reputationScore",
+            q.decided_at as "decidedAt"
+       from content.reviewer_qualifications q
+       join content.contributors c on c.id = q.contributor_id
+      where q.topic_id = $1::uuid and q.status = 'approved'
+      order by q.decided_at asc nulls last
+      limit $2`,
+    [topicId, limit],
+  )
+  return result.rows
+}
+
+export async function revokeAllQualificationsForContributor(db, contributorId, decidedById) {
+  const result = await db.query(
+    `update content.reviewer_qualifications
+        set status = 'revoked', decided_by_id = $2::uuid, decided_at = now()
+      where contributor_id = $1::uuid and status in ('pending', 'approved')
+      returning contributor_id as "contributorId", topic_id as "topicId", status`,
+    [contributorId, decidedById],
   )
   return result.rows
 }

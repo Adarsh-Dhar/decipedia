@@ -22,6 +22,7 @@ function listQuery(searchParams) {
     topic: optionalParam(searchParams, 'topic', 120),
     tag: optionalParam(searchParams, 'tag', 80),
     author: optionalParam(searchParams, 'author', 80),
+    language: optionalParam(searchParams, 'language', 12),
     sort,
     cursor: optionalParam(searchParams, 'cursor', 2048),
     limit: parseLimit(searchParams),

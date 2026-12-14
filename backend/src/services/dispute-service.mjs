@@ -6,6 +6,7 @@ import { getArticleBySlug } from '../repositories/article-repository.mjs'
 import { getArticlePublisherWallet } from '../repositories/ownership-repository.mjs'
 import { isSupportedReference } from './reference-checker.mjs'
 import { getProposal } from '../repositories/proposal-repository.mjs'
+import { getClaim } from '../repositories/claim-repository.mjs'
 import {
   getActiveRetraction,
   getDispute,
@@ -107,7 +108,7 @@ async function resolveRevisionId(db, article, rawRevisionId) {
   return result.rows[0].id
 }
 
-export function createDisputeService(db, { notify } = {}) {
+export function createDisputeService(db, { notify, claims } = {}) {
   async function notifyIfEnabled(recipientAddress, flag, params) {
     if (typeof notify !== 'function') return
     if (!(await notificationEnabled(db, recipientAddress, flag))) return
@@ -213,6 +214,25 @@ export function createDisputeService(db, { notify } = {}) {
         correctionProposalId,
       })
       if (!updated) throw conflict('This dispute is no longer open.')
+
+      // Claim synchronization: an accepted dispute confirms the claim is
+      // contested (verified -> disputed); a rejected dispute returns a
+      // disputed claim to active. Every transition is recorded as an
+      // immutable claim status event with source='dispute'.
+      if (dispute.claimId && claims?.syncFromDispute) {
+        const claim = await getClaim(db, dispute.claimId).catch(() => null)
+        const target = status === 'accepted'
+          ? (claim && claim.status !== 'disputed' && claim.status !== 'retracted' ? 'disputed' : null)
+          : (claim?.status === 'disputed' ? 'active' : null)
+        if (claim && target) {
+          await claims.syncFromDispute(db, {
+            claimId: dispute.claimId,
+            status: target,
+            reason: `Dispute ${status}${resolutionNote ? `: ${resolutionNote}` : ''}`.slice(0, 2000),
+            actorId: resolver?.id || null,
+          }).catch(() => null)
+        }
+      }
 
       if (dispute.reporterAddress && dispute.reporterAddress !== ownerAddress) {
         await notifyIfEnabled(dispute.reporterAddress, 'notify_review_activity', {

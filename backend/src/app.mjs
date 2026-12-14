@@ -111,7 +111,8 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = n
       explorerTransactionUrl: publication.explorerTransactionUrl || process.env.GNO_TX_EXPLORER_URL || null,
     })
     services.proposals = createProposalService(db, { notify })
-    services.disputes = createDisputeService(db, { notify })
+    services.claims = createClaimService(db)
+    services.disputes = createDisputeService(db, { notify, claims: services.claims })
     services.collaborations = createCollaborationService(db, { proposals: services.proposals })
     services.certificates = createAttributionCertificateService(db, {
       chainId: publication.chainId || null,
@@ -122,7 +123,6 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = n
     services.communities = createCommunityService(db)
     services.learningPaths = createLearningPathService(db)
     services.governance = createGovernanceService(db)
-    services.claims = createClaimService(db)
     services.transparency = createTransparencyService(db)
     services.entities = createEntityService(db)
     services.follows = createFollowService(db, { notify })

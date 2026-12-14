@@ -12,6 +12,7 @@ const DISPUTE_SELECT = `
     d.resolved_by_id as "resolvedById",
     d.resolved_at as "resolvedAt",
     d.correction_proposal_id as "correctionProposalId",
+    d.claim_id as "claimId",
     d.created_at as "createdAt",
     d.updated_at as "updatedAt",
     a.slug as "articleSlug",
@@ -50,10 +51,11 @@ const RETRACTION_SELECT = `
 export async function insertDispute(db, dispute) {
   const result = await db.query(
     `insert into content.claim_disputes
-       (article_id, revision_id, reporter_id, claim_text, reason, evidence_urls)
-     values ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6)
+       (article_id, revision_id, reporter_id, claim_text, claim_id, reason, evidence_urls)
+     values ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6, $7)
      returning id`,
-    [dispute.articleId, dispute.revisionId, dispute.reporterId, dispute.claimText, dispute.reason, dispute.evidenceUrls || []],
+    [dispute.articleId, dispute.revisionId, dispute.reporterId, dispute.claimText,
+     dispute.claimId || null, dispute.reason, dispute.evidenceUrls || []],
   )
   return result.rows[0].id
 }

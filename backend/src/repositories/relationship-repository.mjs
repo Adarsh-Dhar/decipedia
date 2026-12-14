@@ -110,14 +110,15 @@ export async function fetchGraphNeighborhood(db, { articleId, depth = 1, maxNode
   let frontier = [articleId]
 
   const articleRows = await db.query(
-    `select a.id, a.slug, r.title
+    `select a.id, a.slug, r.title, t.name as "topicName", t.slug as "topicSlug"
        from content.articles a
        join content.article_revisions r on r.id = a.current_revision_id
+       left join content.topics t on t.id = r.topic_id
       where a.id = any($1::uuid[]) and a.status = 'published'`,
     [frontier],
   )
   for (const row of articleRows.rows) {
-    nodes.set(row.id, { id: row.id, slug: row.slug, title: row.title })
+    nodes.set(row.id, { id: row.id, slug: row.slug, title: row.title, topicName: row.topicName || null, topicSlug: row.topicSlug || null })
   }
 
   for (let level = 0; level < depth && frontier.length && nodes.size < maxNodes; level += 1) {
@@ -150,7 +151,7 @@ export async function fetchGraphNeighborhood(db, { articleId, depth = 1, maxNode
         if (status !== 'published' || nodes.has(id) || visited.has(id)) continue
         if (nodes.size >= maxNodes) break
         visited.add(id)
-        nodes.set(id, { id, slug, title: slug })
+        nodes.set(id, { id, slug, title: slug, topicName: null, topicSlug: null })
         next.push(id)
       }
     }
@@ -161,14 +162,21 @@ export async function fetchGraphNeighborhood(db, { articleId, depth = 1, maxNode
   const missing = [...nodes.values()].filter((node) => node.title === node.slug)
   if (missing.length) {
     const titles = await db.query(
-      `select a.id, r.title from content.articles a
+      `select a.id, r.title, t.name as "topicName", t.slug as "topicSlug"
+         from content.articles a
          join content.article_revisions r on r.id = a.current_revision_id
+         left join content.topics t on t.id = r.topic_id
         where a.id = any($1::uuid[])`,
       [missing.map((node) => node.id)],
     )
-    const byId = new Map(titles.rows.map((row) => [row.id, row.title]))
+    const byId = new Map(titles.rows.map((row) => [row.id, row]))
     for (const node of nodes.values()) {
-      if (byId.has(node.id)) node.title = byId.get(node.id)
+      const row = byId.get(node.id)
+      if (row) {
+        node.title = row.title
+        node.topicName = row.topicName || null
+        node.topicSlug = row.topicSlug || null
+      }
     }
   }
 

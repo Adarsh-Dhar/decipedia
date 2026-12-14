@@ -27,6 +27,10 @@ import type {
   ApiPlatformAnalytics,
   ApiPlatformTransparency,
   ApiQualifications,
+  ApiClaimDecision,
+  ApiClaimDetail,
+  ApiArchiveSnapshot,
+  ApiTopicQualifications,
 } from './api-schemas'
 
 export type {
@@ -53,6 +57,10 @@ export type {
   ApiPlatformAnalytics,
   ApiPlatformTransparency,
   ApiQualifications,
+  ApiClaimDecision,
+  ApiClaimDetail,
+  ApiArchiveSnapshot,
+  ApiTopicQualifications,
 }
 
 async function expansionFetch(path: string, init?: RequestInit): Promise<unknown> {
@@ -81,6 +89,12 @@ export const trustApi = {
     expansionFetch(`/analytics?days=${days}`) as Promise<ApiPlatformAnalytics>,
   articleClaims: (slug: string) =>
     expansionFetch(`/articles/${enc(slug)}/claims`) as Promise<ApiArticleClaims>,
+  articleClaim: (slug: string, claimId: string) =>
+    expansionFetch(`/articles/${enc(slug)}/claims/${enc(claimId)}`) as Promise<ApiClaimDetail>,
+  archiveSnapshot: (slug: string, revisionRef: string) =>
+    expansionFetch(`/articles/${enc(slug)}/archive/${enc(revisionRef)}`) as Promise<ApiArchiveSnapshot>,
+  archiveSnapshotByHash: (hash: string) =>
+    expansionFetch(`/archive/snapshots/${enc(hash)}`) as Promise<ApiArchiveSnapshot>,
   articleTransparency: (slug: string) =>
     expansionFetch(`/articles/${enc(slug)}/transparency`) as Promise<ApiArticleTransparency>,
   articleArchive: (slug: string) =>
@@ -135,10 +149,15 @@ export const watchApi = {
       ? expansionFetch('/me/digest', { method: 'POST', body: json({ send: true }) }) as Promise<ApiDigest>
       : expansionFetch('/me/digest') as Promise<ApiDigest>,
   qualifications: () => expansionFetch('/me/reviewer-qualifications') as Promise<ApiQualifications>,
+  pendingQualifications: () => expansionFetch('/me/reviewer-qualifications/pending') as Promise<ApiQualifications>,
+  topicQualifications: (topicRef: string) =>
+    expansionFetch(`/me/reviewer-qualifications/topics/${enc(topicRef)}`) as Promise<ApiTopicQualifications>,
   requestQualification: (input: { topic: string; note?: string }) =>
     expansionFetch('/me/reviewer-qualifications', { method: 'POST', body: json(input) }),
-  decideQualification: (contributorRef: string, input: { topic: string; status: 'approved' | 'revoked' }) =>
+  decideQualification: (contributorRef: string, input: { topic: string; status: 'approved' | 'rejected' | 'revoked' }) =>
     expansionFetch(`/me/reviewer-qualifications/decisions/${enc(contributorRef)}`, { method: 'POST', body: json(input) }),
+  revokeAllQualifications: (contributorRef: string, input: { reason?: string } = {}) =>
+    expansionFetch(`/me/reviewer-qualifications/${enc(contributorRef)}/revoke-all`, { method: 'POST', body: json(input) }),
 }
 
 export const claimApi = {
@@ -146,6 +165,8 @@ export const claimApi = {
   create: (slug: string, input: { claimText: string; revisionId?: string; referenceIndex?: number; evidenceUrls?: string[] }) =>
     expansionFetch(`/me/articles/${enc(slug)}/claims`, { method: 'POST', body: json(input) }),
   remove: (claimId: string) => expansionFetch(`/me/claims/${enc(claimId)}`, { method: 'DELETE' }),
+  decide: (claimId: string, input: { status: 'active' | 'verified' | 'disputed' | 'retracted'; reason: string; evidenceUrls?: string[] }) =>
+    expansionFetch(`/me/claims/${enc(claimId)}/decide`, { method: 'POST', body: json(input) }) as Promise<ApiClaimDecision>,
 }
 
 export const entityAdminApi = {

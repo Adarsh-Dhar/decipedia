@@ -48,6 +48,7 @@ export const articleSummarySchema = z.object({
   tags: z.array(z.string()),
   author: z.string(),
   authorUsername: nullableString,
+  language: z.string().optional(),
   updatedAt: z.string().datetime({ offset: true }),
   readingTime: z.number().int().positive(),
   revisions: z.number().int().positive(),
@@ -517,9 +518,37 @@ export const articleRelationSchema = z.object({
 }).strict()
 export const articleRelationsResponseSchema = z.object({ items: z.array(articleRelationSchema) }).strict()
 export const relationResponseSchema = z.object({ relation: articleRelationSchema }).strict()
+export const knowledgeGraphEntityNodeSchema = z.object({
+  id: z.string(),
+  kind: z.literal('entity'),
+  type: z.enum(['concept', 'person', 'organization', 'event']),
+  slug: z.string(),
+  name: z.string(),
+  description: z.string().nullable().optional(),
+}).strict()
+export const knowledgeGraphEntityEdgeSchema = z.object({
+  id: z.string(),
+  kind: z.string().optional(),
+  relationType: z.string(),
+  status: z.string().optional(),
+  source: z.string(),
+  target: z.string(),
+}).strict()
+export const knowledgeGraphEntityLinkSchema = z.object({
+  articleSlug: z.string(),
+  title: z.string().optional(),
+  entity: z.string(),
+  role: z.string().optional(),
+}).strict()
 export const knowledgeGraphSchema = z.object({
-  center: z.object({ id: z.string(), slug: z.string(), title: z.string() }).strict().nullable(),
-  nodes: z.array(z.object({ id: z.string(), slug: z.string(), title: z.string() }).strict()),
+  center: z.object({
+    id: z.string(), slug: z.string(), title: z.string(),
+    topicName: z.string().nullable().optional(), topicSlug: z.string().nullable().optional(),
+  }).strict().nullable(),
+  nodes: z.array(z.object({
+    id: z.string(), slug: z.string(), title: z.string(),
+    topicName: z.string().nullable().optional(), topicSlug: z.string().nullable().optional(),
+  }).strict()),
   edges: z.array(z.object({
     id: z.string(),
     source: z.string(),
@@ -528,11 +557,11 @@ export const knowledgeGraphSchema = z.object({
     targetSlug: z.string(),
     relationType: relationTypeSchema,
   }).strict()),
-  entities: z.looseObject({
-    nodes: z.array(z.looseObject({ id: z.string() })),
-    edges: z.array(z.looseObject({ id: z.string() })),
-    links: z.array(z.looseObject({ articleSlug: z.string() })),
-  }).optional(),
+  entities: z.object({
+    nodes: z.array(knowledgeGraphEntityNodeSchema),
+    edges: z.array(knowledgeGraphEntityEdgeSchema),
+    links: z.array(knowledgeGraphEntityLinkSchema),
+  }).strict().optional(),
 }).strict()
 
 export const articleWriteInputSchema = z.object({
@@ -995,16 +1024,25 @@ export const platformTransparencySchema = z.object({
 }).strict()
 export type ApiPlatformTransparency = z.infer<typeof platformTransparencySchema>
 
+export const archiveReplicaSchema = z.object({
+  uri: z.string().nullable().optional(),
+  ok: z.boolean().nullable().optional(),
+  status: z.number().int().nullable().optional(),
+  error: z.string().nullable().optional(),
+}).strict()
+
 export const archiveRecordSchema = z.object({
   id: z.string(),
   revisionId: z.string(),
   revisionNumber: z.number().int().nullable().optional(),
-  archiveUri: z.string(),
+  articleSlug: z.string().nullable().optional(),
   contentHash: z.string(),
   bytes: z.number().int().nullable().optional(),
   status: z.string(),
-  replicas: z.array(z.unknown()),
+  replicas: z.array(archiveReplicaSchema),
+  downloadUrl: z.string().nullable().optional(),
   archivedAt: z.string().nullable().optional(),
+  lastVerifiedAt: z.string().nullable().optional(),
 }).strict()
 
 export const articleArchiveResponseSchema = z.object({
@@ -1019,6 +1057,7 @@ export const archiveStatusSchema = z.object({
   total: z.number().int(), archived: z.number().int(), failed: z.number().int(),
   bytes: z.number(), lastArchivedAt: z.string().nullable(),
   storage: z.string(), mirrorConfigured: z.boolean(),
+  replicas: z.number().int().optional(),
   policy: z.object({ retention: z.string(), granularity: z.string(), integrity: z.string() }).strict(),
 }).strict()
 export type ApiArchiveStatus = z.infer<typeof archiveStatusSchema>
@@ -1047,6 +1086,9 @@ const translationLinkSchema = z.object({
   title: z.string(),
   summary: z.string(),
   language: z.string(),
+  basedOnRevisionId: z.string().nullable().optional(),
+  outdated: z.boolean().optional(),
+  sourceCurrentRevisionId: z.string().nullable().optional(),
   createdBy: contributorRefSchema.optional(),
   createdAt: z.string().nullable().optional(),
 }).strict()
@@ -1054,6 +1096,7 @@ const translationLinkSchema = z.object({
 export const articleTranslationsResponseSchema = z.object({
   articleSlug: z.string(),
   language: z.string(),
+  currentRevisionId: z.string().nullable().optional(),
   translations: z.array(translationLinkSchema),
   translatedBy: z.array(translationLinkSchema),
 }).strict()
@@ -1197,6 +1240,59 @@ export const qualificationSchema = z.object({
 export const qualificationsResponseSchema = z.object({ items: z.array(qualificationSchema) }).strict()
 export type ApiQualification = z.infer<typeof qualificationSchema>
 export type ApiQualifications = z.infer<typeof qualificationsResponseSchema>
+
+export const claimStatusEventSchema = z.object({
+  id: z.string(),
+  fromStatus: z.string().nullable().optional(),
+  toStatus: z.string(),
+  reason: z.string().nullable().optional(),
+  evidenceUrls: z.array(z.string()),
+  source: z.string(),
+  actor: contributorRefSchema.nullable().optional(),
+  createdAt: z.string().nullable().optional(),
+}).strict()
+export type ApiClaimStatusEvent = z.infer<typeof claimStatusEventSchema>
+
+export const claimDetailResponseSchema = z.object({
+  claim: articleClaimSchema,
+  events: z.array(claimStatusEventSchema),
+}).strict()
+export type ApiClaimDetail = z.infer<typeof claimDetailResponseSchema>
+
+export const claimDecisionResponseSchema = z.object({
+  claim: articleClaimSchema,
+  event: claimStatusEventSchema,
+  disputeId: z.string().nullable().optional(),
+}).strict()
+export type ApiClaimDecision = z.infer<typeof claimDecisionResponseSchema>
+
+export const archiveSnapshotResponseSchema = z.object({
+  articleSlug: z.string().nullable().optional(),
+  revisionRef: z.string().nullable().optional(),
+  contentHash: z.string(),
+  revisionNumber: z.number().int().nullable().optional(),
+  archivedAt: z.string().nullable().optional(),
+  snapshot: z.looseObject({}),
+}).strict()
+export type ApiArchiveSnapshot = z.infer<typeof archiveSnapshotResponseSchema>
+
+export const topicQualificationsResponseSchema = z.object({
+  topic: z.object({ name: z.string(), slug: z.string() }).strict(),
+  items: z.array(z.object({
+    contributorId: z.string(),
+    username: z.string(),
+    name: z.string(),
+    reputationScore: z.number(),
+    approvedAt: z.string().nullable().optional(),
+  }).strict()),
+}).strict()
+export type ApiTopicQualifications = z.infer<typeof topicQualificationsResponseSchema>
+
+export const revokeAllQualificationsResponseSchema = z.object({
+  revoked: z.number().int(),
+  qualifications: z.array(z.looseObject({})),
+}).strict()
+export type ApiRevokeAllQualifications = z.infer<typeof revokeAllQualificationsResponseSchema>
 
 export const claimListResponseSchema = z.object({ items: z.array(articleClaimSchema) }).strict()
 export const entityListResponseSchema = z.object({ items: z.array(entitySchema) }).strict()

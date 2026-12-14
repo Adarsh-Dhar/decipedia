@@ -6,6 +6,7 @@ const ARTICLE_SELECT = `
   select
     a.id,
     a.slug,
+    a.language,
     a.created_at as "createdAt",
     a.updated_at as "updatedAt",
     a.updated_at::text as "updatedCursor",
@@ -45,7 +46,7 @@ const SORTS = {
   revisions: { direction: 'desc', key: 'revisions' },
 }
 
-function buildFilters({ q, topic, tag, author, topicId, authorId }) {
+function buildFilters({ q, topic, tag, author, topicId, authorId, language }) {
   const clauses = []
   const params = []
   const add = (value) => { params.push(value); return `$${params.length}` }
@@ -69,6 +70,9 @@ function buildFilters({ q, topic, tag, author, topicId, authorId }) {
     clauses.push(`r.author_id = ${add(authorId)}::uuid`)
   } else if (author) {
     clauses.push(`lower(c.username) = lower(${add(author)})`)
+  }
+  if (language) {
+    clauses.push(`lower(a.language) = lower(${add(language)})`)
   }
   return { clauses, params }
 }
@@ -94,13 +98,13 @@ function nextCursorFor(sort, rows, limit) {
   return encodeCursor({ k: 'articles', sort, v: value, id: last.id })
 }
 
-export async function listArticles(db, { q, topic, tag, author, topicId, authorId, sort = 'updated', cursor: rawCursor, limit = 20 }) {
+export async function listArticles(db, { q, topic, tag, author, topicId, authorId, language, sort = 'updated', cursor: rawCursor, limit = 20 }) {
   const sortKey = SORTS[sort]
   if (!sortKey) throw badRequest('sort must be one of: updated, reading, revisions.')
   const cursor = decodeCursor(rawCursor, 'articles')
   if (cursor && cursor.sort !== sort) throw badRequest('The cursor does not match the requested sort order.')
 
-  const { clauses, params } = buildFilters({ q, topic, tag, author, topicId, authorId })
+  const { clauses, params } = buildFilters({ q, topic, tag, author, topicId, authorId, language })
   const where = clauses.length ? ` and ${clauses.join(' and ')}` : ''
 
   const countResult = await db.query(

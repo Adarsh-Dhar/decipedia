@@ -16,18 +16,45 @@ export async function getArchiveRecordForRevision(db, revisionId) {
   const result = await db.query(
     `select id, revision_id as "revisionId", archive_uri as "archiveUri",
             content_hash as "contentHash", bytes, status, replicas,
-            archived_at as "archivedAt", created_at as "createdAt"
+            archived_at as "archivedAt", last_verified_at as "lastVerifiedAt",
+            created_at as "createdAt"
        from content.archive_records where revision_id = $1::uuid limit 1`,
     [revisionId],
   )
   return result.rows[0] || null
 }
 
+export async function getArchiveRecordByHash(db, contentHash, { limit = 5 } = {}) {
+  const result = await db.query(
+    `select ar.id, ar.revision_id as "revisionId", r.revision_number as "revisionNumber",
+            a.slug as "articleSlug",
+            ar.archive_uri as "archiveUri", ar.content_hash as "contentHash",
+            ar.bytes, ar.status, ar.replicas,
+            ar.archived_at as "archivedAt", ar.last_verified_at as "lastVerifiedAt"
+       from content.archive_records ar
+       join content.article_revisions r on r.id = ar.revision_id
+       join content.articles a on a.id = r.article_id
+      where ar.content_hash = $1
+      order by ar.status = 'archived' desc, ar.archived_at desc
+      limit $2`,
+    [contentHash, limit],
+  )
+  return result.rows
+}
+
+export async function markArchiveVerified(db, id) {
+  await db.query(
+    `update content.archive_records set last_verified_at = now() where id = $1::uuid`,
+    [id],
+  )
+}
+
 export async function listArchiveRecordsForArticle(db, articleId, { limit = 100 } = {}) {
   const result = await db.query(
     `select ar.id, ar.revision_id as "revisionId", r.revision_number as "revisionNumber",
             ar.archive_uri as "archiveUri", ar.content_hash as "contentHash",
-            ar.bytes, ar.status, ar.replicas, ar.archived_at as "archivedAt"
+            ar.bytes, ar.status, ar.replicas, ar.archived_at as "archivedAt",
+            ar.last_verified_at as "lastVerifiedAt"
        from content.archive_records ar
        join content.article_revisions r on r.id = ar.revision_id
       where r.article_id = $1::uuid

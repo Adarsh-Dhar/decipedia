@@ -128,9 +128,14 @@ import {
   digestResponseSchema,
   qualificationsResponseSchema,
   qualificationActionResponseSchema,
+  topicQualificationsResponseSchema,
+  revokeAllQualificationsResponseSchema,
   claimListResponseSchema,
   claimResponseSchema,
   claimDeleteResponseSchema,
+  claimDetailResponseSchema,
+  claimDecisionResponseSchema,
+  archiveSnapshotResponseSchema,
   type ApiEntity,
   type ApiEntityPage,
   type ApiEntityDetail,
@@ -157,6 +162,11 @@ import {
   type ApiDigest,
   type ApiQualification,
   type ApiQualifications,
+  type ApiTopicQualifications,
+  type ApiRevokeAllQualifications,
+  type ApiClaimDetail,
+  type ApiClaimDecision,
+  type ApiArchiveSnapshot,
   type ApiCommunity,
   type ApiCommunityMember,
   type ApiCommunityArticle,
@@ -184,7 +194,7 @@ import {
 
 export type ApiRepositories = ReturnType<typeof createApiRepositories>
 export type ApiListQuery = { cursor?: string; limit?: number }
-export type ApiArticleQuery = ApiListQuery & { query?: string; topic?: string; tag?: string; author?: string; sort?: 'updated' | 'reading' | 'revisions' }
+export type ApiArticleQuery = ApiListQuery & { query?: string; topic?: string; tag?: string; author?: string; language?: string; sort?: 'updated' | 'reading' | 'revisions' }
 
 function queryString(values: Record<string, string | number | boolean | undefined>) {
   const search = new URLSearchParams()
@@ -206,7 +216,7 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
   return {
     health: (signal?: AbortSignal) => get('health', healthSchema, signal),
     articles: {
-      list: (query: ApiArticleQuery = {}, signal?: AbortSignal): Promise<ApiPage<ApiArticleSummary>> => get(`articles${queryString({ q: query.query, topic: query.topic, tag: query.tag, author: query.author, sort: query.sort, cursor: query.cursor, limit: query.limit })}`, articlePageSchema, signal),
+      list: (query: ApiArticleQuery = {}, signal?: AbortSignal): Promise<ApiPage<ApiArticleSummary>> => get(`articles${queryString({ q: query.query, topic: query.topic, tag: query.tag, author: query.author, language: query.language, sort: query.sort, cursor: query.cursor, limit: query.limit })}`, articlePageSchema, signal),
       async get(slug: string, signal?: AbortSignal): Promise<ApiArticle | undefined> {
         try { return (await get(`articles/${pathSegment(slug)}`, articleDetailSchema, signal)).article }
         catch (error) { if (isNotFound(error)) return undefined; throw error }
@@ -226,10 +236,14 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
       forkSource: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/fork-source`, articleForkSourceResponseSchema, signal),
       claims: (slug: string, options: { revision?: string; status?: string; signal?: AbortSignal } = {}) =>
         get(`articles/${pathSegment(slug)}/claims${queryString({ revision: options.revision, status: options.status })}`, articleClaimsResponseSchema, options.signal),
+      claim: (slug: string, claimId: string, signal?: AbortSignal): Promise<ApiClaimDetail> =>
+        get(`articles/${pathSegment(slug)}/claims/${pathSegment(claimId)}`, claimDetailResponseSchema, signal),
       transparency: (slug: string, signal?: AbortSignal): Promise<ApiArticleTransparency> =>
         get(`articles/${pathSegment(slug)}/transparency`, articleTransparencySchema, signal),
       archive: (slug: string, signal?: AbortSignal): Promise<ApiArticleArchive> =>
         get(`articles/${pathSegment(slug)}/archive`, articleArchiveResponseSchema, signal),
+      archiveSnapshot: (slug: string, revisionRef: string, signal?: AbortSignal): Promise<ApiArchiveSnapshot> =>
+        get(`articles/${pathSegment(slug)}/archive/${pathSegment(revisionRef)}`, archiveSnapshotResponseSchema, signal),
       analytics: (slug: string, options: { days?: number; signal?: AbortSignal } = {}): Promise<ApiArticleAnalytics> =>
         get(`articles/${pathSegment(slug)}/analytics${queryString({ days: options.days })}`, articleAnalyticsSchema, options.signal),
       translations: (slug: string, signal?: AbortSignal): Promise<ApiArticleTranslations> =>
@@ -242,6 +256,8 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
         get(`transparency${queryString({ limit: options.limit })}`, platformTransparencySchema, options.signal),
       archiveStatus: (signal?: AbortSignal): Promise<ApiArchiveStatus> =>
         get('archive', archiveStatusSchema, signal),
+      archiveSnapshotByHash: (hash: string, signal?: AbortSignal): Promise<ApiArchiveSnapshot> =>
+        get(`archive/snapshots/${pathSegment(hash)}`, archiveSnapshotResponseSchema, signal),
       platformAnalytics: (options: { days?: number; limit?: number; signal?: AbortSignal } = {}): Promise<ApiPlatformAnalytics> =>
         get(`analytics${queryString({ days: options.days, limit: options.limit })}`, platformAnalyticsSchema, options.signal),
     },
@@ -551,9 +567,15 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
           : get('me/digest', digestResponseSchema, options.signal),
       qualifications: (signal?: AbortSignal): Promise<ApiQualifications> =>
         get('me/reviewer-qualifications', qualificationsResponseSchema, signal),
+      pendingQualifications: (signal?: AbortSignal): Promise<ApiQualifications> =>
+        get('me/reviewer-qualifications/pending', qualificationsResponseSchema, signal),
+      topicQualifications: (topicRef: string, signal?: AbortSignal): Promise<ApiTopicQualifications> =>
+        get(`me/reviewer-qualifications/topics/${pathSegment(topicRef)}`, topicQualificationsResponseSchema, signal),
+      revokeAllQualifications: (contributorRef: string, input: { reason?: string } = {}, signal?: AbortSignal): Promise<ApiRevokeAllQualifications> =>
+        post(`me/reviewer-qualifications/${pathSegment(contributorRef)}/revoke-all`, revokeAllQualificationsResponseSchema, input, signal),
       requestQualification: (input: { topic: string; note?: string }, signal?: AbortSignal) =>
         post('me/reviewer-qualifications', qualificationActionResponseSchema, input, signal),
-      decideQualification: (contributorRef: string, input: { topic: string; status: 'approved' | 'revoked' }, signal?: AbortSignal) =>
+      decideQualification: (contributorRef: string, input: { topic: string; status: 'approved' | 'rejected' | 'revoked' }, signal?: AbortSignal) =>
         post(`me/reviewer-qualifications/decisions/${pathSegment(contributorRef)}`, qualificationActionResponseSchema, input, signal),
       // Claims.
       claims: (signal?: AbortSignal): Promise<{ items: ApiArticleClaim[] }> =>
@@ -562,6 +584,8 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
         post(`me/articles/${pathSegment(slug)}/claims`, claimResponseSchema, input, signal),
       deleteClaim: (claimId: string, signal?: AbortSignal) =>
         del(`me/claims/${pathSegment(claimId)}`, claimDeleteResponseSchema, signal),
+      decideClaim: (claimId: string, input: { status: 'active' | 'verified' | 'disputed' | 'retracted'; reason: string; evidenceUrls?: string[] }, signal?: AbortSignal): Promise<ApiClaimDecision> =>
+        post(`me/claims/${pathSegment(claimId)}/decide`, claimDecisionResponseSchema, input, signal),
       // Knowledge entities.
       myEntities: (signal?: AbortSignal): Promise<{ items: ApiEntity[] }> =>
         get('me/entities', entityListResponseSchema, signal),

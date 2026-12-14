@@ -165,7 +165,7 @@ export function CommunityDetailPage({ slug }: { slug: string }) {
         ? <div className="recent-list">{curated.map((article) => <CuratedArticleRow key={article.articleId} article={article} canReview={isMember} busy={busy}
             onFlag={() => void act(() => communityApi.flagForReview(community.slug, article.articleSlug))}
             onReview={(note) => void act(() => communityApi.reviewArticle(community.slug, article.articleSlug, note || undefined))}/>)}</div>
-        : <div className="empty-state"><h3>No curated articles yet</h3><p>Stewards add articles that belong to this community's subject.</p></div>}
+        : <div className="empty-state"><h3>No curated articles yet</h3><p>Stewards add articles that belong to this community&apos;s subject.</p></div>}
     </section>
 
     {featuredArticles.length > 0 && <section>

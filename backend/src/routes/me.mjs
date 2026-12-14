@@ -253,6 +253,15 @@ export function match(method, segments) {
     if (method === 'GET') return { name: 'listQualifications' }
     if (method === 'POST') return { name: 'requestQualification' }
   }
+  if (segments[1] === 'reviewer-qualifications' && segments[2] === 'pending' && segments.length === 3 && method === 'GET') {
+    return { name: 'pendingQualifications' }
+  }
+  if (segments[1] === 'reviewer-qualifications' && segments[2] === 'topics' && segments.length === 4 && method === 'GET') {
+    return { name: 'topicQualifications', topicRef: segments[3] }
+  }
+  if (segments[1] === 'reviewer-qualifications' && segments.length === 4 && segments[3] === 'revoke-all' && method === 'POST') {
+    return { name: 'revokeAllQualifications', contributorRef: segments[2] }
+  }
   if (segments[1] === 'reviewer-qualifications' && segments[2] === 'decisions' && segments.length === 4 && method === 'POST') {
     return { name: 'decideQualification', contributorRef: decodeURIComponent(segments[3]) }
   }
@@ -260,6 +269,9 @@ export function match(method, segments) {
   if (segments[1] === 'claims' && segments.length === 2 && method === 'GET') return { name: 'listMyClaims' }
   if (segments[1] === 'claims' && segments.length === 3 && method === 'DELETE') {
     return { name: 'deleteClaim', claimId: segments[2] }
+  }
+  if (segments[1] === 'claims' && segments.length === 4 && segments[3] === 'decide' && method === 'POST') {
+    return { name: 'decideClaim', claimId: segments[2] }
   }
   if (segments[1] === 'articles' && segments[3] === 'claims' && segments.length === 4 && method === 'POST') {
     return { name: 'createClaim', slug: segments[2] }
@@ -845,6 +857,16 @@ export async function handle(ctx, matched) {
     const body = await readJsonBody(ctx.request)
     return { status: 200, body: await services.qualifications.decide(ownerAddress, decodeURIComponent(matched.contributorRef), body) }
   }
+  if (matched.name === 'pendingQualifications') {
+    return { status: 200, body: await services.qualifications.pending({ limit: parseLimit(searchParams) }) }
+  }
+  if (matched.name === 'topicQualifications') {
+    return { status: 200, body: await services.qualifications.reviewersForTopic(ownerAddress, decodeURIComponent(matched.topicRef)) }
+  }
+  if (matched.name === 'revokeAllQualifications') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.qualifications.revokeAll(ownerAddress, decodeURIComponent(matched.contributorRef), body) }
+  }
 
   // --- Claims ---------------------------------------------------------------
   if (matched.name === 'listMyClaims') {
@@ -858,6 +880,10 @@ export async function handle(ctx, matched) {
   }
   if (matched.name === 'deleteClaim') {
     return { status: 200, body: await services.claims.remove(ownerAddress, matched.claimId) }
+  }
+  if (matched.name === 'decideClaim') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.claims.decide(ownerAddress, matched.claimId, body) }
   }
 
   // --- Knowledge entities ---------------------------------------------------

@@ -26,6 +26,7 @@ import {
   type ApiQualifications,
 } from '@/lib/expansion-data'
 import { getCurrentUser } from '@/lib/account'
+import { getSavedBookmarks, saveUserDraft, toggleSavedArticle, updateSavedBookmark, type SavedBookmark } from '@/lib/account-data'
 import { referenceHref } from '@/lib/reference-links'
 import { connectWalletSession, signInWithWallet, useWalletSession } from '@/lib/wallet-session'
 import type { ApiArticle } from '@/lib/api-schemas'
@@ -143,8 +144,15 @@ export function ArticleClaimsPage({ slug }: { slug: string }) {
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
+  const [deciding, setDeciding] = useState<{ claimId: string; status: string } | null>(null)
+  const [decisionReason, setDecisionReason] = useState('')
+  const [decisionEvidence, setDecisionEvidence] = useState('')
+  const [historyFor, setHistoryFor] = useState('')
+  const profile = useSWR(currentUser.data ? '/api/content/me/profile' : null, fetchJson<{ contributor?: { username?: string } | null }>)
+  const claimHistory = useSWR(historyFor ? `/api/content/articles/${encodeURIComponent(slug)}/claims/${encodeURIComponent(historyFor)}` : null, fetchJson<import('@/lib/expansion-data').ApiClaimDetail>)
 
   const references = article.data?.article?.references || []
+  const myUsername = profile.data?.contributor?.username || null
   const submit = async () => {
     if (!claimText.trim() || !currentUser.data) return
     setBusy(true); setActionError(''); setNotice('')
@@ -166,6 +174,22 @@ export function ArticleClaimsPage({ slug }: { slug: string }) {
     catch (err) { setActionError(err instanceof Error ? err.message : 'The claim could not be removed.') }
     finally { setBusy(false) }
   }
+  const decide = async () => {
+    if (!deciding || decisionReason.trim().length < 3) return
+    setBusy(true); setActionError(''); setNotice('')
+    try {
+      await claimApi.decide(deciding.claimId, {
+        status: deciding.status as 'active' | 'verified' | 'disputed' | 'retracted',
+        reason: decisionReason.trim(),
+        evidenceUrls: decisionEvidence.split('\n').map((line) => line.trim()).filter(Boolean),
+      })
+      setDeciding(null); setDecisionReason(''); setDecisionEvidence('')
+      setNotice(`Claim marked ${deciding.status}.`)
+      await mutate()
+      if (historyFor === deciding.claimId) await claimHistory.mutate()
+    } catch (err) { setActionError(err instanceof Error ? err.message : 'The decision could not be recorded.') }
+    finally { setBusy(false) }
+  }
 
   if (isLoading) return <p className="page-loading" role="status">Loading claims…</p>
   if (error) return <p className="api-mode-notice" role="alert">{error.message}</p>
@@ -183,14 +207,46 @@ export function ArticleClaimsPage({ slug }: { slug: string }) {
     </div>
     {data.items.length === 0
       ? <div className="empty-state"><h3>No claims recorded yet</h3><p>Contributors can map factual claims to the references that support them.</p></div>
-      : <ul className="relation-list">{data.items.map((claim) => <li key={claim.id} className="relation-item">
-        <span className="row-main"><b>{claim.claimText}</b><span>
-          {claim.referenceUrl && <>Reference: <a href={claim.referenceUrl} rel="noreferrer">{claim.referenceUrl}</a>{' · '}</>}
-          {claim.evidenceUrls.map((url) => <a key={url} href={url} rel="noreferrer"> evidence</a>)}
-          {claim.createdBy && ` · ${claim.createdBy.name}`}
-        </span></span>
-        <span className="row-topic">{claim.status}{claim.revisionNumber ? ` · rev ${claim.revisionNumber}` : ''}</span>
-        {currentUser.data && <button className="button button-quiet" disabled={busy} onClick={() => void remove(claim.id)}>Remove</button>}
+      : <ul className="relation-list">{data.items.map((claim) => <li key={claim.id} className="relation-item" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+        <span style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap' }}>
+          <span className="row-main"><b>{claim.claimText}</b><span>
+            {claim.referenceUrl && <>Reference: <a href={claim.referenceUrl} rel="noreferrer">{claim.referenceUrl}</a>{' · '}</>}
+            {claim.evidenceUrls.map((url) => <a key={url} href={url} rel="noreferrer"> evidence</a>)}
+            {claim.createdBy && ` · ${claim.createdBy.name}`}
+          </span></span>
+          <span className="row-topic">{claim.status}{claim.revisionNumber ? ` · rev ${claim.revisionNumber}` : ''}</span>
+        </span>
+        <span style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <button className="button button-quiet" onClick={() => setHistoryFor(historyFor === claim.id ? '' : claim.id)}>{historyFor === claim.id ? 'Hide history' : 'History'}</button>
+          {currentUser.data && claim.createdBy?.username !== myUsername && <>
+            {claim.status !== 'verified' && <button className="button button-quiet" disabled={busy} onClick={() => { setDeciding({ claimId: claim.id, status: 'verified' }); setDecisionReason(''); setDecisionEvidence('') }}>Verify</button>}
+            {claim.status !== 'disputed' && <button className="button button-quiet" disabled={busy} onClick={() => { setDeciding({ claimId: claim.id, status: 'disputed' }); setDecisionReason(''); setDecisionEvidence('') }}>Dispute</button>}
+            {claim.status !== 'retracted' && <button className="button button-quiet" disabled={busy} onClick={() => { setDeciding({ claimId: claim.id, status: 'retracted' }); setDecisionReason(''); setDecisionEvidence('') }}>Retract</button>}
+            {(claim.status === 'verified' || claim.status === 'disputed' || claim.status === 'retracted') && <button className="button button-quiet" disabled={busy} onClick={() => { setDeciding({ claimId: claim.id, status: 'active' }); setDecisionReason(''); setDecisionEvidence('') }}>Reopen</button>}
+          </>}
+          {currentUser.data && claim.createdBy?.username === myUsername && <button className="button button-quiet" disabled={busy} onClick={() => void remove(claim.id)}>Remove</button>}
+        </span>
+        {historyFor === claim.id && <div className="dashboard-card" style={{ marginTop: '0.5rem' }}>
+          <h3>Status history</h3>
+          {claimHistory.isLoading && <p className="article-deck">Loading…</p>}
+          {claimHistory.data && (claimHistory.data.events.length === 0
+            ? <p className="article-deck">No recorded status changes.</p>
+            : <ul className="relation-list">{claimHistory.data.events.map((event) => <li key={event.id} className="relation-item">
+              <span className="row-main"><b>{event.fromStatus || '—'} → {event.toStatus}</b><span>{event.reason || ''}{event.actor ? ` · ${event.actor.name}` : ''} · {event.source}</span></span>
+              <span className="row-topic">{dateLabel(event.createdAt)}</span>
+            </li>)}</ul>)}
+        </div>}
+        {deciding?.claimId === claim.id && <div className="dashboard-card" style={{ marginTop: '0.5rem' }}>
+          <h3>Mark claim {deciding.status}</h3>
+          <div className="explore-controls" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+            <textarea value={decisionReason} onChange={(event) => setDecisionReason(event.target.value)} placeholder="Reason for this decision (required)" maxLength={2000} rows={2}/>
+            <textarea value={decisionEvidence} onChange={(event) => setDecisionEvidence(event.target.value)} placeholder="Evidence URLs (one per line, optional)" rows={2}/>
+            <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <button className="button button-dark" disabled={busy || decisionReason.trim().length < 3} onClick={() => void decide()}>{busy ? 'Saving…' : `Confirm ${deciding.status}`}</button>
+              <button className="button button-outline" disabled={busy} onClick={() => setDeciding(null)}>Cancel</button>
+            </div>
+          </div>
+        </div>}
       </li>)}</ul>}
     {currentUser.data
       ? <section className="dashboard-card">
@@ -274,17 +330,43 @@ export function ArticleArchivePage({ slug }: { slug: string }) {
     {!currentUser.data && <SignInPrompt onSignIn={signIn} />}
     <Notice error={actionError} notice={notice} />
     {data.items.length === 0
-      ? <div className="empty-state"><h3>Nothing archived yet</h3><p>Snapshots are written by the archive worker or on demand by contributors.</p></div>
-      : <ul className="relation-list">{data.items.map((record) => <li key={record.id} className="relation-item">
-        <span className="row-main"><b>Revision {record.revisionNumber ?? '—'}</b><span><code>{record.contentHash.slice(0, 16)}…</code> · {record.bytes ? `${Math.round(record.bytes / 1024)} KB` : 'size unknown'}</span></span>
-        <span className="row-topic">{record.status} · {dateLabel(record.archivedAt)}</span>
-      </li>)}</ul>}
+      ? <div className="empty-state"><h3>Nothing archived yet</h3><p>Snapshots are written automatically by the archive worker for every published revision, or on demand by the article owner.</p></div>
+      : <ul className="relation-list">{data.items.map((record) => {
+        const replicasOk = record.replicas.filter((replica) => replica.ok === true).length
+        const replicasTotal = record.replicas.length
+        return <li key={record.id} className="relation-item" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+          <span style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap' }}>
+            <span className="row-main"><b>Revision {record.revisionNumber ?? '—'}</b><span><code>{record.contentHash.slice(0, 16)}…</code> · {record.bytes ? `${Math.round(record.bytes / 1024)} KB` : 'size unknown'}</span></span>
+            <span className="row-topic">{record.status} · {dateLabel(record.archivedAt)}</span>
+          </span>
+          <span className="row-topic">
+            {record.lastVerifiedAt ? `Hash verified ${dateLabel(record.lastVerifiedAt)}` : 'Not yet re-verified'}
+            {replicasTotal > 0 && ` · ${replicasOk}/${replicasTotal} replicas healthy`}
+            {record.downloadUrl && <> · <a href={record.downloadUrl}>Download snapshot</a></>}
+          </span>
+        </li>
+      })}</ul>}
   </article>
 }
 
 // --- Translations -------------------------------------------------------------
 
 const LANGUAGE_NAMES: Record<string, string> = { en: 'English', es: 'Spanish', fr: 'French', de: 'German', pt: 'Portuguese', it: 'Italian', ja: 'Japanese', zh: 'Chinese', ar: 'Arabic', hi: 'Hindi', ru: 'Russian', ko: 'Korean', nl: 'Dutch', pl: 'Polish', tr: 'Turkish', sv: 'Swedish', uk: 'Ukrainian' }
+export const languageName = (code: string) => LANGUAGE_NAMES[code.toLowerCase()] || code
+
+// Language switcher embedded on article pages: links to every linked
+// translation of the article.
+export function ArticleLanguageSwitcher({ slug }: { slug: string }) {
+  const { data } = useSWR<ApiArticleTranslations>(`/api/content/articles/${encodeURIComponent(slug)}/translations`, fetchJson<ApiArticleTranslations>)
+  if (!data) return null
+  const others = [...data.translations, ...data.translatedBy]
+  if (!others.length) return null
+  return <p className="article-deck language-switcher">
+    Available in: <strong>{languageName(data.language)}</strong>
+    {others.map((item) => <> · <Link href={`/articles/${item.articleSlug}`}>{languageName(item.language)}{item.outdated ? ' (update pending)' : ''}</Link></>)}
+    {' · '}<Link href={`/articles/${slug}/translations`}>All translations</Link>
+  </p>
+}
 
 export function ArticleTranslationsPage({ slug }: { slug: string }) {
   const { data, error, isLoading, mutate } = useSWR<ApiArticleTranslations>(`/api/content/articles/${encodeURIComponent(slug)}/translations`, fetchJson<ApiArticleTranslations>)
@@ -296,6 +378,31 @@ export function ArticleTranslationsPage({ slug }: { slug: string }) {
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
+  const router = useRouter()
+  const startTranslation = async () => {
+    if (!targetLanguage) { setActionError('Choose the translation language first.'); return }
+    setBusy(true); setActionError(''); setNotice('')
+    try {
+      const detail = await fetchJson<{ article?: ApiArticle }>(`/api/content/articles/${encodeURIComponent(slug)}`)
+      const article = detail.article
+      if (!article) throw new Error('The source article could not be loaded.')
+      const draftId = crypto.randomUUID()
+      await saveUserDraft({
+        id: draftId,
+        title: `${article.title} (${languageName(targetLanguage)})`,
+        summary: article.summary,
+        topic: article.topic,
+        tags: article.tags || [],
+        references: article.references || [],
+        content: article.content,
+        article_slug: null,
+      })
+      router.push(`/articles/new?draft=${encodeURIComponent(draftId)}`)
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'The translation draft could not be created.')
+      setBusy(false)
+    }
+  }
 
   const run = async (action: () => Promise<unknown>, done: string) => {
     setBusy(true); setActionError(''); setNotice('')
@@ -307,10 +414,9 @@ export function ArticleTranslationsPage({ slug }: { slug: string }) {
   if (isLoading) return <p className="page-loading" role="status">Loading translations…</p>
   if (error) return <p className="api-mode-notice" role="alert">{error.message}</p>
   if (!data) return null
-  const languageName = (code: string) => LANGUAGE_NAMES[code.toLowerCase()] || code
   const row = (item: ApiArticleTranslations['translations'][number], direction: string, onRemove?: () => void) => <li key={`${direction}-${item.articleSlug}`} className="relation-item">
     <Link className="row-main" href={`/articles/${item.articleSlug}`}><b>{item.title}</b><span>{item.summary}</span></Link>
-    <span className="row-topic">{languageName(item.language)} · {direction}{item.createdBy ? ` · ${item.createdBy.name}` : ''}</span>
+    <span className="row-topic">{languageName(item.language)} · {direction}{item.outdated ? ' · outdated — source article has newer revisions' : ''}{item.createdBy ? ` · ${item.createdBy.name}` : ''}</span>
     {onRemove && currentUser.data && <button className="button button-quiet" disabled={busy} onClick={onRemove}>Unlink</button>}
   </li>
   return <article className="article-reader">
@@ -334,6 +440,7 @@ export function ArticleTranslationsPage({ slug }: { slug: string }) {
           <label className="select-wrap filter-field"><span className="sr-only">Translation article slug</span><input value={targetSlug} onChange={(event) => setTargetSlug(event.target.value)} placeholder="Translation article slug" maxLength={160}/></label>
           <label className="select-wrap"><span className="sr-only">Translation language</span><select value={targetLanguage} onChange={(event) => setTargetLanguage(event.target.value)}><option value="">Translation language…</option>{Object.entries(LANGUAGE_NAMES).map(([code, name]) => <option key={code} value={code}>{name} ({code})</option>)}</select></label>
           <button className="button button-dark" disabled={busy || !targetSlug.trim()} onClick={() => void run(() => translationApi.link(slug, { translationSlug: targetSlug.trim(), language: targetLanguage || undefined }), 'Translation linked.').then(() => { setTargetSlug(''); setTargetLanguage('') })}>Link translation</button>
+          <button className="button button-outline" disabled={busy || !targetLanguage} onClick={() => void startTranslation()}>Start a new translation in {targetLanguage ? languageName(targetLanguage) : '…'}</button>
         </div>
       </section>
       : <SignInPrompt onSignIn={signIn} />}
@@ -516,8 +623,13 @@ export function WatchlistPage() {
   const follows = useSWR<ApiFollows>(currentUser.data ? '/api/content/me/follows' : null, fetchJson<ApiFollows>)
   const digest = useSWR<ApiDigest>(currentUser.data ? '/api/content/me/digest' : null, fetchJson<ApiDigest>)
   const qualifications = useSWR<ApiQualifications>(currentUser.data ? '/api/content/me/reviewer-qualifications' : null, fetchJson<ApiQualifications>)
+  const pendingQualifications = useSWR<ApiQualifications>(currentUser.data ? '/api/content/me/reviewer-qualifications/pending' : null, fetchJson<ApiQualifications>)
   const [topic, setTopic] = useState('')
   const [note, setNote] = useState('')
+  const [rosterTopic, setRosterTopic] = useState('')
+  const [revokeTarget, setRevokeTarget] = useState('')
+  const [revokeReason, setRevokeReason] = useState('')
+  const roster = useSWR(rosterTopic.trim() ? `/api/content/me/reviewer-qualifications/topics/${encodeURIComponent(rosterTopic.trim())}` : null, fetchJson<import('@/lib/expansion-data').ApiTopicQualifications>)
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
@@ -582,6 +694,50 @@ export function WatchlistPage() {
         <button className="button button-dark" disabled={busy || !topic.trim()} onClick={() => void run(() => watchApi.requestQualification({ topic: topic.trim(), note: note.trim() || undefined }), 'Qualification requested.', async () => { setTopic(''); setNote(''); await qualifications.mutate() })}>Request qualification</button>
       </div>
     </section>
+    <section className="dashboard-card">
+      <h3>Pending qualification requests</h3>
+      <p className="article-deck">Approve or reject reviewer requests for topics you are qualified in. Editorial moderators can decide any request.</p>
+      {!pendingQualifications.data?.items.length && <p className="article-deck">No pending requests.</p>}
+      <ul className="relation-list">{pendingQualifications.data?.items.map((item) => {
+        const ref = item.contributor?.username || item.contributorId
+        const topicRef = item.topic?.slug || item.topic?.name || ''
+        return <li key={`${item.contributorId}-${item.topicId}`} className="relation-item" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+          <span style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap' }}>
+            <span className="row-main"><b>{item.contributor?.name || item.contributor?.username || item.contributorId}</b><span>{item.topic?.name || 'Topic'}{item.note ? ` · ${item.note}` : ''}</span></span>
+            <span className="row-topic">{dateLabel(item.createdAt)}</span>
+          </span>
+          <span style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <button className="button button-dark" disabled={busy} onClick={() => void run(() => watchApi.decideQualification(ref, { topic: topicRef, status: 'approved' }), 'Qualification approved.', async () => { await pendingQualifications.mutate(); await qualifications.mutate() })}>Approve</button>
+            <button className="button button-outline" disabled={busy} onClick={() => void run(() => watchApi.decideQualification(ref, { topic: topicRef, status: 'rejected' }), 'Qualification rejected.', async () => { await pendingQualifications.mutate(); await qualifications.mutate() })}>Reject</button>
+            <button className="button button-quiet" disabled={busy} onClick={() => { setRevokeTarget(ref); setRevokeReason('') }}>Revoke all</button>
+          </span>
+        </li>
+      })}</ul>
+      {revokeTarget && <div className="explore-controls" style={{ flexDirection: 'column', alignItems: 'stretch', marginTop: '0.5rem' }}>
+        <p className="article-deck">Revoke every pending and approved qualification for <b>{revokeTarget}</b>. Moderator only.</p>
+        <input value={revokeReason} onChange={(event) => setRevokeReason(event.target.value)} placeholder="Reason (optional)" maxLength={500}/>
+        <div style={{ display: 'flex', gap: '0.5rem' }}>
+          <button className="button button-dark" disabled={busy} onClick={() => void run(() => watchApi.revokeAllQualifications(revokeTarget, { reason: revokeReason.trim() || undefined }), 'Qualifications revoked.', async () => { setRevokeTarget(''); setRevokeReason(''); await pendingQualifications.mutate(); await qualifications.mutate() })}>{busy ? 'Revoking…' : 'Confirm revocation'}</button>
+          <button className="button button-outline" disabled={busy} onClick={() => setRevokeTarget('')}>Cancel</button>
+        </div>
+      </div>}
+    </section>
+    <section className="dashboard-card">
+      <h3>Topic reviewer roster</h3>
+      <p className="article-deck">Approved reviewers for a topic, visible to moderators and fellow reviewers of that topic.</p>
+      <div className="explore-controls">
+        <input value={rosterTopic} onChange={(event) => setRosterTopic(event.target.value)} placeholder="Topic name or slug" maxLength={120}/>
+        <button className="button button-outline" disabled={!rosterTopic.trim() || roster.isLoading} onClick={() => void roster.mutate()}>Load reviewers</button>
+      </div>
+      {roster.data && <>
+        <p className="article-deck">{roster.data.topic.name}: {roster.data.items.length} approved reviewer{roster.data.items.length === 1 ? '' : 's'}.</p>
+        <ul className="relation-list">{roster.data.items.map((item) => <li key={item.contributorId} className="relation-item">
+          <Link className="row-main" href={`/contributors/${item.username}`}><b>{item.name}</b><span>@{item.username} · reputation {item.reputationScore}</span></Link>
+          <span className="row-topic">since {dateLabel(item.approvedAt)}</span>
+        </li>)}</ul>
+      </>}
+      {roster.error && <Notice error={roster.error.message} />}
+    </section>
   </>
 }
 
@@ -593,6 +749,85 @@ export function ArticleReadingPage({ slug }: { slug: string }) {
   const [fontSize, setFontSize] = useState(18)
   const [progress, setProgress] = useState(0)
   const article = data?.article
+  const wallet = useWalletSession()
+  const currentUser = useSWR(wallet.authenticated ? ['api-mode-current-user', wallet.address] : null, getCurrentUser)
+  const bookmarks = useSWR<SavedBookmark[]>(currentUser.data ? '/api/content/me/bookmarks' : null, getSavedBookmarks)
+  const bookmark = bookmarks.data?.find((item) => item.articleSlug === slug)
+  const savedProgress = bookmark?.progress ?? null
+  const restoredRef = useRef(false)
+  const ensuredRef = useRef(false)
+  const markedReadRef = useRef(false)
+  const lastPersistedRef = useRef(-1)
+  const lastSentAtRef = useRef(0)
+  const pendingRef = useRef<number | null>(null)
+  const [notice, setNotice] = useState('')
+
+  const scrollToProgress = (value: number) => {
+    const doc = document.documentElement
+    const total = doc.scrollHeight - doc.clientHeight
+    window.scrollTo({ top: total > 0 ? (value / 100) * total : 0, behavior: 'smooth' })
+  }
+
+  // Persist progress to the account bookmark. Creates the bookmark first if the
+  // reader has not saved the article yet, so progress is never lost.
+  const persistProgress = async (value: number) => {
+    if (!currentUser.data || value === lastPersistedRef.current) return
+    lastPersistedRef.current = value
+    try {
+      if (!ensuredRef.current) {
+        ensuredRef.current = true
+        if (!bookmark) await toggleSavedArticle(slug, false)
+      }
+      const read = value >= 95
+      await updateSavedBookmark(slug, read && !markedReadRef.current ? { progress: value, read: true } : { progress: value })
+      if (read) markedReadRef.current = true
+      await bookmarks.mutate()
+    } catch {
+      // Progress sync is best-effort; reading must never break on it.
+      lastPersistedRef.current = -1
+    }
+  }
+  const persistRef = useRef(persistProgress)
+  useEffect(() => { persistRef.current = persistProgress })
+
+  const queuePersist = (value: number) => {
+    pendingRef.current = value
+    const now = Date.now()
+    if (now - lastSentAtRef.current < 2000 && value < 95) return
+    lastSentAtRef.current = now
+    void persistRef.current(value)
+  }
+
+  // Restore previous reading position once, and offer an explicit resume action.
+  useEffect(() => {
+    if (!article || restoredRef.current || bookmarks.isLoading) return
+    restoredRef.current = true
+    if (savedProgress === null || savedProgress <= 0) return
+    const timer = window.setTimeout(() => {
+      if (savedProgress < 100 && !bookmark?.readAt) {
+        scrollToProgress(savedProgress)
+        setProgress(savedProgress)
+        setNotice(`Resumed at ${savedProgress}% — your place was restored.`)
+      } else {
+        setProgress(100)
+      }
+    }, 300)
+    return () => window.clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [article, bookmarks.isLoading])
+
+  // Flush pending progress when the reader leaves or hides the page.
+  useEffect(() => {
+    const flush = () => { if (pendingRef.current !== null) void persistRef.current(pendingRef.current) }
+    const onVisibility = () => { if (document.visibilityState === 'hidden') flush() }
+    window.addEventListener('beforeunload', flush)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('beforeunload', flush)
+      document.removeEventListener('visibilitychange', onVisibility)
+      flush()
+    }
+  }, [slug])
 
   useEffect(() => {
     if (article && !viewedRef.current) {
@@ -608,7 +843,10 @@ export function ArticleReadingPage({ slug }: { slug: string }) {
   const onScroll = () => {
     const doc = document.documentElement
     const total = doc.scrollHeight - doc.clientHeight
-    setProgress(total > 0 ? Math.min(100, Math.round((window.scrollY / total) * 100)) : 0)
+    const value = total > 0 ? Math.min(100, Math.round((window.scrollY / total) * 100)) : 0
+    setProgress(value)
+    pendingRef.current = value
+    queuePersist(value)
   }
 
   return <article className="article-reader reading-mode" onScroll={onScroll}>
@@ -616,10 +854,17 @@ export function ArticleReadingPage({ slug }: { slug: string }) {
     <div className="reading-toolbar">
       <Link className="back-link" href={`/articles/${slug}`}><ArrowRight size={15} style={{ transform: 'rotate(180deg)' }} />Exit reading mode</Link>
       <div className="explore-controls">
+        {currentUser.data && savedProgress !== null && savedProgress > 0 && savedProgress < 100 && !bookmark?.readAt && Math.abs(progress - savedProgress) > 5
+          ? <button className="button button-outline" onClick={() => { scrollToProgress(savedProgress); setNotice(`Resumed at ${savedProgress}%.`); }}>Resume at {savedProgress}%</button>
+          : null}
+        {currentUser.data && progress >= 95 && progress < 100
+          ? <span className="row-topic">Nearly finished — progress saved</span>
+          : null}
         <button className="button button-quiet" onClick={() => setFontSize((size) => Math.max(14, size - 2))} aria-label="Decrease font size">A−</button>
         <button className="button button-quiet" onClick={() => setFontSize((size) => Math.min(28, size + 2))} aria-label="Increase font size">A+</button>
       </div>
     </div>
+    {notice && <p className="api-mode-notice" role="status">{notice}</p>}
     <div className="breadcrumbs"><Link href={`/topics/${article.topicSlug || ''}`}>{article.topic}</Link></div>
     <h1>{article.title}</h1>
     <p className="article-deck">{article.summary}</p>
