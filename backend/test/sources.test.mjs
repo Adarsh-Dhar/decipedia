@@ -249,6 +249,7 @@ suite('reference checker URL probing', () => {
       '::ffff:7f00:1',
       '::ffff:a00:1',
       '::ffff:c0a8:101',
+      '::ffff:192.0.2.1',
     ]) {
       await assert.rejects(
         () => resolvePublicTarget(`http://[${host}]/`),
@@ -270,6 +271,8 @@ suite('reference checker URL probing', () => {
       'ff02::1',
       'ff05::1:3',
       '2001:db8::1',
+      '2001:2::1',
+      '100::1',
       '64:ff9b:1::1',
     ]) {
       await assert.rejects(
@@ -313,6 +316,17 @@ suite('reference checker URL probing', () => {
       const target = await resolvePublicTarget(`https://[${host}]/path`)
       assert.equal(target.addresses[0].family, 6)
     }
+  })
+
+
+  it('blocks IPv4 special-purpose and documentation ranges', async () => {
+    for (const host of ['192.0.2.1', '198.51.100.1', '203.0.113.1', '192.0.0.8', '198.18.0.1', '100.64.0.1', '240.0.0.1']) {
+      await assert.rejects(() => resolvePublicTarget(`http://${host}/`), /not allowed/, `expected ${host} to be blocked`)
+    }
+  })
+
+  it('blocks IPv4 documentation targets embedded in IPv6', async () => {
+    await assert.rejects(() => resolvePublicTarget('http://[::ffff:c000:201]/'), /not allowed/)
   })
 
   it('blocks IPv6 hosts that resolve to private addresses via DNS', async () => {

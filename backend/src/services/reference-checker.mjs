@@ -5,14 +5,30 @@ import { isIP } from 'node:net'
 
 const BLOCKED_HOSTNAMES = new Set(['localhost', 'localhost.localdomain', 'metadata.google.internal'])
 
+function ipv4Number(address) {
+  const parts = address.split('.').map(Number)
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return null
+  return parts.reduce((value, part) => (value * 256) + part, 0) >>> 0
+}
+
+function inIpv4Cidr(value, network, prefix) {
+  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0
+  return (value & mask) === (network & mask)
+}
+
 function isPrivateIpv4(address) {
-  const parts = address.split('.').map((part) => Number(part))
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return true
-  const [a, b] = parts
-  return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127)
-    || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
-    || (a === 192 && b === 168) || (a === 198 && (b === 18 || b === 19))
-    || a >= 224
+  const value = ipv4Number(address)
+  if (value === null) return true
+  // Deny non-global, special-purpose, documentation, benchmarking,
+  // multicast and reserved ranges. Keep the list conservative for SSRF.
+  const denied = [
+    ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10],
+    ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12],
+    ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24],
+    ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24],
+    ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
+  ]
+  return denied.some(([network, prefix]) => inIpv4Cidr(value, ipv4Number(network), prefix))
 }
 
 // Parses an IPv6 address (including '::' compression and an optional
@@ -116,6 +132,19 @@ function isPrivateIpv6(address) {
   if (bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0x00 && bytes[3] === 0x00) {
     return isPrivateIpv4([bytes[12] ^ 0xff, bytes[13] ^ 0xff, bytes[14] ^ 0xff, bytes[15] ^ 0xff].join('.'))
   }
+  // Only accept IPv6 global-unicast space (2000::/3). This rejects
+  // unspecified/special-purpose blocks such as 100::/64, discard-only
+  // 100::/64, benchmarking 2001:2::/48, and other non-global allocations.
+  // Explicitly reject transition/documentation allocations within 2000::/3.
+  const globalUnicast = (bytes[0] & 0xe0) === 0x20
+  if (!globalUnicast) return true
+  // 2001::/23 is reserved for IETF protocol assignments; conservatively
+  // deny the entire block, including benchmarking and special-purpose uses.
+  if (bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] <= 0x01) return true
+  // 6to4 and documentation prefixes are not accepted as fetch destinations.
+  if (bytes[0] === 0x20 && bytes[1] === 0x02) return true
+  if (bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0x0d && bytes[3] === 0xb8) return true
+
   // Link-local fe80::/10.
   if (bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0x80) return true
   // Unique-local fc00::/7.

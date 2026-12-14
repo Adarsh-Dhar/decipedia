@@ -93,19 +93,18 @@ async function runPass() {
   return { checked: outcomes.length }
 }
 
-let running = false
+let activePass = null
 let stopped = false
+let timer = null
 
 async function tick() {
-  if (running || stopped) return
-  running = true
-  try {
-    await runPass()
-  } catch (error) {
+  if (activePass || stopped) return activePass
+  activePass = runPass().catch((error) => {
     console.error('reference-checker pass failed:', error)
-  } finally {
-    running = false
-  }
+  }).finally(() => {
+    activePass = null
+  })
+  return activePass
 }
 
 async function main() {
@@ -116,15 +115,17 @@ async function main() {
   }
   console.log(`reference-checker: polling every ${intervalMs}ms (batch=${batchSize}, concurrency=${concurrency})`)
   await tick()
-  const timer = setInterval(tick, intervalMs)
-  // Keep the process alive for the interval loop; shutdown clears the timer
-  // and drains the pool so SIGTERM exits cleanly under process managers.
+  timer = setInterval(() => { void tick() }, intervalMs)
+  // Keep the process alive for the interval loop; shutdown drains the active
+  // pass before closing the pool so in-flight writes are not interrupted.
   await new Promise(() => {})
   clearInterval(timer)
 }
 
 async function shutdown() {
   stopped = true
+  if (timer) clearInterval(timer)
+  if (activePass) await activePass
   await pool.end().catch(() => undefined)
   process.exit(0)
 }

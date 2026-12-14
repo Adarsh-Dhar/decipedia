@@ -56,6 +56,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Lint
+        run: pnpm lint
+
       - name: Backend authentication tests
         run: pnpm backend:test
 
@@ -172,6 +175,9 @@ jobs:
 
       - name: Start local Supabase
         run: supabase start
+
+      - name: Run Supabase database tests
+        run: supabase test db
 
       - name: Generate .env.e2e from local Supabase
         run: |
