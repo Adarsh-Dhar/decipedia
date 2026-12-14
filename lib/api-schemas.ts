@@ -6,6 +6,14 @@ function parseUrl(value: string) {
 }
 
 const httpUrl = z.url({ protocol: /^https?$/, error: 'URL must be a valid HTTP or HTTPS URL.' })
+// References may be http(s) URLs or scholarly identifiers (DOI/ISBN) in the
+// forms the backend checker resolves: `doi:`, bare `10.x/`, `doi.org/`,
+// `isbn:` and `isbn.org/` forms. Keep in sync with extractReferenceIdentifier
+// in backend/src/services/reference-checker.mjs.
+const referenceValue = z.string().trim().min(1).refine((value) => {
+  if (/^https?:\/\//i.test(value)) return httpUrl.safeParse(value).success
+  return /^(?:(?:doi:\s*)?10\.\d{4,9}\/\S+|(?:dx\.)?doi\.org\/10\.\d{4,9}\/\S+|isbn:\s*\S+|(?:www\.)?isbn\.org\/(?:isbn\/)?\S+)$/i.test(value)
+}, 'References must be HTTP(S) URLs or DOI/ISBN identifiers.')
 const nullableString = z.string().nullable().optional()
 const nullableUrl = httpUrl.nullable().optional()
 const allowedTransactionUrl = z.url({ protocol: /^https$/, error: 'Transaction URL must be a valid HTTPS URL.' }).refine((value) => {
@@ -51,7 +59,7 @@ export const articleSchema = z.object({
   ...articleSummarySchema.shape,
   createdAt: z.string().datetime({ offset: true }).nullable().optional(),
   content: z.string(),
-  references: z.array(httpUrl),
+  references: z.array(referenceValue),
   transactionHash: nullableString,
 }).strict()
 
@@ -125,7 +133,7 @@ export const revisionSchema = z.object({
 })
 export const revisionDetailSchema = revisionSchema.extend({
   content: z.string(),
-  snapshot: z.object({ title: z.string(), summary: z.string(), topic: z.string(), tags: z.array(z.string()), content: z.string(), references: z.array(httpUrl) }).strict(),
+  snapshot: z.object({ title: z.string(), summary: z.string(), topic: z.string(), tags: z.array(z.string()), content: z.string(), references: z.array(referenceValue) }).strict(),
 })
 export const revisionPageSchema = z.object({ items: z.array(revisionSchema), ...pageFields }).strict()
 export const revisionDetailResponseSchema = z.object({ revision: revisionDetailSchema }).strict()
@@ -449,7 +457,7 @@ export const articleWriteInputSchema = z.object({
   topic: z.string().trim().min(1),
   tags: z.array(z.string().trim().min(1).max(80)).max(30),
   content: z.string().trim().min(1),
-  references: z.array(httpUrl),
+  references: z.array(referenceValue),
 }).strict()
 export const preparePublicationRequestSchema = z.object({
   kind: z.enum(['article-create', 'article-revision']),

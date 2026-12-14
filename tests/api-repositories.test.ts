@@ -124,6 +124,25 @@ describe('HTTP repositories', () => {
     expect(publicationStatusResponseSchema.safeParse(publication).success).toBe(false)
   })
 
+  it('accepts DOI and ISBN references alongside HTTP(S) URLs', () => {
+    const article = {
+      title: 'API contracts',
+      summary: 'Explicit boundaries help teams.',
+      topic: 'Developer Tools',
+      tags: ['APIs'],
+      content: 'A clear contract.',
+      references: [
+        'https://example.org/contracts',
+        'doi:10.1234/example.5678',
+        '10.1000/xyz123',
+        'isbn:9780306406157',
+        'ISBN: 0306406152',
+      ],
+    }
+    expect(articleWriteInputSchema.safeParse(article).success).toBe(true)
+    expect(articleWriteInputSchema.safeParse({ ...article, references: ['see the docs'] }).success).toBe(false)
+  })
+
   it('keeps transaction explorer URLs HTTPS-only and limited to configured domains', () => {
     const publication = {
       publicationId: 'publication-1',

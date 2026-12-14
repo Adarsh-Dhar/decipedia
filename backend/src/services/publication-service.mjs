@@ -10,6 +10,7 @@ import {
   updatePublicationIntentExpectedWallet,
 } from '../repositories/publication-repository.mjs'
 import { findTopicBySlugOrName } from '../repositories/topic-repository.mjs'
+import { isSupportedReference } from './reference-checker.mjs'
 
 const ARTICLE_KINDS = new Set(['article-create', 'article-revision'])
 const INTENT_TTL_MS = 15 * 60 * 1000
@@ -30,7 +31,7 @@ function cleanString(value, field, { required = false, max = 1000, maxBytes = nu
   return normalized
 }
 
-function cleanList(value, field, { maxItems = 30, maxLength = 80, url = false } = {}) {
+function cleanList(value, field, { maxItems = 30, maxLength = 80, reference = false } = {}) {
   if (value === undefined || value === null) return []
   if (!Array.isArray(value)) throw badRequest(`${field} must be an array.`)
   if (value.length > maxItems) throw badRequest(`${field} must contain at most ${maxItems} items.`)
@@ -41,10 +42,8 @@ function cleanList(value, field, { maxItems = 30, maxLength = 80, url = false } 
     if (!normalized) continue
     if (normalized.includes(',')) throw badRequest(`${field} entries cannot contain commas.`)
     if (normalized.length > maxLength) throw badRequest(`${field} entries must be ${maxLength} characters or fewer.`)
-    if (url) {
-      let parsed
-      try { parsed = new URL(normalized) } catch { throw badRequest(`${field} entries must be valid HTTP(S) URLs.`) }
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw badRequest(`${field} entries must be valid HTTP(S) URLs.`)
+    if (reference && !isSupportedReference(normalized)) {
+      throw badRequest(`${field} entries must be valid HTTP(S) URLs or DOI/ISBN identifiers.`)
     }
     out.push(normalized)
   }
@@ -238,7 +237,7 @@ export function createPublicationService(db, config = {}) {
       const summary = cleanString(article.summary, 'summary', { required: true, max: 320, maxBytes: 1000 })
       const topicInput = cleanString(article.topic, 'topic', { required: true, max: 120, maxBytes: 500 })
       const tags = normalizeList(cleanList(article.tags, 'tags', { maxItems: 30, maxLength: 80 }))
-      const references = normalizeList(cleanList(article.references, 'references', { maxItems: 30, maxLength: 500, url: true }))
+      const references = normalizeList(cleanList(article.references, 'references', { maxItems: 30, maxLength: 500, reference: true }))
       const content = cleanString(article.content, 'content', { required: true, max: MAX_CONTENT_CHARS, maxBytes: MAX_CONTENT_CHARS })
       const revisionSummary = kind === 'article-revision'
         ? cleanString(input.revisionSummary, 'revisionSummary', { required: true, max: 500 })

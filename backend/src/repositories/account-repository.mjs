@@ -65,7 +65,7 @@ const BOOKMARK_SELECT = `
          a.status as "articleStatus",
          rv.title as "articleTitle",
          rv.summary as "articleSummary",
-         rv.updated_at as "articleUpdatedAt",
+         a.updated_at as "articleUpdatedAt",
          t.slug as "topicSlug",
          t.name as "topic"
     from content.account_bookmarks b

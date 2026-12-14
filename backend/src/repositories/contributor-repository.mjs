@@ -64,7 +64,24 @@ const CONTRIBUTOR_SELECT = `
       select
         count(distinct ar.article_id)::int as articles,
         count(ar.id)::int as revisions,
-        max(ar.created_at) as last_activity,
+        -- Last activity spans every reputation signal, not just authored
+        -- revisions: reviewers and discussants who never published still
+        -- decay from their most recent review/discussion. greatest() ignores
+        -- NULLs, so an account with no activity at all stays NULL.
+        greatest(
+          max(ar.created_at),
+          (select max(rv.created_at)
+             from content.article_reviews rv
+             join content.article_review_requests rr on rr.id = rv.request_id
+             join content.article_revisions arv on arv.id = rr.revision_id
+            where arv.author_id = c.id),
+          (select max(rv2.created_at)
+             from content.article_reviews rv2
+            where rv2.reviewer_contributor_id = c.id),
+          (select max(dc.created_at)
+             from content.article_discussions dc
+            where dc.author_contributor_id = c.id and dc.status = 'visible')
+        ) as last_activity,
         count(distinct ar.article_id) filter (where ar.verification_status = 'verified')::int as verified_articles,
         count(ar.id) filter (where ar.verification_status = 'verified')::int as verified_revisions,
         -- Quality signals: reviews received on this contributor's own

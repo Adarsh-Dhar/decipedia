@@ -244,8 +244,8 @@ function headerValue(headers, name) {
 // followed like any other redirect. Returns
 // { status, httpStatus, finalUrl, errorCode }.
 export async function checkUrl(rawUrl, { requestImpl = requestOnce, lookupImpl = lookup } = {}) {
-  const startUrl = rawUrl
-  let current = rawUrl
+  const startUrl = referenceResolverUrl(rawUrl)
+  let current = startUrl
   try {
     for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
       const target = await resolvePublicTarget(current, { lookupImpl })
@@ -387,6 +387,36 @@ export function extractReferenceIdentifier(reference) {
     if (value) return { type: 'isbn', value }
   }
   return null
+}
+
+// A reference is publishable when it is an http(s) URL or a scholarly
+// identifier (DOI/ISBN) that extractReferenceIdentifier can resolve.
+export function isSupportedReference(reference) {
+  const text = String(reference || '').trim()
+  if (!text) return false
+  if (/^https?:\/\//i.test(text)) {
+    try {
+      const url = new URL(text)
+      return url.protocol === 'http:' || url.protocol === 'https:'
+    } catch {
+      return false
+    }
+  }
+  return extractReferenceIdentifier(text) !== null
+}
+
+// Canonical http(s) URL used to probe a reference. Identifier references
+// that are not already URLs resolve through their public resolver — DOIs via
+// doi.org, ISBNs via the Open Library record the metadata lookup uses — so
+// the same reachability pipeline applies to every reference form.
+export function referenceResolverUrl(reference) {
+  const text = String(reference || '').trim()
+  if (/^https?:\/\//i.test(text)) return text
+  const identifier = extractReferenceIdentifier(text)
+  if (!identifier) return text
+  if (identifier.type === 'doi') return `https://doi.org/${identifier.value}`
+  if (identifier.type === 'isbn') return `https://openlibrary.org/isbn/${identifier.value}.json`
+  return text
 }
 
 // Canonical dedupe key for a reference: scholarly identifiers collapse to

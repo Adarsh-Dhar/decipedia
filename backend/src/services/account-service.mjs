@@ -21,7 +21,7 @@ import { randomUUID } from 'node:crypto'
 import { getArticleBySlug } from '../repositories/article-repository.mjs'
 import { findTopicBySlugOrName } from '../repositories/topic-repository.mjs'
 import { listAccountBookmarkCollections as listCollectionsRepo } from '../repositories/account-repository.mjs'
-import { badRequest, notFound } from '../http.mjs'
+import { badRequest, conflict, notFound } from '../http.mjs'
 
 const THEMES = new Set(['light', 'dark', 'system'])
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -251,10 +251,17 @@ export function createAccountService(db) {
     async createBookmarkCollection(ownerAddress, input) {
       const name = collectionName(input?.name)
       const description = collectionDescription(input?.description)
-      const row = await createAccountBookmarkCollection(db, ownerAddress, {
-        name, description,
-        shareToken: input?.shared === true ? randomUUID() : null,
-      })
+      let row
+      try {
+        row = await createAccountBookmarkCollection(db, ownerAddress, {
+          name, description,
+          shareToken: input?.shared === true ? randomUUID() : null,
+        })
+      } catch (error) {
+        // account_bookmark_collections_owner_name_idx: one name per wallet.
+        if (error?.code === '23505') throw conflict('A collection with that name already exists.')
+        throw error
+      }
       return { collection: toCollection(row) }
     },
 
@@ -263,7 +270,13 @@ export function createAccountService(db) {
       const name = input?.name === undefined ? undefined : collectionName(input.name)
       const description = input?.description === undefined ? undefined : collectionDescription(input.description)
       const shared = typeof input?.shared === 'boolean' ? input.shared : undefined
-      const row = await updateAccountBookmarkCollection(db, ownerAddress, id, { name, description, shared })
+      let row
+      try {
+        row = await updateAccountBookmarkCollection(db, ownerAddress, id, { name, description, shared })
+      } catch (error) {
+        if (error?.code === '23505') throw conflict('A collection with that name already exists.')
+        throw error
+      }
       if (!row) throw notFound('The requested collection does not exist.')
       const full = (await listAccountBookmarkCollections(db, ownerAddress)).find((item) => item.id === id)
       return { collection: toCollection(full || row) }

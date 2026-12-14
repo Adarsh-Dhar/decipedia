@@ -1772,7 +1772,7 @@ components:
           type: array
           items:
             type: string
-            format: uri
+            description: HTTP(S) URL or scholarly identifier (doi:, isbn:, bare 10.x/ DOI, doi.org/, isbn.org/ forms).
         contentHash:
           type: [string, 'null']
         transactionHash:
@@ -2006,7 +2006,7 @@ components:
           type: array
           items:
             type: string
-            format: uri
+            description: HTTP(S) URL or scholarly identifier (doi:, isbn:, bare 10.x/ DOI, doi.org/, isbn.org/ forms).
 
     RevisionPage:
       type: object
@@ -2277,7 +2277,7 @@ components:
           type: array
           items:
             type: string
-            format: uri
+            description: HTTP(S) URL or scholarly identifier (doi:, isbn:, bare 10.x/ DOI, doi.org/, isbn.org/ forms).
 
     PreparePublicationRequest:
       type: object
