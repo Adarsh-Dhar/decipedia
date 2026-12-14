@@ -193,6 +193,78 @@ suite('publication service (requires DECIPEDIA_TEST_DATABASE_URL)', () => {
     })
   })
 
+  describe('article forks', () => {
+    const SOURCE_SLUG = 'pubtest-existing'
+
+    it('prepares a ForkArticle intent seeded from the source revision', async () => {
+      const prepared = await service.prepare({
+        userId: OTHER,
+        input: {
+          kind: 'article-fork', walletAddress: OTHER, sourceSlug: SOURCE_SLUG,
+          articleSlug: 'pubtest-fork-one',
+          article: article({ title: 'Pubtest Fork One', content: 'Forked body text.' }),
+          idempotencyKey: 'pubtest-key-fork-1',
+        },
+      })
+      assert.equal(prepared.transaction.functionName, 'ForkArticle')
+      const [slug, sourceSlug, sourceHash, title] = prepared.transaction.args
+      assert.equal(slug, 'pubtest-fork-one')
+      assert.equal(sourceSlug, SOURCE_SLUG)
+      assert.match(sourceHash, /^[0-9a-f]{64}$/)
+      assert.equal(title, 'Pubtest Fork One')
+
+      const intent = await pool.query(`select kind, expected_revision_number, snapshot from content.publication_intents where id = $1`, [prepared.publicationId])
+      assert.equal(intent.rows[0].kind, 'article-fork')
+      assert.equal(intent.rows[0].expected_revision_number, 1)
+      const snapshot = intent.rows[0].snapshot
+      assert.equal(snapshot.forkOf.sourceSlug, SOURCE_SLUG)
+      assert.equal(snapshot.forkOf.sourceContentHash, sourceHash)
+      assert.ok(snapshot.forkOf.sourceArticleId)
+      assert.ok(snapshot.forkOf.sourceRevisionId)
+    })
+
+    it('pins the fork to a specific source revision when requested', async () => {
+      const revision = await pool.query(
+        `select r.id, r.content_hash from content.article_revisions r
+           join content.articles a on a.current_revision_id = r.id
+          where a.slug = $1`, [SOURCE_SLUG])
+      const prepared = await service.prepare({
+        userId: OTHER,
+        input: {
+          kind: 'article-fork', walletAddress: OTHER, sourceSlug: SOURCE_SLUG,
+          sourceRevisionId: revision.rows[0].id,
+          article: article({ title: 'Pubtest Fork Pinned' }),
+          idempotencyKey: 'pubtest-key-fork-pinned',
+        },
+      })
+      assert.equal(prepared.transaction.args[2], revision.rows[0].content_hash)
+    })
+
+    it('rejects unknown sources, foreign revisions and non-contributors', async () => {
+      await assert.rejects(
+        service.prepare({
+          userId: OTHER,
+          input: { kind: 'article-fork', walletAddress: OTHER, sourceSlug: 'pubtest-missing', article: article({ title: 'Pubtest Fork X' }), idempotencyKey: 'pubtest-key-fork-missing' },
+        }),
+        (error) => error.status === 404,
+      )
+      await assert.rejects(
+        service.prepare({
+          userId: OTHER,
+          input: { kind: 'article-fork', walletAddress: OTHER, sourceSlug: SOURCE_SLUG, sourceRevisionId: crypto.randomUUID(), article: article({ title: 'Pubtest Fork Y' }), idempotencyKey: 'pubtest-key-fork-badrev' },
+        }),
+        (error) => error.status === 400,
+      )
+      await assert.rejects(
+        service.prepare({
+          userId: STRANGER,
+          input: { kind: 'article-fork', walletAddress: STRANGER, sourceSlug: SOURCE_SLUG, article: article({ title: 'Pubtest Fork Z' }), idempotencyKey: 'pubtest-key-fork-stranger' },
+        }),
+        (error) => error.status === 403,
+      )
+    })
+  })
+
   it('submits a transaction hash once and reports status', async () => {
     const prepared = await service.prepare({
       userId: OWNER,

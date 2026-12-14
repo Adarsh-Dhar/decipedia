@@ -154,8 +154,10 @@ export async function setTopicFollow(topicSlug: string, following: boolean) {
   })
 }
 
-export function bookmarkExportUrl(format: 'json' | 'md' = 'json') {
-  return `/api/content/me/bookmarks/export?format=${format}`
+export function bookmarkExportUrl(format: 'json' | 'md' | 'html' | 'pdf' = 'json', collectionId?: string) {
+  const params = new URLSearchParams({ format })
+  if (collectionId) params.set('collectionId', collectionId)
+  return `/api/content/me/bookmarks/export?${params.toString()}`
 }
 
 export async function toggleSavedArticle(slug: string, saved: boolean, options: { collectionId?: string } = {}) {

@@ -6,6 +6,9 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 export function match(method, segments) {
   if (segments[0] !== 'articles' || segments[2] !== 'revisions') return null
   if (method === 'GET' && segments.length === 3) return { name: 'list', slug: segments[1] }
+  if (method === 'GET' && segments.length === 5 && segments[2] === 'revisions' && segments[4] === 'certificate') {
+    return { name: 'certificate', slug: segments[1], revisionId: segments[3] }
+  }
   if (method === 'GET' && segments.length === 4 && segments[3] !== 'compare') return { name: 'detail', slug: segments[1], revisionId: segments[3] }
   if (method === 'GET' && segments.length === 4 && segments[3] === 'compare') return { name: 'compare', slug: segments[1] }
   return null
@@ -38,6 +41,11 @@ export async function handle(ctx, matched) {
         limit: parseLimit(ctx.searchParams),
       }),
     }
+  }
+  if (matched.name === 'certificate') {
+    const certificate = await services.certificates.issueForSlugRevision(
+      decodeURIComponent(matched.slug), validRevisionId(matched.revisionId))
+    return { status: 200, body: { certificate } }
   }
   if (matched.name === 'detail') {
     const revision = await services.revisions.get(articleId, validRevisionId(matched.revisionId))

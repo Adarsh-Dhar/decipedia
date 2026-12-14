@@ -17,6 +17,23 @@ export async function upsertSearchDocument(dbOrClient, { resourceType, resourceI
   )
 }
 
+// Lexical relevance scores for published articles only, used by the hybrid
+// semantic search ranking. Returns [{ articleId, rank }] ordered by rank desc.
+export async function articleLexicalScores(db, { q, limit = 50 }) {
+  const result = await db.query(
+    `select sd.resource_id as "articleId",
+            ts_rank_cd(sd.search_vector, websearch_to_tsquery('english', $1)) as rank
+       from content.search_documents sd
+       join content.articles a on a.id = sd.resource_id and a.status = 'published'
+      where sd.resource_type = 'article'
+        and sd.search_vector @@ websearch_to_tsquery('english', $1)
+      order by rank desc, sd.resource_id asc
+      limit $2`,
+    [String(q || '').trim(), limit],
+  )
+  return result.rows
+}
+
 const TYPES = ['article', 'topic', 'contributor']
 const TYPE_ALIASES = { all: null, articles: 'article', topics: 'topic', contributors: 'contributor', article: 'article', topic: 'topic', contributor: 'contributor' }
 

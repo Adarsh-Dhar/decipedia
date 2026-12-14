@@ -5,13 +5,14 @@ import { hashReviewBundle } from '../review-hash.mjs'
 import { evaluateProposal } from '../review-policy.mjs'
 import { getContributorByOwnerAddress, getContributorById, normalizeWalletAddress } from '../repositories/contributor-repository.mjs'
 import { notificationEnabled } from '../repositories/account-repository.mjs'
-import { getArticleBySlug } from '../repositories/article-repository.mjs'
+import { getArticleBySlug, getForkOrigin } from '../repositories/article-repository.mjs'
 import { getArticlePublisherWallet } from '../repositories/ownership-repository.mjs'
 import { findTopicBySlugOrName } from '../repositories/topic-repository.mjs'
 import { isSupportedReference } from './reference-checker.mjs'
 import {
   getProposal,
   insertProposal,
+  listProposalContributorAddresses,
   listOpenProposalsForReview,
   listProposalReviews,
   listProposalsByProposer,
@@ -90,6 +91,8 @@ function toProposal(row, reviews = []) {
     proposerId: row.proposerId,
     proposer: toContributorRef(row.proposerUsername, row.proposerName),
     origin: row.origin,
+    sourceArticleId: row.sourceArticleId ?? null,
+    sourceRevisionId: row.sourceRevisionId ?? null,
     title: row.title,
     summary: row.summary,
     topic: row.topic,
@@ -132,13 +135,17 @@ function groupReviews(reviews) {
 
 // The review-bundle commitment recorded on-chain must be computable by anyone
 // from public data, so it is always derived from the current review set.
-function reviewBundleInput(proposal, reviews) {
+// Collaboratively-authored proposals also commit to every credited
+// contributor wallet so co-authorship is frozen into the on-chain hash.
+async function reviewBundleInput(db, proposal, reviews) {
+  const contributors = await listProposalContributorAddresses(db, proposal.id)
   return {
     articleSlug: proposal.articleSlug,
     baseContentHash: proposal.baseContentHash,
     proposedContentHash: proposal.contentHash,
     proposer: proposal.proposerAddress || '',
     reviews: reviews.map((review) => ({ reviewer: review.reviewerAddress || '', verdict: review.verdict, body: review.body })),
+    contributors,
   }
 }
 
@@ -173,7 +180,7 @@ export function createProposalService(db, { notify } = {}) {
     const evaluation = evaluateProposal({ reviews: verdicts, approvalsRequired })
     const reviewHash = evaluation.status === 'open'
       ? null
-      : hashReviewBundle(reviewBundleInput(proposal, reviews))
+      : hashReviewBundle(await reviewBundleInput(db, proposal, reviews))
     const updated = await updateProposalStatus(db, proposal.id, { status: evaluation.status, reviewHash })
     return updated?.status || proposal.status
   }
@@ -217,12 +224,36 @@ export function createProposalService(db, { notify } = {}) {
       if (!article.revisionId) throw badRequest('This article has no published revision to propose edits to.')
       const contributor = requireContributor(await getContributorByOwnerAddress(db, ownerAddress))
 
-      const title = cleanString(input?.title, 'title', { required: true, max: 160 })
-      const summary = cleanString(input?.summary, 'summary', { required: true, max: 320 })
-      const topicInput = cleanString(input?.topic, 'topic', { required: true, max: 120 })
-      const tags = cleanStringList(input?.tags, 'tags', { maxItems: 30, maxLength: 80 })
-      const referenceUrls = cleanStringList(input?.referenceUrls ?? input?.references, 'referenceUrls', { maxItems: 30, maxLength: 500, reference: true })
-      const content = cleanString(input?.content, 'content', { required: true, max: 200000 })
+      // Merge-back: `forkSlug` names an article that was forked FROM this one.
+      // The proposal targets this (source) article, defaults its content to
+      // the fork's current revision, and records the fork as its source so
+      // attribution survives indexing.
+      const forkSlug = cleanString(input?.forkSlug, 'forkSlug', { required: false, max: 160 })
+      let fork = null
+      if (forkSlug) {
+        const forkArticle = await getArticleBySlug(db, forkSlug)
+        if (!forkArticle || !forkArticle.revisionId) throw notFound('The fork article does not exist.')
+        const origin = await getForkOrigin(db, forkArticle.id)
+        if (!origin || origin.sourceSlug !== article.slug) {
+          throw badRequest('The specified article is not a verified fork of this article.')
+        }
+        fork = forkArticle
+      }
+      const source = fork ? {
+        title: input?.title ?? fork.title,
+        summary: input?.summary ?? fork.summary,
+        topic: input?.topic ?? fork.topic,
+        tags: input?.tags ?? fork.tags,
+        content: input?.content ?? fork.content,
+        referenceUrls: input?.referenceUrls ?? input?.references ?? fork.referenceUrls,
+      } : input
+
+      const title = cleanString(source?.title, 'title', { required: true, max: 160 })
+      const summary = cleanString(source?.summary, 'summary', { required: true, max: 320 })
+      const topicInput = cleanString(source?.topic, 'topic', { required: true, max: 120 })
+      const tags = cleanStringList(source?.tags, 'tags', { maxItems: 30, maxLength: 80 })
+      const referenceUrls = cleanStringList(source?.referenceUrls ?? source?.references, 'referenceUrls', { maxItems: 30, maxLength: 500, reference: true })
+      const content = cleanString(source?.content, 'content', { required: true, max: 200000 })
       const rationale = cleanString(input?.rationale, 'rationale', { max: 2000 })
 
       const topic = await findTopicBySlugOrName(db, topicInput)
@@ -246,6 +277,8 @@ export function createProposalService(db, { notify } = {}) {
           baseRevisionId,
           proposerId: contributor.id,
           origin: 'human',
+          sourceArticleId: fork?.id || null,
+          sourceRevisionId: fork?.revisionId || null,
           title,
           summary,
           topic: topicName,

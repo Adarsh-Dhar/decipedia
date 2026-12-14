@@ -33,6 +33,13 @@ func CurrentContentHash(slug string) string {
 	return article.Revisions[article.CurrentRevision-1].ContentHash
 }
 
+// ForkOriginAt returns the immutable fork-origin record for slug, if the
+// article was created through ForkArticle.
+func ForkOriginAt(slug string) (ForkOrigin, bool) {
+	origin, ok := ForkOrigins[slug]
+	return origin, ok
+}
+
 // Render produces the realm value returned by abci_query on the realm path.
 // It is a JSON document containing every article's slug, owner, editors,
 // current revision number and each revision's number/author/proposer/
@@ -58,6 +65,17 @@ func Render(path string) string {
 		buf = append(buf, ',')
 		buf = appendJSONKey(buf, "currentRevision")
 		buf = append(buf, strconv.Itoa(article.CurrentRevision)...)
+		buf = append(buf, ',')
+		buf = appendJSONKey(buf, "forkOf")
+		if origin, ok := ForkOrigins[article.Slug]; ok {
+			buf = append(buf, '{')
+			buf = appendJSONStringField(buf, "sourceSlug", origin.SourceSlug)
+			buf = append(buf, ',')
+			buf = appendJSONStringField(buf, "sourceContentHash", origin.SourceContentHash)
+			buf = append(buf, '}')
+		} else {
+			buf = append(buf, "null"...)
+		}
 		buf = append(buf, ',')
 		buf = appendJSONKey(buf, "revisions")
 		buf = append(buf, '[')

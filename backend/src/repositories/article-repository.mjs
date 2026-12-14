@@ -1,5 +1,6 @@
 import { badRequest } from '../http.mjs'
 import { decodeCursor, encodeCursor } from '../pagination/cursor.mjs'
+import { toArticleSummary } from '../mappers.mjs'
 
 const ARTICLE_SELECT = `
   select
@@ -171,4 +172,54 @@ export async function findContributorIdByUsername(db, username) {
     [username],
   )
   return result.rows[0] || null
+}
+
+// Fork relationships recorded by the indexer after on-chain verification.
+// getForkOrigin describes where THIS article was forked from; listArticleForks
+// lists the articles that were forked FROM this one.
+export async function getForkOrigin(db, articleId) {
+  const result = await db.query(
+    `select f.source_article_id as "sourceArticleId",
+            f.source_revision_id as "sourceRevisionId",
+            sa.slug as "sourceSlug",
+            sr.revision_number as "sourceRevisionNumber",
+            sr.content_hash as "sourceContentHash",
+            f.created_at as "forkedAt",
+            fc.username as "forkedByUsername", fc.name as "forkedByName"
+       from content.article_forks f
+       join content.articles sa on sa.id = f.source_article_id
+       join content.article_revisions sr on sr.id = f.source_revision_id
+       left join content.contributors fc on fc.id = f.forked_by_id
+      where f.fork_article_id = $1::uuid
+      limit 1`,
+    [articleId],
+  )
+  return result.rows[0] || null
+}
+
+export async function listArticleForks(db, articleId, { limit = 50 } = {}) {
+  const result = await db.query(
+    `select f.fork_article_id as "forkArticleId", f.created_at as "forkedAt",
+            fc.username as "forkedByUsername", fc.name as "forkedByName"
+       from content.article_forks f
+       left join content.contributors fc on fc.id = f.forked_by_id
+      where f.source_article_id = $1::uuid
+      order by f.created_at desc, f.fork_article_id asc
+      limit $2`,
+    [articleId, limit],
+  )
+  if (!result.rows.length) return []
+  const articles = await listArticlesByIds(db, result.rows.map((row) => row.forkArticleId))
+  const byId = new Map(articles.map((row) => [row.id, row]))
+  const items = []
+  for (const row of result.rows) {
+    const article = byId.get(row.forkArticleId)
+    if (!article) continue
+    items.push({
+      article: toArticleSummary(article),
+      forkedAt: row.forkedAt,
+      forkedBy: row.forkedByUsername ? { username: row.forkedByUsername, name: row.forkedByName || row.forkedByUsername } : null,
+    })
+  }
+  return items
 }

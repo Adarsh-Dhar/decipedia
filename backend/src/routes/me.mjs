@@ -66,6 +66,11 @@ export function match(method, segments) {
   if (method === 'POST' && segments[1] === 'articles' && segments[3] === 'sources' && segments[4] === 'recheck' && segments.length === 5) {
     return { name: 'recheckArticleSources', slug: segments[2] }
   }
+  if (method === 'GET' && segments[1] === 'api-keys' && segments.length === 2) return { name: 'listApiKeys' }
+  if (method === 'POST' && segments[1] === 'api-keys' && segments.length === 2) return { name: 'createApiKey' }
+  if (method === 'DELETE' && segments[1] === 'api-keys' && segments.length === 3) {
+    return { name: 'revokeApiKey', keyId: segments[2] }
+  }
   if (method === 'GET' && segments[1] === 'preferences' && segments.length === 2) return { name: 'getPreferences' }
   if (method === 'PUT' && segments[1] === 'preferences' && segments.length === 2) return { name: 'setPreferences' }
   if (method === 'GET' && segments[1] === 'review-requests' && segments.length === 2) return { name: 'listReviewRequests' }
@@ -108,6 +113,27 @@ export function match(method, segments) {
   if (method === 'GET' && segments[1] === 'proposals' && segments.length === 2) return { name: 'listProposals' }
   if (method === 'GET' && segments[1] === 'proposal-reviews' && segments.length === 2) return { name: 'listProposalReviews' }
   if (method === 'GET' && segments[1] === 'disputes' && segments.length === 2) return { name: 'listDisputes' }
+  if (method === 'POST' && segments[1] === 'articles' && segments[3] === 'collaborations' && segments.length === 4) {
+    return { name: 'createCollaboration', slug: segments[2] }
+  }
+  if (method === 'GET' && segments[1] === 'collaborations' && segments.length === 2) {
+    return { name: 'listCollaborations' }
+  }
+  if (segments[1] === 'collaborations' && segments.length === 3) {
+    if (method === 'GET') return { name: 'getCollaboration', id: segments[2] }
+    if (method === 'PATCH') return { name: 'saveCollaboration', id: segments[2] }
+  }
+  if (segments[1] === 'collaborations' && segments.length === 4) {
+    const action = segments[3]
+    if (method === 'POST' && action === 'invitations') return { name: 'inviteCollaborator', id: segments[2] }
+    if (method === 'POST' && action === 'join') return { name: 'joinCollaboration', id: segments[2] }
+    if (method === 'GET' && action === 'snapshots') return { name: 'listSnapshots', id: segments[2] }
+    if (method === 'POST' && action === 'submit') return { name: 'submitCollaboration', id: segments[2] }
+    if (method === 'POST' && action === 'close') return { name: 'closeCollaboration', id: segments[2] }
+  }
+  if (method === 'DELETE' && segments[1] === 'collaborations' && segments[3] === 'members' && segments.length === 5) {
+    return { name: 'removeCollaborator', id: segments[2], contributorId: segments[4] }
+  }
   if (method === 'POST' && segments[1] === 'articles' && segments[3] === 'proposals' && segments.length === 4) {
     return { name: 'createProposal', slug: segments[2] }
   }
@@ -249,15 +275,20 @@ export async function handle(ctx, matched) {
   }
 
   if (matched.name === 'exportBookmarks') {
-    const format = searchParams.get('format') === 'md' ? 'md' : 'json'
-    const result = await services.account.exportBookmarks(ownerAddress, format)
-    if (format === 'md') {
+    const format = searchParams.get('format') || 'json'
+    const collectionId = searchParams.get('collectionId') || null
+    const result = await services.account.exportBookmarks(ownerAddress, format, { collectionId })
+    if (result.contentType && result.content !== undefined) {
       return {
         status: 200,
-        raw: { contentType: 'text/markdown; charset=utf-8', content: result.content },
+        raw: {
+          contentType: result.contentType,
+          content: result.content,
+          ...(result.contentType === 'application/pdf' ? { filename: 'decipedia-saved-articles.pdf' } : {}),
+        },
       }
     }
-    const { format: _format, content: _content, ...body } = result
+    const { format: _format, contentType: _ct, ...body } = result
     return { status: 200, body }
   }
 
@@ -309,6 +340,20 @@ export async function handle(ctx, matched) {
 
   if (matched.name === 'recheckArticleSources') {
     return { status: 200, body: await services.references.recheckArticle(ownerAddress, decodeURIComponent(matched.slug)) }
+  }
+
+  if (matched.name === 'listApiKeys') {
+    return { status: 200, body: await services.apiKeys.listKeys(ownerAddress) }
+  }
+
+  if (matched.name === 'createApiKey') {
+    const body = await readJsonBody(ctx.request)
+    const result = await services.apiKeys.createKey(ownerAddress, body || {})
+    return { status: 201, body: result }
+  }
+
+  if (matched.name === 'revokeApiKey') {
+    return { status: 200, body: await services.apiKeys.revokeKey(ownerAddress, matched.keyId) }
   }
 
   if (matched.name === 'getPreferences') {
@@ -387,6 +432,57 @@ export async function handle(ctx, matched) {
   if (matched.name === 'decideRelation') {
     const body = await readJsonBody(ctx.request)
     return { status: 200, body: await services.relationships.decide(ownerAddress, matched.relationId, body) }
+  }
+
+  if (matched.name === 'createCollaboration') {
+    return { status: 201, body: await services.collaborations.createWorkspace(ownerAddress, decodeURIComponent(matched.slug)) }
+  }
+
+  if (matched.name === 'listCollaborations') {
+    return { status: 200, body: await services.collaborations.listMyWorkspaces(ownerAddress) }
+  }
+
+  if (matched.name === 'getCollaboration') {
+    return { status: 200, body: await services.collaborations.getWorkspace(ownerAddress, uuidParam(matched.id)) }
+  }
+
+  if (matched.name === 'saveCollaboration') {
+    const body = await readJsonBody(ctx.request, 1_000_000)
+    return { status: 200, body: await services.collaborations.saveWorkspace(ownerAddress, uuidParam(matched.id), body) }
+  }
+
+  if (matched.name === 'inviteCollaborator') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 201, body: await services.collaborations.inviteCollaborator(ownerAddress, uuidParam(matched.id), body) }
+  }
+
+  if (matched.name === 'joinCollaboration') {
+    return { status: 200, body: await services.collaborations.acceptInvitation(ownerAddress, uuidParam(matched.id)) }
+  }
+
+  if (matched.name === 'removeCollaborator') {
+    return { status: 200, body: await services.collaborations.removeCollaborator(ownerAddress, uuidParam(matched.id), { contributorId: matched.contributorId }) }
+  }
+
+  if (matched.name === 'listSnapshots') {
+    const fromVersion = searchParams.get('from')
+    const toVersion = searchParams.get('to')
+    if (fromVersion !== null || toVersion !== null) {
+      return {
+        status: 200,
+        body: await services.collaborations.compareSnapshots(ownerAddress, uuidParam(matched.id), { fromVersion, toVersion }),
+      }
+    }
+    return { status: 200, body: await services.collaborations.listSnapshots(ownerAddress, uuidParam(matched.id)) }
+  }
+
+  if (matched.name === 'submitCollaboration') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 201, body: await services.collaborations.submitWorkspace(ownerAddress, uuidParam(matched.id), body) }
+  }
+
+  if (matched.name === 'closeCollaboration') {
+    return { status: 200, body: await services.collaborations.closeWorkspace(ownerAddress, uuidParam(matched.id)) }
   }
 
   if (matched.name === 'listProposals') {

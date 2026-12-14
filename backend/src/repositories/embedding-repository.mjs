@@ -44,6 +44,39 @@ export async function upsertEmbedding(db, { revisionId, articleId, model, conten
   )
 }
 
+// Distinct models that currently have at least one stored embedding. The
+// search service compares this against the configured model so a provider
+// swap does not silently return empty semantic results.
+export async function listEmbeddingModels(db) {
+  const result = await db.query(
+    `select distinct model from content.article_embeddings order by model`,
+  )
+  return result.rows.map((row) => row.model)
+}
+
+// Failure ledger for the embedding worker: one row per (revision, model)
+// recording how many attempts failed and the most recent error.
+export async function recordEmbeddingFailure(db, { revisionId, articleId, model, error }) {
+  const message = String(error?.message || error || 'unknown error').slice(0, 500)
+  await db.query(
+    `insert into content.embedding_failures (revision_id, article_id, model, attempts, last_error, last_attempt_at)
+     values ($1::uuid, $2::uuid, $3, 1, $4, now())
+     on conflict (revision_id, model) do update
+       set article_id = excluded.article_id,
+           attempts = content.embedding_failures.attempts + 1,
+           last_error = excluded.last_error,
+           last_attempt_at = now()`,
+    [revisionId, articleId, model, message],
+  )
+}
+
+export async function clearEmbeddingFailure(db, { revisionId, model }) {
+  await db.query(
+    `delete from content.embedding_failures where revision_id = $1::uuid and model = $2`,
+    [revisionId, model],
+  )
+}
+
 // Cosine-similarity search over current-revision embeddings. Only published
 // articles whose current revision carries an embedding for `model` are
 // eligible. Returns article summaries ordered by similarity desc.

@@ -57,6 +57,32 @@ func PublishReviewedRevision(cur realm, slug, title, summary, topic, tagsArg, re
 	return publishReviewed(slug, title, summary, topic, caller.Address().String(), tagsArg, referencesArg, content, proposer, reviewHash)
 }
 
+// ForkArticle creates a new article owned by the caller, derived from an
+// existing article's revision.
+//
+//	slug               — slug for the NEW article (must not exist)
+//	sourceSlug        — slug of the article being forked (must exist)
+//	sourceContentHash — content hash of the exact source revision (64 hex)
+//	title, summary, topic — the fork's revision 1 metadata
+//	tagsArg, referencesArg — comma-separated lists (order irrelevant)
+//	content            — the fork's Markdown body
+//
+// The forker is never an argument: cur.Previous().Address() becomes the new
+// article's owner and revision-1 author, and the (sourceSlug,
+// sourceContentHash) pair is recorded immutably as the fork origin.
+//
+// Returns the decipedia-content-hash/v1 hash of the fork's revision 1.
+func ForkArticle(cur realm, slug, sourceSlug, sourceContentHash, title, summary, topic, tagsArg, referencesArg, content string) string {
+	if !cur.IsCurrent() {
+		panic("ForkArticle: invalid realm context")
+	}
+	caller := cur.Previous()
+	if !caller.IsUserCall() {
+		panic("ForkArticle: direct user call required")
+	}
+	return forkArticle(slug, sourceSlug, sourceContentHash, title, summary, topic, caller.Address().String(), tagsArg, referencesArg, content)
+}
+
 // GrantEditor lets the article owner grant merge rights to another address.
 func GrantEditor(cur realm, slug, editor string) string {
 	if !cur.IsCurrent() {

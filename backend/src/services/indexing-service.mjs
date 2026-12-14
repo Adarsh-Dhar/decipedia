@@ -264,6 +264,25 @@ export async function publishConfirmedPublication(client, { intent, transactionH
         where id = $1::uuid and status in ('open', 'approved')`,
       [snapshot.proposalId, revisionId, current.contributorId],
     )
+    // Preserve co-author attribution: every contributor credited on the
+    // proposal (proposer + workspace collaborators) plus the merging owner.
+    await client.query(
+      `insert into content.revision_contributors (revision_id, contributor_id, role)
+       select $1::uuid, pc.contributor_id,
+              case when pc.contributor_id = $3::uuid then 'proposer' else 'collaborator' end
+         from content.proposal_contributors pc
+        where pc.proposal_id = $2::uuid
+       on conflict do nothing`,
+      [revisionId, snapshot.proposalId, snapshot.proposerContributorId || null],
+    )
+    if (current.contributorId) {
+      await client.query(
+        `insert into content.revision_contributors (revision_id, contributor_id, role)
+         values ($1::uuid, $2::uuid, 'merger')
+         on conflict do nothing`,
+        [revisionId, current.contributorId],
+      )
+    }
   }
   if (snapshot.forkOf?.sourceArticleId && snapshot.forkOf?.sourceRevisionId) {
     await client.query(

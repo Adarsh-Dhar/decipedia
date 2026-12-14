@@ -15,7 +15,7 @@ import { getArticleBySlug } from '../repositories/article-repository.mjs'
 import { getProposal } from '../repositories/proposal-repository.mjs'
 import { isSupportedReference } from './reference-checker.mjs'
 
-const ARTICLE_KINDS = new Set(['article-create', 'article-revision', 'proposal-merge'])
+const ARTICLE_KINDS = new Set(['article-create', 'article-revision', 'proposal-merge', 'article-fork'])
 const INTENT_TTL_MS = 15 * 60 * 1000
 const MAX_CONTENT_CHARS = 200_000
 
@@ -297,13 +297,133 @@ export function createPublicationService(db, config = {}) {
     })
   }
 
+  // Forks an existing article into a brand-new article owned by the caller.
+  // The realm's ForkArticle entrypoint records the (source slug, source
+  // revision content hash) origin immutably; the indexer only writes
+  // content.article_forks after verifying both the transaction arguments and
+  // the realm's forkOf record.
+  async function prepareArticleFork({ userId, contributorRow, walletAddress, input }) {
+    const sourceSlug = assertSlug(cleanString(input.sourceSlug ?? input.sourceArticleSlug, 'sourceSlug', { required: true, max: 160 }))
+    const idempotencyKey = cleanString(input.idempotencyKey, 'idempotencyKey', { required: true, max: 160 })
+    if (idempotencyKey.length < 8) throw badRequest('idempotencyKey must be at least 8 characters.')
+
+    const source = await getArticleBySlug(db, sourceSlug)
+    if (!source || !source.revisionId) throw notFound('The source article does not exist.')
+
+    // The fork is seeded from a specific published revision — the current one
+    // unless the caller pinned an earlier revision by id.
+    let sourceRevisionId = source.revisionId
+    let sourceContentHash = source.contentHash
+    const requestedRevisionId = cleanString(input.sourceRevisionId, 'sourceRevisionId', { required: false, max: 64 })
+    if (requestedRevisionId) {
+      const revision = await db.query(
+        `select id, revision_number as "revisionNumber", content_hash as "contentHash"
+           from content.article_revisions
+          where id = $1::uuid and article_id = $2::uuid limit 1`,
+        [requestedRevisionId, source.id],
+      )
+      if (!revision.rows[0]) throw badRequest('sourceRevisionId does not belong to the source article.')
+      sourceRevisionId = revision.rows[0].id
+      sourceContentHash = revision.rows[0].contentHash
+    }
+    if (!sourceContentHash) throw conflict('The source revision has no content hash to fork from.')
+
+    const article = input.article && typeof input.article === 'object' ? input.article : {}
+    const title = cleanString(article.title, 'title', { required: true, max: 160, maxBytes: 200 })
+    const summary = cleanString(article.summary, 'summary', { required: true, max: 320, maxBytes: 1000 })
+    const topicInput = cleanString(article.topic, 'topic', { required: true, max: 120, maxBytes: 500 })
+    const tags = normalizeList(cleanList(article.tags, 'tags', { maxItems: 30, maxLength: 80 }))
+    const references = normalizeList(cleanList(article.references, 'references', { maxItems: 30, maxLength: 500, reference: true }))
+    const content = cleanString(article.content, 'content', { required: true, max: MAX_CONTENT_CHARS, maxBytes: MAX_CONTENT_CHARS })
+
+    const topic = await findTopicBySlugOrName(db, topicInput)
+    const topicName = (topic?.name || topicInput).normalize('NFC')
+    const contentHash = hashArticleContent({ title, summary, topic: topicName, tags, content, references })
+
+    const requestedSlug = input.articleSlug !== undefined && input.articleSlug !== null && input.articleSlug !== ''
+      ? assertSlug(cleanString(input.articleSlug, 'articleSlug', { required: true, max: 160 }))
+      : null
+    const revisionSummary = cleanString(input.revisionSummary, 'revisionSummary', { required: false, max: 500 })
+      || `Forked from ${sourceSlug}`.slice(0, 500)
+
+    const tagsArg = sortUtf16(tags).join(',')
+    const referencesArg = sortUtf16(references).join(',')
+    const snapshot = {
+      kind: 'article-fork',
+      article: { title, summary, topic: topicName, tags, content, references },
+      revisionSummary,
+      topicId: topic?.id || null,
+      expectedRevisionNumber: 1,
+      expectedPreviousHash: null,
+      functionName: 'ForkArticle',
+      forkOf: {
+        sourceArticleId: source.id,
+        sourceSlug,
+        sourceRevisionId,
+        sourceRevisionNumber: source.revisionNumber ?? null,
+        sourceContentHash,
+      },
+      args: [null, sourceSlug, sourceContentHash, title, summary, topicName, tagsArg, referencesArg, content],
+    }
+    const expiresAt = new Date(Date.now() + INTENT_TTL_MS)
+
+    return run(async (client) => {
+      const existing = await findPublicationIntentByIdempotencyKey(client, { ownerUserId: userId, idempotencyKey })
+      if (existing) {
+        const sameRequest = existing.kind === 'article-fork'
+          && existing.contentHash === contentHash
+          && existing.snapshot?.forkOf?.sourceSlug === sourceSlug
+          && existing.snapshot?.forkOf?.sourceContentHash === sourceContentHash
+        if (!sameRequest || existing.status !== 'awaiting-wallet' || isExpired(existing)) {
+          throw conflict('The idempotency key has already been used.')
+        }
+        const refreshed = existing.expectedWalletAddress === walletAddress
+          ? existing
+          : await updatePublicationIntentExpectedWallet(client, {
+              id: existing.id,
+              ownerUserId: userId,
+              expectedWalletAddress: walletAddress,
+            }) || existing
+        return preparedResponse(refreshed, publicationConfig)
+      }
+
+      const slug = requestedSlug || await allocateCreateSlug(client, title)
+      if (requestedSlug && await slugExists(client, requestedSlug)) {
+        throw conflict('The requested article slug is already in use.')
+      }
+      snapshot.args[0] = slug
+
+      let intent
+      try {
+        intent = await createPublicationIntent(client, {
+          ownerUserId: userId,
+          contributorId: contributorRow.id,
+          kind: 'article-fork',
+          slug,
+          snapshot,
+          contentHash,
+          expectedWalletAddress: walletAddress,
+          expectedRevisionNumber: 1,
+          chainId,
+          realmPath,
+          idempotencyKey,
+          expiresAt,
+        })
+      } catch (error) {
+        if (error?.code === '23505') throw conflict('Another publication is already in progress for this slug.')
+        throw error
+      }
+      return preparedResponse(intent, publicationConfig)
+    })
+  }
+
   return {
     config: publicationConfig,
 
     async prepare({ userId, input }) {
       if (!input || typeof input !== 'object' || Array.isArray(input)) throw badRequest('The request body must be a JSON object.')
       const kind = input.kind
-      if (!ARTICLE_KINDS.has(kind)) throw badRequest('kind must be article-create, article-revision, or proposal-merge.')
+      if (!ARTICLE_KINDS.has(kind)) throw badRequest('kind must be article-create, article-revision, proposal-merge, or article-fork.')
 
       const contributor = await db.query(
         `select id, username, name, wallet_address as "walletAddress"
@@ -324,6 +444,9 @@ export function createPublicationService(db, config = {}) {
 
       if (kind === 'proposal-merge') {
         return prepareProposalMerge({ userId, contributorRow, walletAddress, input })
+      }
+      if (kind === 'article-fork') {
+        return prepareArticleFork({ userId, contributorRow, walletAddress, input })
       }
 
       const article = input.article && typeof input.article === 'object' ? input.article : {}

@@ -8,7 +8,11 @@ import { createHash } from 'node:crypto'
 //
 // Canonical form (fixed key order, compact JSON, UTF-8, lowercase hex):
 //   { version, articleSlug, baseContentHash, proposedContentHash, proposer,
-//     reviews: [ { reviewer, verdict, bodySha256 } ... ] }
+//     reviews: [ { reviewer, verdict, bodySha256 } ... ],
+//     contributors?: [ address ... ] }
+// `contributors` lists the sorted wallet addresses of everyone credited on
+// the proposal (collaborative workspaces). It is omitted entirely when empty
+// so digests computed before co-author attribution existed stay identical.
 // Reviews are sorted by reviewer address (UTF-16 code unit order) and carry a
 // digest of the body text rather than the text itself. Timestamps are excluded
 // so the digest depends only on who decided what, never on when.
@@ -22,7 +26,7 @@ function normalizeBody(body) {
   return String(body ?? '').replace(/\r\n?/g, '\n').normalize('NFC').trim()
 }
 
-export function canonicalReviewBundle({ articleSlug, baseContentHash, proposedContentHash, proposer, reviews }) {
+export function canonicalReviewBundle({ articleSlug, baseContentHash, proposedContentHash, proposer, reviews, contributors }) {
   const entries = (Array.isArray(reviews) ? reviews : [])
     .map((review) => ({
       reviewer: String(review.reviewer).trim().toLowerCase(),
@@ -30,7 +34,7 @@ export function canonicalReviewBundle({ articleSlug, baseContentHash, proposedCo
       bodySha256: sha256(normalizeBody(review.body)),
     }))
     .sort((a, b) => (a.reviewer < b.reviewer ? -1 : a.reviewer > b.reviewer ? 1 : 0))
-  return {
+  const bundle = {
     version: REVIEW_BUNDLE_VERSION,
     articleSlug: String(articleSlug),
     baseContentHash: String(baseContentHash ?? ''),
@@ -38,6 +42,9 @@ export function canonicalReviewBundle({ articleSlug, baseContentHash, proposedCo
     proposer: String(proposer).trim().toLowerCase(),
     reviews: entries,
   }
+  const credited = [...new Set((Array.isArray(contributors) ? contributors : []).map((address) => String(address).trim().toLowerCase()).filter(Boolean))].sort()
+  if (credited.length) bundle.contributors = credited
+  return bundle
 }
 
 export function hashReviewBundle(input) {

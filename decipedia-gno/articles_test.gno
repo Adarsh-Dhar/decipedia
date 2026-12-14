@@ -261,3 +261,81 @@ func TestRenderIncludesEditorsAndCommitments(t *testing.T) {
 		}
 	}
 }
+
+func resetForkState(t *testing.T) {
+	t.Helper()
+	Articles = map[string]Article{}
+	ForkOrigins = map[string]ForkOrigin{}
+}
+
+func TestForkArticleCreatesOwnedArticleWithOrigin(t *testing.T) {
+	resetForkState(t)
+	publishArticle("source", "Source", "S", "Topic", ownerAddr, "a,b", "", "v1")
+	source, _ := ArticleAt("source")
+	sourceHash := source.Revisions[0].ContentHash
+
+	forkHash := forkArticle("forked", "source", sourceHash, "Fork", "FS", "Topic", proposerAddr, "c", "", "fork body")
+	if forkHash == "" {
+		t.Fatal("forkArticle must return the new content hash")
+	}
+
+	fork, ok := ArticleAt("forked")
+	if !ok {
+		t.Fatal("fork article must exist")
+	}
+	if fork.Author != proposerAddr {
+		t.Fatalf("fork owner must be the forker, got %s", fork.Author)
+	}
+	if fork.CurrentRevision != 1 || len(fork.Revisions) != 1 {
+		t.Fatal("fork must start at revision 1")
+	}
+	if fork.Revisions[0].Author != proposerAddr || fork.Revisions[0].ContentHash != forkHash {
+		t.Fatal("fork revision 1 must be authored by the forker with the returned hash")
+	}
+
+	origin, ok := ForkOriginAt("forked")
+	if !ok || origin.SourceSlug != "source" || origin.SourceContentHash != sourceHash {
+		t.Fatalf("fork origin must record source slug and revision hash, got %+v", origin)
+	}
+}
+
+func TestForkArticleRejectsInvalidInputs(t *testing.T) {
+	resetForkState(t)
+	publishArticle("source", "Source", "S", "Topic", ownerAddr, "", "", "v1")
+	source, _ := ArticleAt("source")
+	sourceHash := source.Revisions[0].ContentHash
+
+	expectPanic(t, "existing slug", func() {
+		forkArticle("source", "source", sourceHash, "F", "FS", "Topic", proposerAddr, "", "", "body")
+	})
+	expectPanic(t, "missing source", func() {
+		forkArticle("fork-a", "missing", sourceHash, "F", "FS", "Topic", proposerAddr, "", "", "body")
+	})
+	expectPanic(t, "wrong revision hash", func() {
+		forkArticle("fork-b", "source", goodReviewHash, "F", "FS", "Topic", proposerAddr, "", "", "body")
+	})
+	expectPanic(t, "bad hash format", func() {
+		forkArticle("fork-c", "source", "nothex", "F", "FS", "Topic", proposerAddr, "", "", "body")
+	})
+	expectPanic(t, "empty content", func() {
+		forkArticle("fork-d", "source", sourceHash, "F", "FS", "Topic", proposerAddr, "", "", "")
+	})
+	if _, exists := Articles["fork-a"]; exists {
+		t.Fatal("failed fork must not create an article")
+	}
+}
+
+func TestRenderIncludesForkOrigin(t *testing.T) {
+	resetForkState(t)
+	publishArticle("source", "Source", "S", "Topic", ownerAddr, "", "", "v1")
+	source, _ := ArticleAt("source")
+	sourceHash := source.Revisions[0].ContentHash
+	forkArticle("forked", "source", sourceHash, "Fork", "FS", "Topic", proposerAddr, "", "", "fork body")
+
+	out := Render("")
+	for _, want := range []string{`"sourceSlug":"source"`, `"sourceContentHash":"` + sourceHash + `"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("Render output missing %s in %s", want, out)
+		}
+	}
+}

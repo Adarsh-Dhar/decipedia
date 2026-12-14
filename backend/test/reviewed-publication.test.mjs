@@ -253,3 +253,84 @@ suite('publishConfirmedPublication: reviewed merges and forks (requires DECIPEDI
     assert.equal(await getArticlePublisherWallet(pool, FORK_SLUG, result.articleId), forkerWallet)
   })
 })
+
+// ---------------------------------------------------------------------------
+// Verifier: ForkArticle — the realm must record the same fork origin that the
+// prepared intent froze, and the transaction arguments must name the exact
+// source slug + source revision content hash.
+// ---------------------------------------------------------------------------
+
+describe('verifyPublicationTransaction: forks', () => {
+  const FORKER = `g1${'e'.repeat(38)}`
+  const SOURCE_SLUG = 'fork-source'
+  const FORK_SLUG = 'fork-copy'
+  const SOURCE_HASH = '11'.repeat(32)
+  const FORK_HASH = '22'.repeat(32)
+  const state = {
+    articles: [
+      {
+        slug: SOURCE_SLUG, author: OWNER, editors: [], currentRevision: 1,
+        revisions: [{ number: 1, author: OWNER, proposer: '', reviewHash: '', title: 'Source', contentHash: SOURCE_HASH, previousContentHash: '', tags: [], references: [] }],
+      },
+      {
+        slug: FORK_SLUG, author: FORKER, editors: [], currentRevision: 1,
+        forkOf: { sourceSlug: SOURCE_SLUG, sourceContentHash: SOURCE_HASH },
+        revisions: [{ number: 1, author: FORKER, proposer: '', reviewHash: '', title: 'Fork', contentHash: FORK_HASH, previousContentHash: '', tags: ['a'], references: ['https://example.com/x'] }],
+      },
+    ],
+  }
+  const args = [FORK_SLUG, SOURCE_SLUG, SOURCE_HASH, 'Fork', 'Fork summary', 'Topic', 'a', 'https://example.com/x', 'Fork body']
+  const intent = {
+    id: 'fork-1', slug: FORK_SLUG, contentHash: FORK_HASH, expectedWalletAddress: FORKER,
+    expectedRevisionNumber: 1, chainId: 'dev', realmPath: REALM_PATH,
+    snapshot: {
+      functionName: 'ForkArticle', expectedPreviousHash: null,
+      forkOf: { sourceArticleId: 'src-id', sourceSlug: SOURCE_SLUG, sourceRevisionId: 'src-rev', sourceContentHash: SOURCE_HASH },
+      args,
+    },
+  }
+  const txFor = (overrides = {}) => ({
+    tx_result: { code: 0 },
+    tx: { msg: [{ '@type': '/vm.m_call', caller: FORKER, send: '', pkg_path: REALM_PATH, func: 'ForkArticle', args, ...overrides }] },
+  })
+  const verify = (over = {}) => verifyPublicationTransaction({
+    tx: over.tx ?? txFor(), intent: over.intent ?? intent, renderedState: over.state ?? state, realmPath: REALM_PATH, chainId: 'dev',
+  })
+
+  it('confirms a verified fork and exposes the on-chain origin', () => {
+    const result = verify()
+    assert.equal(result.status, 'confirmed')
+    assert.equal(result.article.slug, FORK_SLUG)
+    assert.equal(result.revision.number, 1)
+  })
+
+  it('rejects a PublishArticle call for a fork intent', () => {
+    const legacy = txFor({ func: 'PublishArticle', args: args.slice(0, 7) })
+    assert.equal(verify({ tx: legacy }).reason, 'WRONG_TRANSACTION')
+  })
+
+  it('rejects wrong source slug or source content hash arguments', () => {
+    const wrongSlug = txFor({ args: [FORK_SLUG, 'other-source', SOURCE_HASH, ...args.slice(3)] })
+    assert.equal(verify({ tx: wrongSlug }).reason, 'ARGUMENTS_MISMATCH')
+    const wrongHash = txFor({ args: [FORK_SLUG, SOURCE_SLUG, '33'.repeat(32), ...args.slice(3)] })
+    assert.equal(verify({ tx: wrongHash }).reason, 'ARGUMENTS_MISMATCH')
+  })
+
+  it('rejects when realm state lacks the fork origin record', () => {
+    const noOrigin = structuredClone(state)
+    delete noOrigin.articles[1].forkOf
+    assert.equal(verify({ state: noOrigin }).reason, 'FORK_ORIGIN_MISMATCH')
+    const wrongOrigin = structuredClone(state)
+    wrongOrigin.articles[1].forkOf = { sourceSlug: 'other', sourceContentHash: SOURCE_HASH }
+    assert.equal(verify({ state: wrongOrigin }).reason, 'FORK_ORIGIN_MISMATCH')
+  })
+
+  it('rejects a signer that is not the fork author', () => {
+    const strangerTx = txFor({ caller: STRANGER })
+    assert.equal(verify({ tx: strangerTx }).reason, 'SIGNER_MISMATCH')
+    const wrongAuthor = structuredClone(state)
+    wrongAuthor.articles[1].author = STRANGER
+    wrongAuthor.articles[1].revisions[0].author = STRANGER
+    assert.equal(verify({ state: wrongAuthor }).reason, 'AUTHOR_MISMATCH')
+  })
+})

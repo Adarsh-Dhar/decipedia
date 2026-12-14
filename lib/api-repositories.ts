@@ -12,6 +12,12 @@ import {
   disputeResponseSchema,
   proposalListResponseSchema,
   proposalResponseSchema,
+  collaborationCompareResponseSchema,
+  collaborationListResponseSchema,
+  collaborationMemberResponseSchema,
+  collaborationSnapshotsResponseSchema,
+  collaborationSubmitResponseSchema,
+  collaborationWorkspaceResponseSchema,
   retractionResponseSchema,
   articleSourcesResponseSchema,
   discussionDeleteResponseSchema,
@@ -24,6 +30,14 @@ import {
   publicationStatusResponseSchema,
   submitPublicationRequestSchema,
   articlePageSchema,
+  articleForksResponseSchema,
+  articleForkSourceResponseSchema,
+  apiKeyCreateResponseSchema,
+  apiKeyListResponseSchema,
+  apiKeyRevokeResponseSchema,
+  attributionCertificateSchema,
+  certificateResponseSchema,
+  certificateVerifyResponseSchema,
   contributorDetailSchema,
   contributorLinkResponseSchema,
   contributorPageSchema,
@@ -70,6 +84,7 @@ import {
   type ApiArticleRelation,
   type ApiClaimDispute,
   type ApiEditProposal,
+  type ApiCollaborationWorkspace,
   type ApiArticleSummary,
   type ApiContributor,
   type ApiDiscussion,
@@ -123,6 +138,16 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
       relations: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/relations`, articleRelationsResponseSchema, signal),
       proposals: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/proposals`, articleProposalsResponseSchema, signal),
       disputes: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/disputes`, articleDisputesResponseSchema, signal),
+      forks: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/forks`, articleForksResponseSchema, signal),
+      forkSource: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/fork-source`, articleForkSourceResponseSchema, signal),
+    },
+    certificates: {
+      forRevision: (slug: string, revisionId: string, signal?: AbortSignal) =>
+        get(`articles/${pathSegment(slug)}/revisions/${pathSegment(revisionId)}/certificate`, certificateResponseSchema, signal),
+      get: (certificateId: string, signal?: AbortSignal) =>
+        get(`certificates/${pathSegment(certificateId)}`, certificateResponseSchema, signal),
+      verify: (certificate: unknown, signal?: AbortSignal) =>
+        post('certificates/verify', certificateVerifyResponseSchema, { certificate }, signal),
     },
     search: {
       query: (query: string, options: ApiListQuery & { type?: 'all' | 'articles' | 'topics' | 'contributors'; mode?: 'lexical' | 'semantic' } = {}, signal?: AbortSignal): Promise<{ query: string; items: ApiSearchHit[]; nextCursor?: string | null; total?: number | null; mode?: string; model?: string }> => get(`search${queryString({ q: query, type: options.type, mode: options.mode, cursor: options.cursor, limit: options.limit })}`, searchResponseSchema, signal),
@@ -192,7 +217,13 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
       deleteDraft: (draftId: string, signal?: AbortSignal) =>
         del(`me/drafts/${pathSegment(draftId)}`, accountDraftDeleteSchema, signal),
       bookmarks: (signal?: AbortSignal) => get('me/bookmarks', bookmarkListSchema, signal),
-      exportBookmarks: (signal?: AbortSignal) => get('me/bookmarks/export', bookmarkExportSchema, signal),
+      exportBookmarks: (options: { collectionId?: string; signal?: AbortSignal } = {}) =>
+        get(`me/bookmarks/export${queryString({ collectionId: options.collectionId })}`, bookmarkExportSchema, options.signal),
+      apiKeys: (signal?: AbortSignal) => get('me/api-keys', apiKeyListResponseSchema, signal),
+      createApiKey: (input: { name: string; scopes?: string[]; rateLimitPerMinute?: number; expiresAt?: string }, signal?: AbortSignal) =>
+        post('me/api-keys', apiKeyCreateResponseSchema, input, signal),
+      revokeApiKey: (id: string, signal?: AbortSignal) =>
+        del(`me/api-keys/${pathSegment(id)}`, apiKeyRevokeResponseSchema, signal),
       addBookmark: (articleSlug: string, options: { collectionId?: string; signal?: AbortSignal } = {}) =>
         put('me/bookmarks', bookmarkResponseSchema, { articleSlug, collectionId: options.collectionId }, options.signal),
       updateBookmark: (articleSlug: string, input: { collectionId?: string | null; read?: boolean; progress?: number }, signal?: AbortSignal) =>
@@ -253,6 +284,28 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
         post(`me/proposals/${pathSegment(proposalId)}/withdraw`, proposalResponseSchema, {}, signal),
       mergeProposal: (proposalId: string, input: { idempotencyKey: string; walletAddress?: string; revisionSummary?: string }, signal?: AbortSignal) =>
         post(`me/proposals/${pathSegment(proposalId)}/merge`, preparedPublicationSchema, input, signal),
+      collaborations: (signal?: AbortSignal): Promise<{ items: ApiCollaborationWorkspace[] }> =>
+        get('me/collaborations', collaborationListResponseSchema, signal),
+      collaboration: (id: string, signal?: AbortSignal) =>
+        get(`me/collaborations/${pathSegment(id)}`, collaborationWorkspaceResponseSchema, signal),
+      createCollaboration: (slug: string, signal?: AbortSignal) =>
+        post(`me/articles/${pathSegment(slug)}/collaborations`, collaborationWorkspaceResponseSchema, {}, signal),
+      saveCollaboration: (id: string, input: Record<string, unknown>, signal?: AbortSignal) =>
+        patch(`me/collaborations/${pathSegment(id)}`, collaborationWorkspaceResponseSchema, input, signal),
+      inviteCollaborator: (id: string, input: { username?: string; contributorId?: string }, signal?: AbortSignal) =>
+        post(`me/collaborations/${pathSegment(id)}/invitations`, collaborationMemberResponseSchema, input, signal),
+      joinCollaboration: (id: string, signal?: AbortSignal) =>
+        post(`me/collaborations/${pathSegment(id)}/join`, collaborationWorkspaceResponseSchema, {}, signal),
+      removeCollaborator: (id: string, contributorId: string, signal?: AbortSignal) =>
+        del(`me/collaborations/${pathSegment(id)}/members/${pathSegment(contributorId)}`, collaborationWorkspaceResponseSchema, signal),
+      collaborationSnapshots: (id: string, signal?: AbortSignal) =>
+        get(`me/collaborations/${pathSegment(id)}/snapshots`, collaborationSnapshotsResponseSchema, signal),
+      compareCollaborationSnapshots: (id: string, fromVersion: number, toVersion: number, signal?: AbortSignal) =>
+        get(`me/collaborations/${pathSegment(id)}/snapshots${queryString({ from: fromVersion, to: toVersion })}`, collaborationCompareResponseSchema, signal),
+      submitCollaboration: (id: string, input: { rationale?: string } = {}, signal?: AbortSignal) =>
+        post(`me/collaborations/${pathSegment(id)}/submit`, collaborationSubmitResponseSchema, input, signal),
+      closeCollaboration: (id: string, signal?: AbortSignal) =>
+        post(`me/collaborations/${pathSegment(id)}/close`, collaborationWorkspaceResponseSchema, {}, signal),
       disputes: (signal?: AbortSignal): Promise<{ items: ApiClaimDispute[] }> =>
         get('me/disputes', disputeListResponseSchema, signal),
       reportDispute: (slug: string, input: { claimText: string; reason: string; evidenceUrls?: string[]; revisionId?: string }, signal?: AbortSignal) =>

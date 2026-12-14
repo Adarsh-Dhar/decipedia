@@ -57,6 +57,16 @@ tags:
     description: Authenticated in-app notifications.
   - name: Publications
     description: Proposed transaction preparation and indexing workflow. Requires confirmation by the Gno realm/backend owners.
+  - name: Forks
+    description: Article fork relationships recorded from verified on-chain ForkArticle transactions.
+  - name: Certificates
+    description: Ed25519-signed attribution certificates for verified article revisions.
+  - name: Exports
+    description: Article and bookmark collection exports in JSON, Markdown, HTML and PDF.
+  - name: Collaborations
+    description: Shared article workspaces with optimistic-locking conflict detection.
+  - name: DeveloperApi
+    description: API-key-authenticated public developer endpoints under /v1/public/*.
 security: []
 paths:
   /v1/health:
@@ -1584,6 +1594,857 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /.well-known/decipedia-attribution-keys.json:
+    get:
+      tags: [Certificates]
+      operationId: getAttributionPublicKeys
+      summary: Public Ed25519 verification keys for attribution certificates
+      security: []
+      responses:
+        '200':
+          description: Key set for verifying certificate signatures.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttributionKeySet'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/articles/{slug}/forks:
+    get:
+      tags: [Forks]
+      operationId: listArticleForks
+      summary: List verified forks of an article
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Forks of the article, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  forks:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ArticleFork'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/articles/{slug}/fork-source:
+    get:
+      tags: [Forks]
+      operationId: getArticleForkSource
+      summary: Get the verified fork origin of an article
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Fork origin metadata, or null when the article is not a fork.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  forkOf:
+                    oneOf:
+                      - $ref: '#/components/schemas/ForkOrigin'
+                      - type: 'null'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/articles/{slug}/export:
+    get:
+      tags: [Exports]
+      operationId: exportArticle
+      summary: Export an article as JSON, Markdown, HTML or PDF
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: format
+          in: query
+          required: false
+          schema: { type: string, enum: [json, md, html, pdf], default: json }
+      responses:
+        '200':
+          description: The article export file. Content-Type depends on format.
+          content:
+            application/json:
+              schema: { type: object }
+            text/markdown:
+              schema: { type: string }
+            text/html:
+              schema: { type: string }
+            application/pdf:
+              schema: { type: string, format: binary }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/articles/{slug}/provenance:
+    get:
+      tags: [Certificates]
+      operationId: getArticleProvenance
+      summary: Revision history, hash chain and verification records for an article
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The article provenance bundle.
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/articles/{slug}/revisions/{revisionId}/certificate:
+    get:
+      tags: [Certificates]
+      operationId: getRevisionCertificate
+      summary: Issue or fetch the Ed25519-signed attribution certificate for a verified revision
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: revisionId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The signed attribution certificate.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  certificate:
+                    $ref: '#/components/schemas/AttributionCertificate'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          description: Certificate signing is not configured on this deployment.
+
+  /v1/certificates/{certificateId}:
+    get:
+      tags: [Certificates]
+      operationId: getCertificate
+      summary: Fetch a previously issued attribution certificate by ID
+      security: []
+      parameters:
+        - name: certificateId
+          in: path
+          required: true
+          schema: { type: string, pattern: '^sha256-[0-9a-f]{64}$' }
+      responses:
+        '200':
+          description: The certificate.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  certificate:
+                    $ref: '#/components/schemas/AttributionCertificate'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/certificates/verify:
+    post:
+      tags: [Certificates]
+      operationId: verifyCertificate
+      summary: Independently verify a certificate signature, ID and embedded hashes
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                certificate:
+                  $ref: '#/components/schemas/AttributionCertificate'
+      responses:
+        '200':
+          description: Verification result with per-check outcomes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CertificateVerification'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/api-keys:
+    get:
+      tags: [DeveloperApi]
+      operationId: listApiKeys
+      summary: List the caller's API keys (hashes only; plaintext is shown once at creation)
+      security:
+        - WalletSessionBearer: []
+      responses:
+        '200':
+          description: The caller's API keys.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [DeveloperApi]
+      operationId: createApiKey
+      summary: Create an API key. The plaintext key is returned exactly once.
+      security:
+        - WalletSessionBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiKeyCreateRequest'
+      responses:
+        '201':
+          description: The created key metadata and the one-time plaintext key.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyCreateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/api-keys/{keyId}:
+    delete:
+      tags: [DeveloperApi]
+      operationId: revokeApiKey
+      summary: Revoke an API key owned by the caller
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: keyId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The key was revoked.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  revoked: { type: boolean, enum: [true] }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/bookmarks/export:
+    get:
+      tags: [Exports]
+      operationId: exportBookmarks
+      summary: Export the caller's saved articles as JSON, Markdown, HTML or PDF
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: format
+          in: query
+          required: false
+          schema: { type: string, enum: [json, md, html, pdf], default: json }
+        - name: collectionId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The bookmark export file or JSON document.
+          content:
+            application/json:
+              schema: { type: object }
+            text/markdown:
+              schema: { type: string }
+            text/html:
+              schema: { type: string }
+            application/pdf:
+              schema: { type: string, format: binary }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/articles/{slug}/collaborations:
+    post:
+      tags: [Collaborations]
+      operationId: createCollaboration
+      summary: Create a shared editing workspace seeded from the article's current revision
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '201':
+          description: The created workspace.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  workspace:
+                    $ref: '#/components/schemas/CollaborationWorkspace'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/collaborations:
+    get:
+      tags: [Collaborations]
+      operationId: listCollaborations
+      summary: List workspaces the caller participates in
+      security:
+        - WalletSessionBearer: []
+      responses:
+        '200':
+          description: The caller's workspaces.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  workspaces:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/CollaborationWorkspace'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/collaborations/{workspaceId}:
+    get:
+      tags: [Collaborations]
+      operationId: getCollaboration
+      summary: Get a workspace with its members
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: workspaceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The workspace.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  workspace:
+                    $ref: '#/components/schemas/CollaborationWorkspace'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Collaborations]
+      operationId: saveCollaboration
+      summary: Save workspace changes; stale versions return 409 with the latest version
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: workspaceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CollaborationSaveRequest'
+      responses:
+        '200':
+          description: The saved workspace at its new version.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  workspace:
+                    $ref: '#/components/schemas/CollaborationWorkspace'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Stale version — the response carries the latest workspace version for reconciliation.
+          content:
+            application/json:
+              schema:
+                type: object
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/collaborations/{workspaceId}/invitations:
+    post:
+      tags: [Collaborations]
+      operationId: inviteCollaborator
+      summary: Invite a contributor to the workspace
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: workspaceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                username: { type: string, maxLength: 80 }
+                contributorId: { type: string, format: uuid }
+      responses:
+        '201':
+          description: The invitation was recorded.
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/collaborations/{workspaceId}/join:
+    post:
+      tags: [Collaborations]
+      operationId: joinCollaboration
+      summary: Accept a pending workspace invitation
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: workspaceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Membership accepted.
+          content:
+            application/json:
+              schema: { type: object }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/collaborations/{workspaceId}/snapshots:
+    get:
+      tags: [Collaborations]
+      operationId: listCollaborationSnapshots
+      summary: List workspace edit history, optionally comparing two versions with from/to
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: workspaceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: from
+          in: query
+          required: false
+          schema: { type: integer }
+        - name: to
+          in: query
+          required: false
+          schema: { type: integer }
+      responses:
+        '200':
+          description: Snapshot history or a version diff.
+          content:
+            application/json:
+              schema: { type: object }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/collaborations/{workspaceId}/submit:
+    post:
+      tags: [Collaborations]
+      operationId: submitCollaboration
+      summary: Convert the workspace into an edit proposal for community review
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: workspaceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                rationale: { type: string, maxLength: 2000 }
+      responses:
+        '201':
+          description: The edit proposal was created.
+          content:
+            application/json:
+              schema: { type: object }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/collaborations/{workspaceId}/close:
+    post:
+      tags: [Collaborations]
+      operationId: closeCollaboration
+      summary: Close a workspace without submitting
+      security:
+        - WalletSessionBearer: []
+      parameters:
+        - name: workspaceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The workspace was closed.
+          content:
+            application/json:
+              schema: { type: object }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/public/articles:
+    get:
+      tags: [DeveloperApi]
+      operationId: publicListArticles
+      summary: List published articles (developer API, requires read:articles scope)
+      security:
+        - DeveloperApiKey: []
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: topic, in: query, schema: { type: string } }
+        - { name: tag, in: query, schema: { type: string } }
+        - { name: author, in: query, schema: { type: string } }
+        - { name: sort, in: query, schema: { type: string, enum: [updated, reading, revisions], default: updated } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200':
+          description: Article page.
+          content:
+            application/json:
+              schema: { type: object }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/public/articles/{slug}:
+    get:
+      tags: [DeveloperApi]
+      operationId: publicGetArticle
+      summary: Article detail including fork origin metadata (read:articles scope)
+      security:
+        - DeveloperApiKey: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The article.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  article:
+                    $ref: '#/components/schemas/Article'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/public/articles/{slug}/export:
+    get:
+      tags: [DeveloperApi]
+      operationId: publicExportArticle
+      summary: Export an article (export:content scope)
+      security:
+        - DeveloperApiKey: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: format
+          in: query
+          required: false
+          schema: { type: string, enum: [json, md, html, pdf], default: json }
+      responses:
+        '200':
+          description: The export file.
+          content:
+            application/json: { schema: { type: object } }
+            text/markdown: { schema: { type: string } }
+            text/html: { schema: { type: string } }
+            application/pdf: { schema: { type: string, format: binary } }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/public/articles/{slug}/provenance:
+    get:
+      tags: [DeveloperApi]
+      operationId: publicGetArticleProvenance
+      summary: Article provenance bundle (read:provenance scope)
+      security:
+        - DeveloperApiKey: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The provenance bundle.
+          content:
+            application/json:
+              schema: { type: object }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/public/topics:
+    get:
+      tags: [DeveloperApi]
+      operationId: publicListTopics
+      summary: List topics (read:topics scope)
+      security:
+        - DeveloperApiKey: []
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200':
+          description: Topic page.
+          content:
+            application/json:
+              schema: { type: object }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/public/topics/{slug}:
+    get:
+      tags: [DeveloperApi]
+      operationId: publicGetTopic
+      summary: Topic detail (read:topics scope)
+      security:
+        - DeveloperApiKey: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The topic.
+          content:
+            application/json:
+              schema: { type: object }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/public/search:
+    get:
+      tags: [DeveloperApi]
+      operationId: publicSearch
+      summary: Search articles, topics and contributors (read:search scope; mode=semantic for vector search)
+      security:
+        - DeveloperApiKey: []
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string } }
+        - { name: type, in: query, schema: { type: string, enum: [all, articles, topics, contributors], default: all } }
+        - { name: mode, in: query, schema: { type: string, enum: [lexical, semantic], default: lexical } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200':
+          description: Search results.
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/public/knowledge-graph:
+    get:
+      tags: [DeveloperApi]
+      operationId: publicKnowledgeGraph
+      summary: Article relationship graph (read:articles scope)
+      security:
+        - DeveloperApiKey: []
+      parameters:
+        - { name: article, in: query, schema: { type: string } }
+        - { name: depth, in: query, schema: { type: integer, minimum: 1, maximum: 3 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200':
+          description: The relationship graph.
+          content:
+            application/json:
+              schema: { type: object }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
 components:
   securitySchemes:
     WalletSessionBearer:
@@ -1596,6 +2457,11 @@ components:
       in: header
       name: x-internal-key
       description: Shared secret (`INTERNAL_API_KEY`) sent only by the Next.js server for `/v1/auth/*` calls.
+    DeveloperApiKey:
+      type: http
+      scheme: bearer
+      bearerFormat: 'dcp_live_<64 hex chars>'
+      description: "Scoped developer API key created under `/v1/me/api-keys`. Send as `Authorization: Bearer dcp_live_…`. Responses carry X-RateLimit-* headers; exceeding the key's per-minute limit returns 429."
   parameters:
     Query:
       name: q
@@ -2952,6 +3818,180 @@ components:
         notifyReviewActivity: { type: boolean }
         notifyDiscussionReplies: { type: boolean }
         notifyFollowedTopics: { type: boolean }
+
+
+    ForkOrigin:
+      type: object
+      properties:
+        sourceSlug: { type: string }
+        sourceRevisionId: { type: [string, 'null'] }
+        sourceContentHash: { type: string }
+        sourceArticleId: { type: [string, 'null'] }
+        forkedAt: { type: [string, 'null'], format: date-time }
+
+    ArticleFork:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        title: { type: string }
+        authorUsername: { type: [string, 'null'] }
+        sourceSlug: { type: string }
+        sourceContentHash: { type: string }
+        createdAt: { type: [string, 'null'], format: date-time }
+
+    AttributionCertificate:
+      type: object
+      description: >
+        decipedia-attribution-v1 certificate. The payload (everything except
+        `signature`) is canonicalized and SHA-256 hashed into certificateId;
+        the signature is Ed25519 over the canonical payload.
+      properties:
+        schema: { type: string, enum: ['decipedia-attribution-v1'] }
+        certificateId: { type: string, pattern: '^sha256-[0-9a-f]{64}$' }
+        article:
+          type: object
+          properties:
+            slug: { type: string }
+            title: { type: string }
+        revision:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            number: { type: integer }
+            contentHash: { type: string }
+            transactionHash: { type: [string, 'null'] }
+        attributions:
+          type: array
+          items:
+            type: object
+            properties:
+              role: { type: string }
+              username: { type: [string, 'null'] }
+              source: { type: string, description: "'onchain' or 'offchain-editorial' (reviewer identities are off-chain evidence anchored by the review commitment)." }
+        provenance:
+          type: object
+          properties:
+            chainId: { type: string }
+            realmPath: { type: string }
+            reviewHash: { type: [string, 'null'] }
+        issuedAt: { type: string, format: date-time }
+        signature:
+          type: object
+          properties:
+            algorithm: { type: string, enum: [Ed25519] }
+            keyId: { type: string }
+            value: { type: string, description: Base64 Ed25519 signature. }
+
+    AttributionKeySet:
+      type: object
+      properties:
+        keys:
+          type: array
+          items:
+            type: object
+            properties:
+              keyId: { type: string }
+              algorithm: { type: string, enum: [Ed25519] }
+              publicKey: { type: string, description: Base64 raw 32-byte public key. }
+
+    CertificateVerification:
+      type: object
+      properties:
+        valid: { type: boolean }
+        certificateId: { type: string }
+        checks:
+          type: object
+          additionalProperties:
+            type: [boolean, 'null']
+          description: Per-check outcomes (signature, certificateId, contentHash, transaction, chain/realm, reviewCommitment).
+
+    ApiKey:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, maxLength: 80 }
+        keyPrefix: { type: string, description: First characters of the key, safe to display. }
+        scopes:
+          type: array
+          items:
+            type: string
+            enum: [read:articles, read:topics, read:search, read:provenance, export:content]
+        rateLimitPerMinute: { type: integer, minimum: 1, maximum: 6000 }
+        expiresAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: [string, 'null'], format: date-time }
+        lastUsedAt: { type: [string, 'null'], format: date-time }
+        revokedAt: { type: [string, 'null'], format: date-time }
+        status: { type: string, enum: [active, revoked, expired] }
+
+    ApiKeyListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApiKey'
+
+    ApiKeyCreateRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 80 }
+        scopes:
+          type: array
+          items: { type: string }
+          description: Subset of read:articles, read:topics, read:search, read:provenance, export:content.
+        rateLimitPerMinute: { type: integer, minimum: 1, maximum: 6000, default: 120 }
+        expiresAt: { type: string, format: date-time }
+
+    ApiKeyCreateResponse:
+      type: object
+      properties:
+        apiKey:
+          $ref: '#/components/schemas/ApiKey'
+        key:
+          type: string
+          description: Plaintext dcp_live_… key — shown exactly once.
+
+    CollaborationWorkspace:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        articleId: { type: string, format: uuid }
+        articleSlug: { type: string }
+        baseRevisionId: { type: [string, 'null'], format: uuid }
+        ownerId: { type: string, format: uuid }
+        title: { type: string }
+        summary: { type: string }
+        topic: { type: string }
+        tags: { type: array, items: { type: string } }
+        content: { type: string }
+        referenceUrls: { type: array, items: { type: string } }
+        version: { type: integer, description: Optimistic-locking version; incremented on every save. }
+        status: { type: string, enum: [active, submitted, closed] }
+        members:
+          type: array
+          items:
+            type: object
+            properties:
+              contributorId: { type: string, format: uuid }
+              username: { type: [string, 'null'] }
+              role: { type: string, enum: [owner, editor] }
+              status: { type: string, enum: [invited, accepted, removed] }
+        createdAt: { type: [string, 'null'], format: date-time }
+        updatedAt: { type: [string, 'null'], format: date-time }
+
+    CollaborationSaveRequest:
+      type: object
+      required: [version, title, topic, content]
+      properties:
+        version: { type: integer, minimum: 1, description: The version the editor loaded; must match the current workspace version. }
+        title: { type: string, minLength: 1, maxLength: 160 }
+        summary: { type: string, maxLength: 320 }
+        topic: { type: string, minLength: 1, maxLength: 120 }
+        tags: { type: array, items: { type: string, maxLength: 80 }, maxItems: 30 }
+        content: { type: string, minLength: 1, maxLength: 200000 }
+        referenceUrls: { type: array, items: { type: string, maxLength: 500 }, maxItems: 30 }
 
 x-decipedia-contract-notes:
   status: frontend-approved-backend-unverified

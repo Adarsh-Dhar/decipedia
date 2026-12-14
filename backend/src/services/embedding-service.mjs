@@ -28,10 +28,11 @@ export function embeddingConfig(env = process.env) {
 export function createEmbedder(env = process.env, { fetchImpl = fetch } = {}) {
   const config = embeddingConfig(env)
 
-  async function embedBatch(inputs) {
-    if (!config.enabled) return null
-    if (!Array.isArray(inputs) || !inputs.length) return []
-    if (inputs.length > MAX_BATCH) throw new Error(`Embedding batch exceeds ${MAX_BATCH} inputs.`)
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  // Transient provider failures (network errors, 429, 5xx) are retried with
+  // exponential backoff; other 4xx responses fail immediately.
+  async function requestEmbeddings(inputs, attempt = 0) {
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), config.timeoutMs)
     try {
@@ -46,6 +47,11 @@ export function createEmbedder(env = process.env, { fetchImpl = fetch } = {}) {
       })
       if (!response.ok) {
         const detail = await response.text().catch(() => '')
+        const retryable = response.status === 429 || response.status >= 500
+        if (retryable && attempt < 2) {
+          await sleep(400 * 2 ** attempt)
+          return requestEmbeddings(inputs, attempt + 1)
+        }
         throw new Error(`Embedding provider returned ${response.status}${detail ? `: ${detail.slice(0, 200)}` : ''}`)
       }
       const body = await response.json()
@@ -59,9 +65,23 @@ export function createEmbedder(env = process.env, { fetchImpl = fetch } = {}) {
         }
         return embedding.map((value) => Number(value))
       })
+    } catch (error) {
+      const retryable = error?.name === 'AbortError' || error instanceof TypeError
+      if (retryable && attempt < 2) {
+        await sleep(400 * 2 ** attempt)
+        return requestEmbeddings(inputs, attempt + 1)
+      }
+      throw error
     } finally {
       clearTimeout(timeout)
     }
+  }
+
+  async function embedBatch(inputs) {
+    if (!config.enabled) return null
+    if (!Array.isArray(inputs) || !inputs.length) return []
+    if (inputs.length > MAX_BATCH) throw new Error(`Embedding batch exceeds ${MAX_BATCH} inputs.`)
+    return requestEmbeddings(inputs)
   }
 
   return {

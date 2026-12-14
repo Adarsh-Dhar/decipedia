@@ -17,6 +17,11 @@
 #                                      -> decipedia_checker_worker (member of
 #                                         decipedia_reference_checker; read
 #                                         revisions, upsert reference_checks)
+#      decipedia-embedding-worker-…     DATABASE_URL
+#                                      -> decipedia_embedding_worker_login
+#                                         (member of decipedia_embedding_worker;
+#                                         read published revisions, upsert
+#                                         embeddings + failure ledger only)
 #      shared: CORS_ALLOWED_ORIGINS (api only), SESSION_SECRET, INTERNAL_API_KEY,
 #             GNO_CHAIN_ID, GNO_RPC_URL, GNO_REALM_PATH/GNO_ARTICLE_REALM
 # 4. Apply supabase/migrations/ to the staging database BEFORE first boot
@@ -32,6 +37,8 @@
 #   grant decipedia_indexer to decipedia_indexer_login;
 #   create role decipedia_checker_worker login password '<secret-3>';
 #   grant decipedia_reference_checker to decipedia_checker_worker;
+#   create role decipedia_embedding_worker_login login password '<secret-4>';
+#   grant decipedia_embedding_worker to decipedia_embedding_worker_login;
 #
 # Shutdown behavior: both workers trap SIGINT/SIGTERM, stop scheduling new
 # passes and close their pool before exiting; Render sends SIGTERM on deploy
@@ -66,6 +73,26 @@ services:
         sync: false
       - key: GNO_TX_EXPLORER_URL
         sync: false
+      # Semantic search: the API embeds queries with the same provider the
+      # embedding worker uses to index revisions. Both must agree on model
+      # and dimensions (the column is vector(1024)).
+      - key: EMBEDDING_API_URL
+        sync: false
+      - key: EMBEDDING_API_KEY
+        sync: false
+      - key: EMBEDDING_MODEL
+        sync: false
+      - key: EMBEDDING_DIMENSIONS
+        value: "1024"
+      # Attribution certificates: Ed25519 keypair used to sign revision
+      # certificates (PEM or 64-hex seed/public key). Without these the
+      # certificate endpoints return 503.
+      - key: ATTRIBUTION_CERT_PRIVATE_KEY
+        sync: false
+      - key: ATTRIBUTION_CERT_PUBLIC_KEY
+        sync: false
+      - key: ATTRIBUTION_CERT_KEY_ID
+        value: decipedia-2026
       # Render injects PORT automatically; server.mjs reads PORT as a
       # fallback when BACKEND_PORT is unset.
 
@@ -126,3 +153,33 @@ services:
       #   value: "4"
       # - key: REFERENCE_RECHECK_HOURS
       #   value: "168"
+
+  # Embedding worker: fills content.article_embeddings for published articles'
+  # current revisions so GET /v1/search?mode=semantic has vectors to query.
+  # Must use the decipedia_embedding_worker_login role (member of the
+  # NOLOGIN group decipedia_embedding_worker): read published revisions,
+  # upsert embeddings + the embedding_failures ledger — nothing else.
+  # Without EMBEDDING_API_URL/KEY/MODEL the worker logs and exits 0.
+  - type: worker
+    name: decipedia-embedding-worker-staging
+    runtime: node
+    plan: starter
+    buildCommand: corepack enable && pnpm install --frozen-lockfile
+    startCommand: pnpm --filter @decipedia/backend worker:embeddings
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL
+        sync: false
+      - key: EMBEDDING_API_URL
+        sync: false
+      - key: EMBEDDING_API_KEY
+        sync: false
+      - key: EMBEDDING_MODEL
+        sync: false
+      - key: EMBEDDING_DIMENSIONS
+        value: "1024"
+      - key: EMBEDDING_INTERVAL_MS
+        value: "300000"
+      # - key: EMBEDDING_BATCH
+      #   value: "25"

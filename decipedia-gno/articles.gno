@@ -42,7 +42,17 @@ type Article struct {
 	Revisions       []Revision
 }
 
+// ForkOrigin is the immutable record of where a forked article came from:
+// the source article's slug and the content hash of the exact source
+// revision the fork was seeded from. Keyed by the fork's slug in
+// ForkOrigins; articles that were not forked have no entry.
+type ForkOrigin struct {
+	SourceSlug        string
+	SourceContentHash string
+}
+
 var Articles = map[string]Article{}
+var ForkOrigins = map[string]ForkOrigin{}
 
 const (
 	maxSlugLength          = 160
@@ -207,6 +217,85 @@ func publishRevision(slug, title, summary, topic, author, tagsArg, referencesArg
 	article.Revisions = append(article.Revisions, revision)
 	article.CurrentRevision = revision.Number
 	Articles[slug] = article
+	return newHash
+}
+
+// forkArticle creates a brand-new article owned by `author` (always the
+// transaction caller — never an argument), seeded from `sourceSlug`'s
+// revision whose content hash is `sourceContentHash`. The fork's revision 1
+// carries its own content hash; the origin is recorded immutably in
+// ForkOrigins so indexers can prove the fork relationship on-chain rather
+// than trusting a database row.
+func forkArticle(slug, sourceSlug, sourceContentHash, title, summary, topic, author, tagsArg, referencesArg, content string) string {
+	slug = normalizeText(slug)
+	sourceSlug = normalizeText(sourceSlug)
+	sourceContentHash = normalizeText(sourceContentHash)
+	title = normalizeText(title)
+	summary = normalizeText(summary)
+	topic = normalizeText(topic)
+	author = normalizeText(author)
+	content = normalizeText(content)
+
+	if !validSlug(slug) {
+		panic("ForkArticle: slug must be 1-160 chars of lowercase letters, digits and hyphens")
+	}
+	if _, exists := Articles[slug]; exists {
+		panic("ForkArticle: article slug already exists")
+	}
+	if !validReviewHash(sourceContentHash) {
+		panic("ForkArticle: sourceContentHash must be 64 lowercase hex characters")
+	}
+	source, exists := Articles[sourceSlug]
+	if !exists {
+		panic("ForkArticle: source article does not exist")
+	}
+	sourceFound := false
+	for _, rev := range source.Revisions {
+		if rev.ContentHash == sourceContentHash {
+			sourceFound = true
+			break
+		}
+	}
+	if !sourceFound {
+		panic("ForkArticle: source revision does not exist")
+	}
+	if title == "" || len(title) > maxTitleLength {
+		panic("ForkArticle: title is required and must be <= 200 chars")
+	}
+	if len(summary) > maxSummaryLength {
+		panic("ForkArticle: summary must be <= 1000 chars")
+	}
+	if author == "" || len(author) > maxAuthorLength {
+		panic("ForkArticle: author is required and must be <= 120 chars")
+	}
+	if content == "" || len(content) > maxContentLength {
+		panic("ForkArticle: content is required and must be <= 200000 chars")
+	}
+
+	tags := normalizeList(splitListArg(tagsArg))
+	references := normalizeList(splitListArg(referencesArg))
+	newHash := ContentHash(title, summary, topic, content, tags, references)
+
+	article := Article{
+		Slug:            slug,
+		Author:          author,
+		Editors:         []string{},
+		CurrentRevision: 1,
+		Revisions: []Revision{{
+			Number:              1,
+			Author:              author,
+			Title:               title,
+			Summary:             summary,
+			Topic:               topic,
+			Tags:                tags,
+			Content:             content,
+			References:          references,
+			ContentHash:         newHash,
+			PreviousContentHash: "",
+		}},
+	}
+	Articles[slug] = article
+	ForkOrigins[slug] = ForkOrigin{SourceSlug: sourceSlug, SourceContentHash: sourceContentHash}
 	return newHash
 }
 

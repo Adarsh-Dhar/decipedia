@@ -57,15 +57,17 @@ const REVIEW_SELECT = `
 export async function insertProposal(db, proposal) {
   const result = await db.query(
     `insert into content.edit_proposals
-       (article_id, base_revision_id, proposer_id, origin, title, summary, topic,
-        tags, content, reference_urls, rationale, content_hash)
-     values ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       (article_id, base_revision_id, proposer_id, origin, source_article_id, source_revision_id,
+        title, summary, topic, tags, content, reference_urls, rationale, content_hash)
+     values ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6::uuid, $7, $8, $9, $10, $11, $12, $13, $14)
      returning id`,
     [
       proposal.articleId,
       proposal.baseRevisionId,
       proposal.proposerId,
       proposal.origin || 'human',
+      proposal.sourceArticleId || null,
+      proposal.sourceRevisionId || null,
       proposal.title,
       proposal.summary || '',
       proposal.topic,
@@ -164,6 +166,41 @@ export async function getProposalReview(db, proposalId, reviewerId) {
     [proposalId, reviewerId],
   )
   return result.rows[0] || null
+}
+
+export async function insertProposalContributor(db, { proposalId, contributorId, role = 'collaborator' }) {
+  await db.query(
+    `insert into content.proposal_contributors (proposal_id, contributor_id, role)
+     values ($1::uuid, $2::uuid, $3)
+     on conflict (proposal_id, contributor_id) do nothing`,
+    [proposalId, contributorId, role],
+  )
+}
+
+// Wallet addresses of everyone credited on a proposal, sorted for the review
+// commitment. Used when computing the on-chain review hash.
+export async function listProposalContributorAddresses(db, proposalId) {
+  const result = await db.query(
+    `select distinct lower(c.owner_address) as address
+       from content.proposal_contributors pc
+       join content.contributors c on c.id = pc.contributor_id
+      where pc.proposal_id = $1::uuid and c.owner_address is not null
+      order by 1`,
+    [proposalId],
+  )
+  return result.rows.map((row) => row.address)
+}
+
+// Contributor ids credited on a proposal (proposer + collaborators).
+export async function listProposalContributorIds(db, proposalId) {
+  const result = await db.query(
+    `select contributor_id as "contributorId", role
+       from content.proposal_contributors
+      where proposal_id = $1::uuid
+      order by created_at asc`,
+    [proposalId],
+  )
+  return result.rows
 }
 
 export async function listProposalReviews(db, proposalIds) {

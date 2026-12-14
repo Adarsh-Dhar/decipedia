@@ -97,11 +97,13 @@ function toBookmark(row) {
   }
 }
 
-export async function listAccountBookmarks(db, ownerAddress) {
+export async function listAccountBookmarks(db, ownerAddress, { collectionId = null } = {}) {
   const result = await db.query(
     `${BOOKMARK_SELECT}
-      where b.owner_address = $1 order by b.created_at desc`,
-    [ownerAddress],
+      where b.owner_address = $1
+        and ($2::uuid is null or b.collection_id = $2::uuid)
+      order by b.created_at desc`,
+    [ownerAddress, collectionId],
   )
   return result.rows.map(toBookmark)
 }

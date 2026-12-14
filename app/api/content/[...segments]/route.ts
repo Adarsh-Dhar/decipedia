@@ -25,6 +25,8 @@ const listQuerySchema = z.object({
   mode: z.enum(['lexical', 'semantic']).optional(),
   article: z.string().max(160).optional(),
   depth: z.coerce.number().int().min(1).max(3).optional(),
+  from: z.coerce.number().int().positive().optional(),
+  to: z.coerce.number().int().positive().optional(),
 })
 
 function queryParams(request: NextRequest) {
@@ -82,6 +84,10 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
     } else if (segments[0] === 'articles' && segments[2] === 'revisions' && segments[3] === 'compare' && segments.length === 4) {
       if (!query.fromRevisionId || !query.toRevisionId) throw new ApiClientError('Both revision IDs are required.', 400)
       result = await publicApi.revisions.compare(segments[1], query.fromRevisionId, query.toRevisionId, signal)
+    } else if (segments[0] === 'articles' && segments[2] === 'revisions' && segments[4] === 'certificate' && segments.length === 5) {
+      result = await publicApi.certificates.forRevision(segments[1], segments[3], signal)
+    } else if (segments[0] === 'certificates' && segments.length === 2) {
+      result = await publicApi.certificates.get(segments[1], signal)
     } else if (segments[0] === 'articles' && segments[2] === 'revisions' && segments.length === 4) {
       result = await publicApi.revisions.get(segments[1], segments[3], signal)
     } else if (segments[0] === 'articles' && segments[2] === 'sources' && segments[3] === 'history' && segments.length === 4) {
@@ -92,6 +98,30 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
       result = await publicApi.articles.provenance(segments[1], signal)
     } else if (segments[0] === 'shared' && segments[1] === 'bookmark-collections' && segments.length === 3) {
       result = await publicApi.shared.bookmarkCollection(segments[2], signal)
+    } else if (segments[0] === 'articles' && segments[2] === 'export' && segments.length === 3) {
+      const format = request.nextUrl.searchParams.get('format') || 'json'
+      if (!['json', 'md', 'html', 'pdf'].includes(format)) throw new ApiClientError('format must be one of: json, md, html, pdf.', 400)
+      const baseUrl = process.env.BACKEND_API_URL
+      if (!baseUrl) throw new ApiClientError('API mode requires BACKEND_API_URL.', 503)
+      const upstreamUrl = new URL(`v1/articles/${encodeURIComponent(segments[1])}/export`, baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`)
+      upstreamUrl.searchParams.set('format', format)
+      const upstream = await fetch(upstreamUrl, { cache: 'no-store' })
+      if (!upstream.ok) {
+        const payload = await upstream.json().catch(() => null) as { error?: { message?: string } } | null
+        throw new ApiClientError(payload?.error?.message || `The export failed (${upstream.status}).`, upstream.status)
+      }
+      return new NextResponse(upstream.body, {
+        status: 200,
+        headers: {
+          'Content-Type': upstream.headers.get('content-type') || 'application/octet-stream',
+          'Content-Disposition': upstream.headers.get('content-disposition') || `attachment; filename="article-${segments[1]}.${format}"`,
+          'Cache-Control': 'private, no-store',
+        },
+      })
+    } else if (segments[0] === 'articles' && segments[2] === 'fork-source' && segments.length === 3) {
+      result = await publicApi.articles.forkSource(segments[1], signal)
+    } else if (segments[0] === 'articles' && segments[2] === 'forks' && segments.length === 3) {
+      result = await publicApi.articles.forks(segments[1], signal)
     } else if (segments[0] === 'articles' && ['reviews', 'discussions', 'relations', 'proposals', 'disputes'].includes(segments[2]) && segments.length === 3) {
       const slug = segments[1]
       if (segments[2] === 'reviews') result = await publicApi.articles.reviews(slug, signal)
@@ -135,12 +165,35 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
     } else if (segments[0] === 'me' && segments[1] === 'bookmarks' && segments.length === 2) {
       result = await auth.me.bookmarks(signal)
     } else if (segments[0] === 'me' && segments[1] === 'bookmarks' && segments[2] === 'export' && segments.length === 3) {
-      // JSON export only through the web proxy; the backend also serves
-      // ?format=md for direct API consumers.
-      if (request.nextUrl.searchParams.get('format') === 'md') {
-        throw new ApiClientError('Markdown export is not available through the web app.', 400)
+      const format = request.nextUrl.searchParams.get('format') || 'json'
+      const collectionId = request.nextUrl.searchParams.get('collectionId') || ''
+      if (!['json', 'md', 'html', 'pdf'].includes(format)) throw new ApiClientError('format must be one of: json, md, html, pdf.', 400)
+      if (format !== 'json') {
+        // Raw export passthrough: stream the backend's file response.
+        const baseUrl = process.env.BACKEND_API_URL
+        if (!baseUrl) throw new ApiClientError('API mode requires BACKEND_API_URL.', 503)
+        const token = await walletApiAuth(request).getAccessToken()
+        const upstreamUrl = new URL('v1/me/bookmarks/export', baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`)
+        upstreamUrl.searchParams.set('format', format)
+        if (collectionId) upstreamUrl.searchParams.set('collectionId', collectionId)
+        const upstream = await fetch(upstreamUrl, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' })
+        if (!upstream.ok) {
+          const payload = await upstream.json().catch(() => null) as { error?: { message?: string } } | null
+          throw new ApiClientError(payload?.error?.message || `The export failed (${upstream.status}).`, upstream.status)
+        }
+        const extension = { md: 'md', html: 'html', pdf: 'pdf' }[format] || 'json'
+        return new NextResponse(upstream.body, {
+          status: 200,
+          headers: {
+            'Content-Type': upstream.headers.get('content-type') || 'application/octet-stream',
+            'Content-Disposition': `attachment; filename="decipedia-saved-articles.${extension}"`,
+            'Cache-Control': 'private, no-store',
+          },
+        })
       }
-      result = await auth.me.exportBookmarks(signal)
+      result = await auth.me.exportBookmarks({ collectionId: collectionId || undefined, signal })
+    } else if (segments[0] === 'me' && segments[1] === 'api-keys' && segments.length === 2) {
+      result = await auth.me.apiKeys(signal)
     } else if (segments[0] === 'me' && segments[1] === 'bookmark-collections' && segments.length === 2) {
       result = await auth.me.bookmarkCollections(signal)
     } else if (segments[0] === 'me' && segments[1] === 'followed-topics' && segments.length === 2) {
@@ -155,6 +208,14 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
       result = await auth.me.proposalReviews(signal)
     } else if (segments[0] === 'me' && segments[1] === 'disputes' && segments.length === 2) {
       result = await auth.me.disputes(signal)
+    } else if (segments[0] === 'me' && segments[1] === 'collaborations' && segments.length === 2) {
+      result = await auth.me.collaborations(signal)
+    } else if (segments[0] === 'me' && segments[1] === 'collaborations' && segments.length === 3) {
+      result = await auth.me.collaboration(segments[2], signal)
+    } else if (segments[0] === 'me' && segments[1] === 'collaborations' && segments[3] === 'snapshots' && segments.length === 4) {
+      result = query.from !== undefined && query.to !== undefined
+        ? await auth.me.compareCollaborationSnapshots(segments[2], query.from, query.to, signal)
+        : await auth.me.collaborationSnapshots(segments[2], signal)
     } else if (segments[0] === 'me' && segments[1] === 'moderation' && segments[2] === 'reports' && segments.length === 3) {
       result = await auth.me.moderationReports({ status: query.status, limit: query.limit }, signal)
     } else if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'relations' && segments.length === 4) {
@@ -286,6 +347,22 @@ const retractionCreateSchema = z.object({
   reason: z.string().trim().min(1).max(2000),
   revisionId: z.string().max(64).optional(),
 }).strict()
+const collaborationSaveSchema = z.object({
+  version: z.number().int().positive(),
+  title: z.string().trim().min(1).max(160),
+  summary: z.string().max(320).optional(),
+  topic: z.string().trim().min(1).max(120),
+  tags: z.array(z.string().trim().min(1).max(80)).max(30).optional(),
+  content: z.string().min(1).max(200_000),
+  referenceUrls: z.array(z.string().trim().min(1).max(500)).max(30).optional(),
+}).strict()
+const collaborationInviteSchema = z.object({
+  username: z.string().trim().min(1).max(80).optional(),
+  contributorId: z.string().uuid().optional(),
+}).strict().refine((value) => value.username || value.contributorId, { message: 'username or contributorId is required.' })
+const collaborationSubmitSchema = z.object({
+  rationale: z.string().trim().max(2000).optional(),
+}).strict()
 
 export async function PATCH(request: NextRequest, context: { params: Promise<{ segments: string[] }> }) {
   try {
@@ -302,6 +379,12 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ s
       const parsed = profileUpdateSchema.safeParse(await requestJson(request))
       if (!parsed.success) return apiError(new ApiClientError('The profile update is invalid.', 400))
       const result = await auth.me.updateProfile(parsed.data, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'collaborations' && segments.length === 3) {
+      const parsed = collaborationSaveSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The workspace save is invalid.', 400))
+      const result = await auth.me.saveCollaboration(segments[2], parsed.data, request.signal)
       return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
     }
     if (segments[0] === 'me' && segments[1] === 'relations' && segments.length === 3) {
@@ -333,6 +416,11 @@ export async function POST(request: NextRequest, context: { params: Promise<{ se
     assertSameOriginMutation(request)
     const { segments } = await context.params
     const auth = authenticatedApi(request)
+    if (segments[0] === 'certificates' && segments[1] === 'verify' && segments.length === 2) {
+      const body = await requestJson(request) as { certificate?: unknown } | null
+      const result = await publicApi.certificates.verify(body?.certificate ?? body, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
     if (segments[0] === 'publications' && segments[1] === 'prepare' && segments.length === 2) {
       const input = preparePublicationRequestSchema.safeParse(await requestJson(request))
       if (!input.success) return apiError(new ApiClientError('The publication details are invalid.', 400))
@@ -344,6 +432,16 @@ export async function POST(request: NextRequest, context: { params: Promise<{ se
       if (!input.success) return apiError(new ApiClientError('The submitted transaction details are invalid.', 400))
       const result = await auth.publications.submit(segments[1], input.data, request.signal)
       return NextResponse.json(result, { status: 200, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'api-keys' && segments.length === 2) {
+      const body = await requestJson(request) as { name?: string; scopes?: string[]; rateLimitPerMinute?: number; expiresAt?: string } | null
+      const result = await auth.me.createApiKey({
+        name: typeof body?.name === 'string' ? body.name : '',
+        scopes: Array.isArray(body?.scopes) ? body.scopes.filter((s): s is string => typeof s === 'string') : undefined,
+        rateLimitPerMinute: typeof body?.rateLimitPerMinute === 'number' ? body.rateLimitPerMinute : undefined,
+        expiresAt: typeof body?.expiresAt === 'string' ? body.expiresAt : undefined,
+      }, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
     }
     if (segments[0] === 'me' && segments[1] === 'contributor-link' && segments.length === 2) {
       const input = contributorLinkSchema.safeParse(await requestJson(request))
@@ -392,6 +490,33 @@ export async function POST(request: NextRequest, context: { params: Promise<{ se
       if (!parsed.success) return apiError(new ApiClientError('The relationship proposal is invalid.', 400))
       const result = await auth.me.proposeRelation(segments[2], parsed.data, request.signal)
       return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'collaborations' && segments.length === 4) {
+      const result = await auth.me.createCollaboration(segments[2], request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'collaborations' && segments.length === 4) {
+      const action = segments[3]
+      if (action === 'invitations') {
+        const parsed = collaborationInviteSchema.safeParse(await requestJson(request))
+        if (!parsed.success) return apiError(new ApiClientError('The invitation is invalid.', 400))
+        const result = await auth.me.inviteCollaborator(segments[2], parsed.data, request.signal)
+        return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+      }
+      if (action === 'join') {
+        const result = await auth.me.joinCollaboration(segments[2], request.signal)
+        return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+      }
+      if (action === 'submit') {
+        const parsed = collaborationSubmitSchema.safeParse(await requestJson(request))
+        if (!parsed.success) return apiError(new ApiClientError('The submission is invalid.', 400))
+        const result = await auth.me.submitCollaboration(segments[2], parsed.data, request.signal)
+        return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+      }
+      if (action === 'close') {
+        const result = await auth.me.closeCollaboration(segments[2], request.signal)
+        return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+      }
     }
     if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'proposals' && segments.length === 4) {
       const parsed = proposalCreateSchema.safeParse(await requestJson(request))
@@ -523,6 +648,14 @@ export async function DELETE(request: NextRequest, context: { params: Promise<{ 
     }
     if (segments[0] === 'me' && segments[1] === 'discussions' && segments.length === 3) {
       const result = await auth.me.deleteDiscussion(segments[2], request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'api-keys' && segments.length === 3) {
+      const result = await auth.me.revokeApiKey(segments[2], request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'collaborations' && segments[3] === 'members' && segments.length === 5) {
+      const result = await auth.me.removeCollaborator(segments[2], segments[4], request.signal)
       return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
     }
     return apiError(new ApiClientError('The requested content resource does not exist.', 404))

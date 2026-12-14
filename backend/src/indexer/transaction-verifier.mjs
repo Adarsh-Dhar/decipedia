@@ -139,10 +139,12 @@ export function verifyPublicationTransaction({ tx, intent, renderedState, realmP
 
   // The prepared intent decides which realm function must have been called;
   // a transaction for a different function never satisfies it.
-  const reviewed = intent.snapshot?.functionName === 'PublishReviewedRevision'
+  const functionName = intent.snapshot?.functionName
+  const reviewed = functionName === 'PublishReviewedRevision'
+  const forked = functionName === 'ForkArticle'
   const call = findPublishArticleCall(tx, {
     realmPath: intent.realmPath || realmPath,
-    functionName: reviewed ? 'PublishReviewedRevision' : 'PublishArticle',
+    functionName: forked ? 'ForkArticle' : reviewed ? 'PublishReviewedRevision' : 'PublishArticle',
   })
   if (!call) return { status: 'failed', reason: 'WRONG_TRANSACTION' }
   if (normalizeAddress(call.caller) !== normalizeAddress(intent.expectedWalletAddress)) {
@@ -156,6 +158,14 @@ export function verifyPublicationTransaction({ tx, intent, renderedState, realmP
     // args: slug,title,summary,topic,tags,references,content,proposer,reviewHash
     if (!expectedProposer || !expectedReviewHash) return { status: 'failed', reason: 'ARGUMENTS_MISMATCH' }
     if (normalizeAddress(callArgs[7]) !== expectedProposer || callArgs[8] !== expectedReviewHash) {
+      return { status: 'failed', reason: 'ARGUMENTS_MISMATCH' }
+    }
+  }
+  const forkOf = intent.snapshot?.forkOf || null
+  if (forked) {
+    // args: slug,sourceSlug,sourceContentHash,title,summary,topic,tags,references,content
+    if (!forkOf?.sourceSlug || !forkOf?.sourceContentHash) return { status: 'failed', reason: 'ARGUMENTS_MISMATCH' }
+    if (callArgs[1] !== forkOf.sourceSlug || callArgs[2] !== forkOf.sourceContentHash) {
       return { status: 'failed', reason: 'ARGUMENTS_MISMATCH' }
     }
   }
@@ -184,6 +194,16 @@ export function verifyPublicationTransaction({ tx, intent, renderedState, realmP
   if (!revision) return { status: 'pending' }
   if (normalizeAddress(revision.author) !== expectedWallet) {
     return { status: 'failed', reason: 'AUTHOR_MISMATCH' }
+  }
+  if (forked) {
+    // The realm must carry the same immutable fork origin that was prepared:
+    // a fork relationship is only real if Gno state records it.
+    const realmForkOf = article.forkOf && typeof article.forkOf === 'object' ? article.forkOf : null
+    if (!realmForkOf
+      || realmForkOf.sourceSlug !== forkOf.sourceSlug
+      || realmForkOf.sourceContentHash !== forkOf.sourceContentHash) {
+      return { status: 'failed', reason: 'FORK_ORIGIN_MISMATCH' }
+    }
   }
   if (intent.expectedRevisionNumber != null && Number(revision.number) !== Number(intent.expectedRevisionNumber)) {
     return { status: 'failed', reason: 'REVISION_MISMATCH' }

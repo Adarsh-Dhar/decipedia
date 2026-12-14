@@ -55,16 +55,33 @@ export const articleSummarySchema = z.object({
   contentHash: nullableString,
 }).strict()
 
+export const forkOriginSchema = z.object({
+  sourceArticleId: z.string(),
+  sourceSlug: z.string(),
+  sourceRevisionId: z.string(),
+  sourceRevisionNumber: z.number().int().positive().nullable().optional(),
+  sourceContentHash: z.string(),
+  forkedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  forkedBy: z.object({ username: z.string(), name: z.string() }).strict().nullable().optional(),
+}).strict()
 export const articleSchema = z.object({
   ...articleSummarySchema.shape,
   createdAt: z.string().datetime({ offset: true }).nullable().optional(),
   content: z.string(),
   references: z.array(referenceValue),
   transactionHash: nullableString,
+  fork: forkOriginSchema.nullable().optional(),
 }).strict()
 
 export const articlePageSchema = z.object({ items: z.array(articleSummarySchema), ...pageFields }).strict()
 export const articleDetailSchema = z.object({ article: articleSchema }).strict()
+export const articleForkSchema = z.object({
+  article: articleSummarySchema,
+  forkedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  forkedBy: z.object({ username: z.string(), name: z.string() }).strict().nullable().optional(),
+}).strict()
+export const articleForksResponseSchema = z.object({ items: z.array(articleForkSchema) }).strict()
+export const articleForkSourceResponseSchema = z.object({ source: forkOriginSchema.nullable() }).strict()
 
 export const topicSchema = z.object({
   slug: z.string(),
@@ -110,7 +127,7 @@ export const contributorDetailSchema = z.object({ contributor: contributorSchema
 export const contributorLinkResponseSchema = z.object({ contributor: contributorSchema }).strict()
 
 export const searchHitSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('article'), article: articleSummarySchema, similarity: z.number().min(0).max(1).optional() }).strict(),
+  z.object({ type: z.literal('article'), article: articleSummarySchema, similarity: z.number().min(0).max(1).optional(), score: z.number().min(0).max(1).optional() }).strict(),
   z.object({ type: z.literal('topic'), topic: topicSchema }).strict(),
   z.object({ type: z.literal('contributor'), contributor: contributorSchema }).strict(),
 ])
@@ -276,6 +293,61 @@ export const articleProvenanceSchema = z.looseObject({
   chain: z.object({ intact: z.boolean(), firstBreakAtRevision: z.number().int().nullable() }).strict(),
   revisions: z.array(z.looseObject({})),
 })
+
+// --- Attribution certificates ----------------------------------------------
+
+export const attributionCertificateSchema = z.looseObject({
+  schema: z.literal('decipedia-attribution-v1'),
+  certificateId: z.string(),
+  article: z.looseObject({ slug: z.string(), title: z.string() }),
+  revision: z.looseObject({
+    id: z.string(),
+    number: z.number().int(),
+    contentHash: z.string(),
+    transactionHash: nullableString,
+  }),
+  attributions: z.array(z.looseObject({
+    role: z.string(),
+    username: z.string(),
+    evidence: z.string().optional(),
+  })),
+  provenance: z.looseObject({
+    chainId: nullableString,
+    realmPath: nullableString,
+    transactionHash: nullableString,
+    reviewHash: nullableString,
+  }),
+  issuedAt: z.string(),
+  signature: z.looseObject({
+    algorithm: z.string(),
+    keyId: z.string(),
+    value: z.string(),
+  }),
+})
+export const certificateResponseSchema = z.object({ certificate: attributionCertificateSchema }).strict()
+export const certificateVerifyResponseSchema = z.object({
+  valid: z.boolean(),
+  checks: z.record(z.string(), z.union([z.boolean(), z.null()])),
+}).strict()
+
+// --- Developer API keys -----------------------------------------------------
+
+export const apiKeyStatusSchema = z.enum(['active', 'revoked', 'expired'])
+export const apiKeySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  keyPrefix: z.string(),
+  scopes: z.array(z.string()),
+  rateLimitPerMinute: z.number().int().positive(),
+  expiresAt: nullableString,
+  createdAt: nullableString,
+  lastUsedAt: nullableString,
+  revokedAt: nullableString,
+  status: apiKeyStatusSchema,
+}).strict()
+export const apiKeyListResponseSchema = z.object({ items: z.array(apiKeySchema) }).strict()
+export const apiKeyCreateResponseSchema = z.object({ apiKey: apiKeySchema, key: z.string() }).strict()
+export const apiKeyRevokeResponseSchema = z.object({ id: z.string(), revoked: z.literal(true) }).strict()
 export const preferencesSchema = z.object({
   theme: z.enum(['light', 'dark', 'system']),
   notifyArticleUpdates: z.boolean().optional(),
@@ -466,9 +538,11 @@ export const articleWriteInputSchema = z.object({
   references: z.array(referenceValue),
 }).strict()
 export const preparePublicationRequestSchema = z.object({
-  kind: z.enum(['article-create', 'article-revision']),
+  kind: z.enum(['article-create', 'article-revision', 'article-fork']),
   walletAddress: z.string().trim().min(3).max(160),
   articleSlug: z.string().optional(),
+  sourceSlug: z.string().optional(),
+  sourceRevisionId: z.string().optional(),
   article: articleWriteInputSchema,
   revisionSummary: z.string().max(500).optional(),
   idempotencyKey: z.string().min(8).max(160),
@@ -476,6 +550,8 @@ export const preparePublicationRequestSchema = z.object({
   if (value.kind === 'article-revision' && !value.articleSlug) context.addIssue({ code: 'custom', path: ['articleSlug'], message: 'Required for article revisions.' })
   if (value.kind === 'article-revision' && !value.revisionSummary) context.addIssue({ code: 'custom', path: ['revisionSummary'], message: 'Required for article revisions.' })
   if (value.kind === 'article-create' && value.articleSlug) context.addIssue({ code: 'custom', path: ['articleSlug'], message: 'Not allowed for article creation.' })
+  if (value.kind === 'article-fork' && !value.sourceSlug) context.addIssue({ code: 'custom', path: ['sourceSlug'], message: 'Required for article forks.' })
+  if (value.kind !== 'article-fork' && (value.sourceSlug || value.sourceRevisionId)) context.addIssue({ code: 'custom', path: ['sourceSlug'], message: 'Only allowed for article forks.' })
 })
 export const preparedPublicationSchema = z.object({
   publicationId: z.string(),
@@ -486,7 +562,7 @@ export const preparedPublicationSchema = z.object({
     chainId: z.string().min(1),
     rpcUrl: httpUrl,
     realmPath: z.string().min(1),
-    functionName: z.enum(['PublishArticle', 'PublishReviewedRevision']),
+    functionName: z.enum(['PublishArticle', 'PublishReviewedRevision', 'ForkArticle']),
     args: z.array(z.string()),
     memo: z.string(),
   }).strict(),
@@ -533,6 +609,8 @@ export const editProposalSchema = z.object({
   proposerId: z.string(),
   proposer: z.object({ username: z.string(), name: z.string() }).strict().nullable(),
   origin: z.enum(['human', 'ai']),
+  sourceArticleId: nullableString,
+  sourceRevisionId: nullableString,
   title: z.string(),
   summary: z.string(),
   topic: z.string(),
@@ -567,6 +645,68 @@ export const articleProposalsResponseSchema = z.object({
 }).strict()
 export const proposalListResponseSchema = z.object({ items: z.array(editProposalSchema) }).strict()
 export const proposalResponseSchema = z.object({ proposal: editProposalSchema }).strict()
+
+// --- Collaborative workspaces ----------------------------------------------
+
+export const collaborationRoleSchema = z.enum(['owner', 'editor'])
+export const collaborationMemberStatusSchema = z.enum(['invited', 'accepted', 'removed'])
+export const collaborationStatusSchema = z.enum(['active', 'submitted', 'closed'])
+export const contributorRefSchema = z.object({ username: z.string(), name: z.string(), address: z.string().nullable().optional() }).strict().nullable()
+export const collaborationMemberSchema = z.object({
+  contributorId: z.string(),
+  contributor: contributorRefSchema,
+  role: collaborationRoleSchema,
+  status: collaborationMemberStatusSchema,
+  joinedAt: nullableString,
+  createdAt: nullableString,
+}).strict()
+export const collaborationWorkspaceSchema = z.object({
+  id: z.string(),
+  articleId: z.string(),
+  articleSlug: z.string(),
+  baseRevisionId: z.string(),
+  baseRevisionNumber: z.number().int().positive().nullable(),
+  ownerId: z.string(),
+  owner: contributorRefSchema,
+  title: z.string(),
+  summary: z.string(),
+  topic: z.string(),
+  tags: z.array(z.string()),
+  content: z.string(),
+  referenceUrls: z.array(z.string()),
+  version: z.number().int().positive(),
+  status: collaborationStatusSchema,
+  proposalId: nullableString,
+  members: z.array(collaborationMemberSchema),
+  createdAt: nullableString,
+  updatedAt: nullableString,
+}).strict()
+export const collaborationWorkspaceResponseSchema = z.object({ workspace: collaborationWorkspaceSchema }).strict()
+export const collaborationListResponseSchema = z.object({ items: z.array(collaborationWorkspaceSchema) }).strict()
+export const collaborationMemberResponseSchema = z.object({ member: collaborationMemberSchema }).strict()
+export const collaborationSnapshotSchema = z.object({
+  id: z.string(),
+  workspaceId: z.string(),
+  version: z.number().int().positive(),
+  editorId: nullableString,
+  editor: contributorRefSchema,
+  title: nullableString,
+  summary: nullableString,
+  topic: nullableString,
+  tags: z.array(z.string()),
+  content: nullableString,
+  referenceUrls: z.array(z.string()),
+  createdAt: nullableString,
+}).strict()
+export const collaborationSnapshotsResponseSchema = z.object({ items: z.array(collaborationSnapshotSchema) }).strict()
+export const collaborationCompareResponseSchema = z.object({
+  before: collaborationSnapshotSchema,
+  after: collaborationSnapshotSchema,
+}).strict()
+export const collaborationSubmitResponseSchema = z.object({
+  workspace: collaborationWorkspaceSchema,
+  proposal: editProposalSchema,
+}).strict()
 
 // --- Disputes and retractions ----------------------------------------------
 
@@ -633,10 +773,20 @@ export type ApiDiscussion = z.infer<typeof discussionSchema>
 export type ApiModerationReport = z.infer<typeof moderationReportSchema>
 export type ApiArticleRelation = z.infer<typeof articleRelationSchema>
 export type ApiEditProposal = z.infer<typeof editProposalSchema>
+export type ApiCollaborationWorkspace = z.infer<typeof collaborationWorkspaceSchema>
+export type ApiCollaborationMember = z.infer<typeof collaborationMemberSchema>
+export type ApiCollaborationSnapshot = z.infer<typeof collaborationSnapshotSchema>
 export type ApiProposalReview = z.infer<typeof proposalReviewSchema>
 export type ApiArticleProposals = z.infer<typeof articleProposalsResponseSchema>
 export type ApiClaimDispute = z.infer<typeof claimDisputeSchema>
 export type ApiArticleRetraction = z.infer<typeof articleRetractionSchema>
 export type ApiArticleDisputes = z.infer<typeof articleDisputesResponseSchema>
 export type ApiKnowledgeGraph = z.infer<typeof knowledgeGraphSchema>
+export type ApiForkOrigin = z.infer<typeof forkOriginSchema>
+export type ApiArticleForks = z.infer<typeof articleForksResponseSchema>
+export type ApiArticleForkSource = z.infer<typeof articleForkSourceResponseSchema>
+export type ApiAttributionCertificate = z.infer<typeof attributionCertificateSchema>
+export type ApiCertificateVerifyResult = z.infer<typeof certificateVerifyResponseSchema>
+export type ApiKey = z.infer<typeof apiKeySchema>
+export type ApiKeyCreateResponse = z.infer<typeof apiKeyCreateResponseSchema>
 export type ApiPage<T> = { items: T[]; nextCursor?: string | null; total?: number | null }

@@ -22,6 +22,13 @@ import { getArticleBySlug } from '../repositories/article-repository.mjs'
 import { findTopicBySlugOrName } from '../repositories/topic-repository.mjs'
 import { listAccountBookmarkCollections as listCollectionsRepo } from '../repositories/account-repository.mjs'
 import { badRequest, conflict, notFound } from '../http.mjs'
+import { buildPdf } from '../pdf.mjs'
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+}
 
 const THEMES = new Set(['light', 'dark', 'system'])
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -190,21 +197,45 @@ export function createAccountService(db) {
       return { items: rows.map(toBookmarkItem) }
     },
 
-    // Exports the saved list as JSON or Markdown for offline reading.
-    async exportBookmarks(ownerAddress, format = 'json') {
-      const rows = await listAccountBookmarks(db, ownerAddress)
+    // Exports the saved list as JSON, Markdown, HTML or PDF. Optionally scoped
+    // to a single collection owned by the same wallet.
+    async exportBookmarks(ownerAddress, format = 'json', { collectionId = null } = {}) {
+      const fmt = String(format || 'json').toLowerCase()
+      if (!['json', 'md', 'html', 'pdf'].includes(fmt)) throw badRequest('format must be one of: json, md, html, pdf.')
+      if (collectionId) await requireOwnedCollection(db, ownerAddress, collectionId)
+      const rows = await listAccountBookmarks(db, ownerAddress, { collectionId })
       const items = rows.map(toBookmarkItem)
-      if (format === 'md') {
-        const lines = ['# Saved articles', '']
+      const exportedAt = new Date().toISOString()
+      const title = collectionId ? `Saved articles — collection` : 'Saved articles'
+
+      if (fmt === 'md') {
+        const lines = [`# ${title}`, '']
         for (const item of items) {
-          const title = item.article?.title || item.articleSlug
+          const itemTitle = item.article?.title || item.articleSlug
           const summary = item.article?.summary ? ` — ${item.article.summary}` : ''
           const progress = item.progress !== null ? ` (${item.progress}% read)` : ''
-          lines.push(`- [${title}](/articles/${item.articleSlug})${summary}${progress}`)
+          lines.push(`- [${itemTitle}](/articles/${item.articleSlug})${summary}${progress}`)
         }
-        return { format: 'md', content: `${lines.join('\n')}\n` }
+        return { format: 'md', contentType: 'text/markdown; charset=utf-8', content: `${lines.join('\n')}\n` }
       }
-      return { format: 'json', exportedAt: new Date().toISOString(), items }
+      if (fmt === 'html') {
+        const itemsHtml = items.map((item) => {
+          const itemTitle = item.article?.title || item.articleSlug
+          const summary = item.article?.summary ? `<br><small>${escapeHtml(item.article.summary)}</small>` : ''
+          return `<li><a href="/articles/${escapeHtml(item.articleSlug)}">${escapeHtml(itemTitle)}</a>${summary}</li>`
+        }).join('\n')
+        const content = `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head><body>\n<h1>${escapeHtml(title)}</h1>\n<p><small>Exported ${escapeHtml(exportedAt)} · Decipedia</small></p>\n<ul>\n${itemsHtml}\n</ul>\n</body></html>`
+        return { format: 'html', contentType: 'text/html; charset=utf-8', content }
+      }
+      if (fmt === 'pdf') {
+        const lines = [{ text: title, size: 16, gapBefore: 10 }, { text: `Exported ${exportedAt}`, size: 9 }, { text: '', gapBefore: 8 }]
+        for (const item of items) {
+          const itemTitle = item.article?.title || item.articleSlug
+          lines.push({ text: `• ${itemTitle} — /articles/${item.articleSlug}`, size: 10 })
+        }
+        return { format: 'pdf', contentType: 'application/pdf', content: buildPdf({ title: 'Decipedia Saved Articles', lines }) }
+      }
+      return { format: 'json', contentType: 'application/json; charset=utf-8', exportedAt, items }
     },
 
     async addBookmark(ownerAddress, input) {
