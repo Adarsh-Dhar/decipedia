@@ -4,7 +4,7 @@
       "username": "editorial-team",
       "name": "Decipedia Editorial",
       "bio": "Articles imported from the Decipedia editorial desk. These are reviewed publications, not yet anchored to the Gno network.",
-      "websiteUrl": "https://decipedia.example"
+      "websiteUrl": "https://github.com/Adarsh-Dhar/decipedia"
     }
   ],
   "topics": [
@@ -24,7 +24,7 @@
       "tags": ["Publishing", "Verification", "Overview"],
       "author": "editorial-team",
       "contentFile": "how-decipedia-publishes-knowledge.md",
-      "references": ["https://decipedia.example/about"],
+      "references": ["https://github.com/Adarsh-Dhar/decipedia#readme"],
       "revisionSummary": "Initial editorial publication"
     }
   ]

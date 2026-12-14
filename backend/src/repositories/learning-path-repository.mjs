@@ -2,6 +2,8 @@
 // managed by their author (a contributor); readers track per-article
 // completion in content.account_path_progress keyed by wallet owner address.
 
+import { badRequest, notFound } from '../http.mjs'
+
 const PATH_SELECT = `
   select
     p.id,
@@ -148,14 +150,33 @@ export async function deletePathItem(db, pathId, articleId) {
   return result.rows[0] || null
 }
 
-// Rewrites positions to match the given article order (1-based).
+// Rewrites positions to match the given article order (1-based). Must run
+// inside a transaction: positions are first shifted above the current maximum
+// so no intermediate state collides with the (path_id, position) primary key,
+// then the requested positions are assigned.
 export async function reorderPathItems(db, pathId, articleIds) {
+  if (new Set(articleIds).size !== articleIds.length) {
+    throw badRequest('articleIds must not contain duplicates.')
+  }
+  const max = await db.query(
+    `select coalesce(max(position), 0) as max from content.learning_path_items where path_id = $1::uuid`,
+    [pathId],
+  )
+  const offset = max.rows[0]?.max ?? 0
+  await db.query(
+    `update content.learning_path_items set position = position + $2
+      where path_id = $1::uuid`,
+    [pathId, offset],
+  )
   for (const [index, articleId] of articleIds.entries()) {
-    await db.query(
+    const updated = await db.query(
       `update content.learning_path_items set position = $3
         where path_id = $1::uuid and article_id = $2::uuid`,
       [pathId, articleId, index + 1],
     )
+    if (updated.rowCount === 0) {
+      throw notFound('Every articleId must belong to this learning path.')
+    }
   }
 }
 

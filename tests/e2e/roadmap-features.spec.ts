@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { isApiContentMode } from './helpers/mode'
-import { createCommunityFixture, e2eWallet, type CommunityFixture } from './helpers/session'
+import { createCommunityFixture, e2eBaseUrl, e2eWallet, type CommunityFixture } from './helpers/session'
 
 // End-to-end coverage for the roadmap workflows: subject communities,
 // learning paths and editorial governance. Sessions are real backend session
@@ -12,6 +12,12 @@ const STEWARD = e2eWallet('a')
 const MEMBER = e2eWallet('e')
 const VOTER = e2eWallet('c')
 const ARTICLE_SLUG = 'e2e-roadmap-article'
+const ARTICLE_SLUGS = [ARTICLE_SLUG, 'e2e-roadmap-article-two', 'e2e-roadmap-article-three']
+const ARTICLE_TITLES: Record<string, string> = {
+  [ARTICLE_SLUG]: 'E2E Roadmap Article',
+  'e2e-roadmap-article-two': 'E2E Roadmap Article Two',
+  'e2e-roadmap-article-three': 'E2E Roadmap Article Three',
+}
 const COMMUNITY_SLUG = 'e2e-roadmap-community'
 
 let fixture: CommunityFixture
@@ -48,34 +54,35 @@ async function seed(client: CommunityFixture['pool']) {
   await mkContributor('e2e-member', MEMBER)
   await mkContributor('e2e-voter', VOTER)
 
-  const existingArticle = await client.query(`select id, current_revision_id from content.articles where slug = $1`, [ARTICLE_SLUG])
-  let articleId: string
-  if (existingArticle.rows[0]) {
-    articleId = existingArticle.rows[0].id as string
-    if (!existingArticle.rows[0].current_revision_id) {
+  for (const slug of ARTICLE_SLUGS) {
+    const title = ARTICLE_TITLES[slug]
+    const existingArticle = await client.query(`select id, current_revision_id from content.articles where slug = $1`, [slug])
+    if (existingArticle.rows[0]) {
+      if (!existingArticle.rows[0].current_revision_id) {
+        const revision = await client.query(
+          `insert into content.article_revisions
+             (article_id, revision_number, author_id, title, summary, tags, content, reference_urls, revision_summary, verification_status)
+           select $1, coalesce(max(revision_number), 0) + 1, $2, $3, 'Seeded article for roadmap e2e.', '{}', '# E2E Roadmap Article\n\nBody.', '{}', 'seed', 'unverified'
+             from content.article_revisions where article_id = $1
+           returning id`,
+          [existingArticle.rows[0].id, stewardId, title],
+        )
+        await client.query(`update content.articles set current_revision_id = $1 where id = $2`, [revision.rows[0].id, existingArticle.rows[0].id])
+      }
+    } else {
+      const article = await client.query(
+        `insert into content.articles (slug, status) values ($1, 'published') returning id`, [slug],
+      )
+      const articleId = article.rows[0].id as string
       const revision = await client.query(
         `insert into content.article_revisions
            (article_id, revision_number, author_id, title, summary, tags, content, reference_urls, revision_summary, verification_status)
-         select $1, coalesce(max(revision_number), 0) + 1, $2, 'E2E Roadmap Article', 'Seeded article for roadmap e2e.', '{}', '# E2E Roadmap Article\n\nBody.', '{}', 'seed', 'unverified'
-           from content.article_revisions where article_id = $1
+         values ($1, 1, $2, $3, 'Seeded article for roadmap e2e.', '{}', '# E2E Roadmap Article\n\nBody.', '{}', 'seed', 'unverified')
          returning id`,
-        [articleId, stewardId],
+        [articleId, stewardId, title],
       )
       await client.query(`update content.articles set current_revision_id = $1 where id = $2`, [revision.rows[0].id, articleId])
     }
-  } else {
-    const article = await client.query(
-      `insert into content.articles (slug, status) values ($1, 'published') returning id`, [ARTICLE_SLUG],
-    )
-    articleId = article.rows[0].id as string
-    const revision = await client.query(
-      `insert into content.article_revisions
-         (article_id, revision_number, author_id, title, summary, tags, content, reference_urls, revision_summary, verification_status)
-       values ($1, 1, $2, 'E2E Roadmap Article', 'Seeded article for roadmap e2e.', '{}', '# E2E Roadmap Article\n\nBody.', '{}', 'seed', 'unverified')
-       returning id`,
-      [articleId, stewardId],
-    )
-    await client.query(`update content.articles set current_revision_id = $1 where id = $2`, [revision.rows[0].id, articleId])
   }
 }
 
@@ -153,20 +160,38 @@ test.describe('roadmap features', () => {
 
     await expect(authorPage.getByRole('button', { name: 'Manage' })).toBeVisible({ timeout: 15_000 })
     await authorPage.getByRole('button', { name: 'Manage' }).click()
-    await authorPage.getByPlaceholder('Article slug').fill(ARTICLE_SLUG)
-    await authorPage.getByRole('button', { name: 'Add step' }).click()
-    await expect(authorPage.getByText('E2E Roadmap Article').first()).toBeVisible({ timeout: 15_000 })
+    for (const slug of ARTICLE_SLUGS) {
+      await authorPage.getByPlaceholder('Article slug').fill(slug)
+      await authorPage.getByRole('button', { name: 'Add step' }).click()
+      await expect(authorPage.getByText(ARTICLE_TITLES[slug]).first()).toBeVisible({ timeout: 15_000 })
+    }
+
+    // Reorder the steps through the authenticated API: the UI exposes no
+    // reorder control, but PATCH /me/learning-paths/:slug/items does.
+    const reordered = [ARTICLE_SLUGS[2], ARTICLE_SLUGS[0], ARTICLE_SLUGS[1]]
+    const reorderResponse = await authorContext.request.patch(
+      `${e2eBaseUrl()}/api/content/me/learning-paths/e2e-roadmap-path/items`,
+      { data: { articleSlugs: reordered } },
+    )
+    expect(reorderResponse.ok()).toBeTruthy()
+    const reorderBody = await reorderResponse.json()
+    expect(reorderBody.path.items.map((item: { articleSlug: string }) => item.articleSlug)).toEqual(reordered)
+    await authorPage.reload()
+    await expect(authorPage.locator('.activity-row').first().getByText(ARTICLE_TITLES[ARTICLE_SLUGS[2]])).toBeVisible({ timeout: 15_000 })
+
     await authorPage.getByRole('button', { name: 'Save & publish' }).click()
     await expect(authorPage.getByText('PUBLISHED').first()).toBeVisible({ timeout: 15_000 })
     await authorContext.close()
 
-    // A reader opens the published path and marks the step complete.
+    // A reader opens the published path and marks every step complete.
     const readerContext = await browser.newContext()
     await fixture.login(readerContext, VOTER)
     const readerPage = await readerContext.newPage()
     await readerPage.goto('/learning-paths/e2e-roadmap-path')
-    await readerPage.getByRole('button', { name: 'Mark complete' }).click()
-    await expect(readerPage.getByRole('button', { name: 'Completed' })).toBeVisible({ timeout: 15_000 })
+    for (let i = 0; i < ARTICLE_SLUGS.length; i += 1) {
+      await readerPage.getByRole('button', { name: 'Mark complete' }).first().click()
+      await expect(readerPage.getByRole('button', { name: 'Completed' })).toHaveCount(i + 1, { timeout: 15_000 })
+    }
     await expect(readerPage.getByText('100% complete')).toBeVisible({ timeout: 15_000 })
     await readerContext.close()
   })

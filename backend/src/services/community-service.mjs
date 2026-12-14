@@ -88,7 +88,6 @@ function toMember(row) {
     role: row.role,
     joinedAt: iso(row.joinedAt),
     contributor: toContributorRef(row.username, row.name),
-    ownerAddress: row.ownerAddress || null,
   }
 }
 
@@ -243,10 +242,10 @@ export function createCommunityService(db) {
         : await getContributorByUsername(db, String(contributorRef))
       if (!target) throw notFound('The requested contributor does not exist.')
       if (target.id === community.createdById) throw badRequest('The community creator role cannot be changed.')
-      await requireRole(db, community, contributor.id, ['steward', 'member'])
+      await requireRole(db, community, contributor.id, ['steward'])
       const updated = await updateMemberRole(db, community.id, target.id, role)
       if (!updated) throw notFound('That contributor is not a member of this community.')
-      return { communityId: community.id, member: toMember({ ...updated, username: target.username, name: target.name, ownerAddress: target.ownerAddress }) }
+      return { communityId: community.id, member: toMember({ ...updated, username: target.username, name: target.name }) }
     },
 
     async removeMember(ownerAddress, slugOrId, contributorRef) {

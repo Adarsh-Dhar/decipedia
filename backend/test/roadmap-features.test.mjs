@@ -28,22 +28,41 @@ function fakeDb(seed = {}) {
   }
 
   const byId = (rows, id) => rows.find((row) => row.id === id) || null
+  let failOn = null
+
+  const snapshot = () => structuredClone(state)
+  const restore = (snap) => {
+    for (const key of Object.keys(state)) state[key] = snap[key]
+  }
+  const duplicateKey = () => Object.assign(new Error('duplicate key value violates unique constraint'), { code: '23505' })
 
   return {
     state,
-    async query(text, values = []) {
-      // contributors
-      if (text.includes('from content.contributors') && text.includes('owner_address')) {
-        const row = state.contributors.find((c) => String(c.ownerAddress).toLowerCase() === String(values[0]).toLowerCase())
-        return { rows: row ? [{ id: row.id, username: row.username, name: row.name, bio: null, walletAddress: row.ownerAddress, ownerAddress: row.ownerAddress }] : [] }
+    failWith(predicate) { failOn = predicate },
+    async withTransaction(callback) {
+      const snap = snapshot()
+      try {
+        return await callback(this)
+      } catch (error) {
+        restore(snap)
+        throw error
       }
-      if (text.includes('from content.contributors') && text.includes('lower(username)')) {
+    },
+    async query(text, values = []) {
+      if (failOn && failOn(text, values)) throw new Error('injected query failure')
+      // contributors — check the specific lookups first: CONTRIBUTOR_SELECT
+      // also selects owner_address, so the generic branch must come last.
+      if (text.includes('from content.contributors') && text.includes('lower(c.username)')) {
         const row = state.contributors.find((c) => c.username === values[0])
         return { rows: row ? [row] : [] }
       }
       if (text.includes('from content.contributors') && text.includes('c.id = $1')) {
         const row = state.contributors.find((c) => c.id === values[0])
         return { rows: row ? [row] : [] }
+      }
+      if (text.includes('from content.contributors') && text.includes('owner_address')) {
+        const row = state.contributors.find((c) => String(c.ownerAddress).toLowerCase() === String(values[0]).toLowerCase())
+        return { rows: row ? [{ id: row.id, username: row.username, name: row.name, bio: null, walletAddress: row.ownerAddress, ownerAddress: row.ownerAddress }] : [] }
       }
       // topics
       if (text.includes('from content.topics')) return { rows: [] }
@@ -165,6 +184,10 @@ function fakeDb(seed = {}) {
         return { rows: [{ id: row.id }] }
       }
       if (text.includes('from content.learning_path_items')) {
+        if (text.includes('max(position)') && text.includes('as max')) {
+          const positions = state.pathItems.filter((i) => i.pathId === values[0]).map((i) => i.position)
+          return { rows: [{ max: positions.length ? Math.max(...positions) : 0 }] }
+        }
         if (text.includes('max(position)')) {
           const positions = state.pathItems.filter((i) => i.pathId === values[0]).map((i) => i.position)
           return { rows: [{ next: Math.max(0, ...positions) + 1 }] }
@@ -176,6 +199,7 @@ function fakeDb(seed = {}) {
         const [pathId, position, articleId, note] = values
         const existing = state.pathItems.find((i) => i.pathId === pathId && i.articleId === articleId)
         if (existing) { existing.note = note || ''; return { rows: [{ position: existing.position }] } }
+        if (state.pathItems.some((i) => i.pathId === pathId && i.position === position)) throw duplicateKey()
         state.pathItems.push({ pathId, position, articleId, note: note || '' })
         return { rows: [{ position }] }
       }
@@ -184,10 +208,18 @@ function fakeDb(seed = {}) {
         if (index < 0) return { rows: [] }
         return { rows: [{ articleId: state.pathItems.splice(index, 1)[0].articleId }] }
       }
+      if (text.includes('update content.learning_path_items set position = position +')) {
+        const offset = values[1]
+        for (const item of state.pathItems.filter((i) => i.pathId === values[0])) item.position += offset
+        return { rows: [], rowCount: state.pathItems.length }
+      }
       if (text.includes('update content.learning_path_items set position')) {
         const row = state.pathItems.find((i) => i.pathId === values[0] && i.articleId === values[1])
-        if (row) row.position = values[2]
-        return { rows: [] }
+        if (row) {
+          if (state.pathItems.some((i) => i !== row && i.pathId === row.pathId && i.position === values[2])) throw duplicateKey()
+          row.position = values[2]
+        }
+        return { rows: [], rowCount: row ? 1 : 0 }
       }
       // progress
       if (text.includes('insert into content.account_path_progress')) {
@@ -342,6 +374,66 @@ describe('community service', () => {
     const queueAfter = await service.reviewQueue(OWNER, community.slug)
     assert.equal(queueAfter.items.length, 0)
   })
+
+  it('restricts member role changes to stewards', async () => {
+    const db = fakeDb({
+      contributors: [
+        { id: 'c-owner', username: 'owner', name: 'Owner', ownerAddress: OWNER },
+        { id: 'c-other', username: 'other', name: 'Other', ownerAddress: OTHER_OWNER },
+        { id: 'c-third', username: 'third', name: 'Third', ownerAddress: 'g1third' },
+        { id: 'c-fourth', username: 'fourth', name: 'Fourth', ownerAddress: 'g1fourth' },
+      ],
+    })
+    const service = createCommunityService(db)
+    const { community } = await service.create(OWNER, { name: 'Roleplay' })
+    await service.join(OTHER_OWNER, community.slug)
+    await service.join('g1third', community.slug)
+    await service.join('g1fourth', community.slug)
+
+    // A regular member cannot promote themselves.
+    await assert.rejects(
+      () => service.setMemberRole(OTHER_OWNER, community.slug, 'other', 'steward'),
+      /stewards/,
+    )
+    // A regular member cannot promote or demote anyone else.
+    await assert.rejects(
+      () => service.setMemberRole(OTHER_OWNER, community.slug, 'third', 'steward'),
+      /stewards/,
+    )
+    await assert.rejects(
+      () => service.setMemberRole(OTHER_OWNER, community.slug, 'fourth', 'member'),
+      /stewards/,
+    )
+
+    // The creator (steward) promotes two members to steward.
+    await service.setMemberRole(OWNER, community.slug, 'third', 'steward')
+    await service.setMemberRole(OWNER, community.slug, 'fourth', 'steward')
+
+    // A steward can demote another steward.
+    const demoted = await service.setMemberRole('g1third', community.slug, 'fourth', 'member')
+    assert.equal(demoted.member.role, 'member')
+    const members = await service.members(community.slug)
+    assert.equal(members.items.find((m) => m.contributor.username === 'fourth').role, 'member')
+    assert.equal(members.items.find((m) => m.contributor.username === 'third').role, 'steward')
+  })
+
+  it('does not expose wallet addresses on public community endpoints', async () => {
+    const db = fakeDb()
+    const service = createCommunityService(db)
+    const { community } = await service.create(OWNER, { name: 'Private Members' })
+    await service.join(OTHER_OWNER, community.slug)
+
+    const detail = await service.getBySlug(community.slug)
+    const members = await service.members(community.slug)
+    for (const payload of [detail, members]) {
+      const serialized = JSON.stringify(payload)
+      assert.ok(!serialized.includes('ownerAddress'), 'response must not contain ownerAddress')
+      assert.ok(!serialized.includes(OWNER), 'response must not contain a wallet address')
+      assert.ok(!serialized.includes(OTHER_OWNER), 'response must not contain a wallet address')
+    }
+    assert.equal(detail.stewards.length, 1)
+    assert.equal(members.items.length, 2)
+  })
 })
 
 describe('learning path service', () => {
@@ -371,6 +463,92 @@ describe('learning path service', () => {
     assert.equal(withProgress.path.progress.completed, 1)
     const cleared = await service.markComplete(OTHER_OWNER, path.slug, 'test-article', { completed: false })
     assert.equal(cleared.path.progress.completed, 0)
+  })
+
+  it('reorders multiple articles without position collisions', async () => {
+    const db = fakeDb({
+      articles: [
+        { id: 'a-1', slug: 'article-one', title: 'One', summary: '', tags: [], status: 'published' },
+        { id: 'a-2', slug: 'article-two', title: 'Two', summary: '', tags: [], status: 'published' },
+        { id: 'a-3', slug: 'article-three', title: 'Three', summary: '', tags: [], status: 'published' },
+      ],
+    })
+    const service = createLearningPathService(db)
+    const { path } = await service.create(OWNER, { title: 'Ordered Path' })
+    for (const slug of ['article-one', 'article-two', 'article-three']) {
+      await service.addItem(OWNER, path.slug, { articleSlug: slug })
+    }
+
+    const before = await service.getBySlug(path.slug, { ownerAddress: OWNER })
+    assert.deepEqual(before.path.items.map((i) => i.articleSlug), ['article-one', 'article-two', 'article-three'])
+
+    // Swap the first two, then reverse the whole path.
+    await service.reorder(OWNER, path.slug, { articleSlugs: ['article-two', 'article-one', 'article-three'] })
+    let current = await service.getBySlug(path.slug, { ownerAddress: OWNER })
+    assert.deepEqual(current.path.items.map((i) => i.articleSlug), ['article-two', 'article-one', 'article-three'])
+    assert.deepEqual(current.path.items.map((i) => i.position), [1, 2, 3])
+
+    await service.reorder(OWNER, path.slug, { articleSlugs: ['article-three', 'article-one', 'article-two'] })
+    current = await service.getBySlug(path.slug, { ownerAddress: OWNER })
+    assert.deepEqual(current.path.items.map((i) => i.articleSlug), ['article-three', 'article-one', 'article-two'])
+    assert.deepEqual(current.path.items.map((i) => i.position), [1, 2, 3])
+  })
+
+  it('rejects duplicate and missing slugs when reordering', async () => {
+    const db = fakeDb({
+      articles: [
+        { id: 'a-1', slug: 'article-one', title: 'One', summary: '', tags: [], status: 'published' },
+        { id: 'a-2', slug: 'article-two', title: 'Two', summary: '', tags: [], status: 'published' },
+      ],
+    })
+    const service = createLearningPathService(db)
+    const { path } = await service.create(OWNER, { title: 'Guarded Path' })
+    await service.addItem(OWNER, path.slug, { articleSlug: 'article-one' })
+    await service.addItem(OWNER, path.slug, { articleSlug: 'article-two' })
+
+    await assert.rejects(
+      () => service.reorder(OWNER, path.slug, { articleSlugs: ['article-one', 'article-one'] }),
+      /duplicates/,
+    )
+    await assert.rejects(
+      () => service.reorder(OWNER, path.slug, { articleSlugs: ['article-one'] }),
+      /every article/,
+    )
+    await assert.rejects(
+      () => service.reorder(OWNER, path.slug, { articleSlugs: ['article-one', 'not-in-path'] }),
+      /not part of this learning path/,
+    )
+
+    const after = await service.getBySlug(path.slug, { ownerAddress: OWNER })
+    assert.deepEqual(after.path.items.map((i) => i.articleSlug), ['article-one', 'article-two'])
+  })
+
+  it('rolls back a failed reorder and keeps the original order', async () => {
+    const db = fakeDb({
+      articles: [
+        { id: 'a-1', slug: 'article-one', title: 'One', summary: '', tags: [], status: 'published' },
+        { id: 'a-2', slug: 'article-two', title: 'Two', summary: '', tags: [], status: 'published' },
+        { id: 'a-3', slug: 'article-three', title: 'Three', summary: '', tags: [], status: 'published' },
+      ],
+    })
+    const service = createLearningPathService(db)
+    const { path } = await service.create(OWNER, { title: 'Rollback Path' })
+    for (const slug of ['article-one', 'article-two', 'article-three']) {
+      await service.addItem(OWNER, path.slug, { articleSlug: slug })
+    }
+
+    // Fail the second per-item position update, mid-transaction.
+    let updates = 0
+    db.failWith((text) => text.includes('set position = $3') && ++updates === 2)
+    await assert.rejects(
+      () => service.reorder(OWNER, path.slug, { articleSlugs: ['article-three', 'article-two', 'article-one'] }),
+      /injected query failure/,
+    )
+    db.failWith(null)
+
+    const after = await service.getBySlug(path.slug, { ownerAddress: OWNER })
+    assert.deepEqual(after.path.items.map((i) => i.articleSlug), ['article-one', 'article-two', 'article-three'])
+    assert.deepEqual(after.path.items.map((i) => i.position), [1, 2, 3])
   })
 })
 
@@ -414,5 +592,38 @@ describe('governance service', () => {
     const closed = await service.close(proposal.id)
     assert.equal(closed.proposal.status, 'failed')
     assert.equal(closed.proposal.tally.quorumMet, false)
+  })
+
+  it('rejects votes after the deadline and enforces the pass threshold', async () => {
+    const db = fakeDb({
+      contributors: [
+        { id: 'c-owner', username: 'owner', name: 'Owner', ownerAddress: OWNER },
+        { id: 'c-other', username: 'other', name: 'Other', ownerAddress: OTHER_OWNER },
+        { id: 'c-third', username: 'third', name: 'Third', ownerAddress: 'g1third' },
+      ],
+    })
+    const service = createGovernanceService(db)
+    const closesAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
+
+    // Quorum met but support below the threshold fails the proposal.
+    const { proposal } = await service.create(OWNER, {
+      title: 'Contested rule', body: 'A rule that splits the community.',
+      closesAt, quorum: 2, passThreshold: 0.8,
+    })
+    await service.vote(OWNER, proposal.id, { choice: 'for' })
+    await service.vote(OTHER_OWNER, proposal.id, { choice: 'against' })
+    db.state.proposals[0].closesAt = new Date(Date.now() - 1000)
+
+    // Voting is closed once the deadline passes, even before close() runs.
+    await assert.rejects(
+      () => service.vote('g1third', proposal.id, { choice: 'for' }),
+      /voting period|no longer open/,
+    )
+
+    const closed = await service.close(proposal.id)
+    assert.equal(closed.closed, true)
+    assert.equal(closed.proposal.status, 'failed')
+    assert.equal(closed.proposal.tally.quorumMet, true)
+    assert.equal(closed.proposal.tally.decided, 2)
   })
 })

@@ -229,6 +229,9 @@ export function createLearningPathService(db) {
       if (!Array.isArray(articleSlugs) || articleSlugs.length === 0 || articleSlugs.length > 200) {
         throw badRequest('articleSlugs must be a non-empty array of at most 200 slugs.')
       }
+      if (new Set(articleSlugs.map((slug) => String(slug))).size !== articleSlugs.length) {
+        throw badRequest('articleSlugs must not contain duplicates.')
+      }
       const items = await listPathItems(db, path.id)
       const bySlug = new Map(items.map((item) => [item.articleSlug, item.articleId]))
       const orderedIds = []
@@ -240,7 +243,8 @@ export function createLearningPathService(db) {
       if (orderedIds.length !== items.length) {
         throw badRequest('articleSlugs must include every article in the path exactly once.')
       }
-      await reorderPathItems(db, path.id, orderedIds)
+      const run = typeof db.withTransaction === 'function' ? db.withTransaction.bind(db) : async (callback) => callback(db)
+      await run((client) => reorderPathItems(client, path.id, orderedIds))
       await updateLearningPath(db, path.id, {})
       return { path: await pathWithItems(await getLearningPathById(db, path.id), { ownerAddress }) }
     },

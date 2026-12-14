@@ -29,8 +29,7 @@ const MEMBER_SELECT = `
     m.role,
     m.joined_at as "joinedAt",
     c.username,
-    c.name,
-    c.owner_address as "ownerAddress"
+    c.name
   from content.community_members m
   join content.contributors c on c.id = m.contributor_id
 `

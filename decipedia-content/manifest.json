@@ -4,7 +4,7 @@
       "username": "editorial-team",
       "name": "Decipedia Editorial",
       "bio": "Articles imported from the Decipedia editorial desk. These are reviewed publications, not yet anchored to the Gno network.",
-      "websiteUrl": "https://decipedia.example"
+      "websiteUrl": "https://github.com/Adarsh-Dhar/decipedia"
     }
   ],
   "topics": [
@@ -36,7 +36,7 @@
       "tags": ["Publishing", "Verification", "Overview"],
       "author": "editorial-team",
       "contentFile": "articles/how-decipedia-publishes-knowledge.md",
-      "references": ["https://decipedia.example/about"],
+      "references": ["https://github.com/Adarsh-Dhar/decipedia#readme"],
       "revisionSummary": "Initial editorial publication"
     },
     {
@@ -47,7 +47,7 @@
       "tags": ["Revisions", "Content Hash", "Indexing"],
       "author": "editorial-team",
       "contentFile": "articles/article-revisions-and-content-hashes.md",
-      "references": ["https://decipedia.example/docs/content-hash"],
+      "references": ["https://github.com/Adarsh-Dhar/decipedia/blob/main/backend/src/content-hash.mjs"],
       "revisionSummary": "Initial editorial publication"
     },
     {
@@ -58,7 +58,7 @@
       "tags": ["Forks", "Merging", "Governance"],
       "author": "editorial-team",
       "contentFile": "articles/forks-and-merge-proposals.md",
-      "references": ["https://decipedia.example/docs/forks"],
+      "references": ["https://github.com/Adarsh-Dhar/decipedia/blob/main/openapi/openapi.yaml"],
       "revisionSummary": "Initial editorial publication"
     },
     {
@@ -69,7 +69,7 @@
       "tags": ["Communities", "Learning Paths", "Governance"],
       "author": "editorial-team",
       "contentFile": "articles/subject-communities-and-learning-paths.md",
-      "references": ["https://decipedia.example/docs/communities"],
+      "references": ["https://github.com/Adarsh-Dhar/decipedia/blob/main/openapi/openapi.yaml"],
       "revisionSummary": "Initial editorial publication"
     },
     {
@@ -80,7 +80,7 @@
       "tags": ["Certificates", "Ed25519", "Provenance"],
       "author": "editorial-team",
       "contentFile": "articles/verifying-attribution-certificates.md",
-      "references": ["https://decipedia.example/.well-known/decipedia-attribution-keys.json"],
+      "references": ["https://github.com/Adarsh-Dhar/decipedia/blob/main/openapi/openapi.yaml"],
       "revisionSummary": "Initial editorial publication"
     }
   ]
