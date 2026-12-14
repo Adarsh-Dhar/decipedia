@@ -79,7 +79,9 @@ jobs:
 
     services:
       postgres:
-        image: postgres:16
+        # pgvector image: supabase/migrations/20261220000000_roadmap_remaining.sql
+        # creates the `vector` extension for content.article_embeddings.
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres

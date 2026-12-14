@@ -7,7 +7,7 @@ export interface GnoPublishCall {
   chainId: string
   rpcUrl: string
   realmPath: string
-  functionName: 'PublishArticle'
+  functionName: 'PublishArticle' | 'PublishReviewedRevision'
   args: string[]
   memo: string
 }

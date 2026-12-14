@@ -25,6 +25,12 @@ export function match(method, segments) {
   if (segments[0] === 'articles' && segments[2] === 'relations' && segments.length === 3) {
     return { name: 'articleRelations', slug: segments[1] }
   }
+  if (segments[0] === 'articles' && segments[2] === 'proposals' && segments.length === 3) {
+    return { name: 'articleProposals', slug: segments[1] }
+  }
+  if (segments[0] === 'articles' && segments[2] === 'disputes' && segments.length === 3) {
+    return { name: 'articleDisputes', slug: segments[1] }
+  }
   if (segments[0] === 'knowledge-graph' && segments.length === 1) {
     return { name: 'knowledgeGraph' }
   }
@@ -82,6 +88,12 @@ export async function handle(ctx, matched) {
   }
   if (matched.name === 'articleRelations') {
     return { status: 200, body: await services.relationships.listForArticle(slug) }
+  }
+  if (matched.name === 'articleProposals') {
+    return { status: 200, body: await services.proposals.listForArticle(slug) }
+  }
+  if (matched.name === 'articleDisputes') {
+    return { status: 200, body: await services.disputes.listForArticle(slug) }
   }
   return { status: 200, body: await services.discussions.listForArticle(slug, options) }
 }

@@ -105,13 +105,43 @@ export function match(method, segments) {
   if (method === 'PATCH' && segments[1] === 'relations' && segments.length === 3) {
     return { name: 'decideRelation', relationId: segments[2] }
   }
+  if (method === 'GET' && segments[1] === 'proposals' && segments.length === 2) return { name: 'listProposals' }
+  if (method === 'GET' && segments[1] === 'proposal-reviews' && segments.length === 2) return { name: 'listProposalReviews' }
+  if (method === 'GET' && segments[1] === 'disputes' && segments.length === 2) return { name: 'listDisputes' }
+  if (method === 'POST' && segments[1] === 'articles' && segments[3] === 'proposals' && segments.length === 4) {
+    return { name: 'createProposal', slug: segments[2] }
+  }
+  if (method === 'POST' && segments[1] === 'proposals' && segments[3] === 'reviews' && segments.length === 4) {
+    return { name: 'submitProposalReview', proposalId: segments[2] }
+  }
+  if (method === 'POST' && segments[1] === 'proposals' && segments[3] === 'withdraw' && segments.length === 4) {
+    return { name: 'withdrawProposal', proposalId: segments[2] }
+  }
+  if (method === 'POST' && segments[1] === 'proposals' && segments[3] === 'merge' && segments.length === 4) {
+    return { name: 'mergeProposal', proposalId: segments[2] }
+  }
+  if (method === 'POST' && segments[1] === 'articles' && segments[3] === 'disputes' && segments.length === 4) {
+    return { name: 'reportDispute', slug: segments[2] }
+  }
+  if (method === 'POST' && segments[1] === 'disputes' && segments[3] === 'withdraw' && segments.length === 4) {
+    return { name: 'withdrawDispute', disputeId: segments[2] }
+  }
+  if (method === 'POST' && segments[1] === 'disputes' && segments[3] === 'resolve' && segments.length === 4) {
+    return { name: 'resolveDispute', disputeId: segments[2] }
+  }
+  if (method === 'POST' && segments[1] === 'articles' && segments[3] === 'retractions' && segments.length === 4) {
+    return { name: 'retractArticle', slug: segments[2] }
+  }
+  if (method === 'POST' && segments[1] === 'retractions' && segments[3] === 'withdraw' && segments.length === 4) {
+    return { name: 'withdrawRetraction', retractionId: segments[2] }
+  }
   return null
 }
 
-function notificationId(raw) {
+function uuidParam(raw) {
   let id
-  try { id = decodeURIComponent(raw) } catch { throw notFound('The requested notification does not exist.') }
-  if (!UUID_PATTERN.test(id)) throw notFound('The requested notification does not exist.')
+  try { id = decodeURIComponent(raw) } catch { throw notFound('The requested resource does not exist.') }
+  if (!UUID_PATTERN.test(id)) throw notFound('The requested resource does not exist.')
   return id
 }
 
@@ -156,7 +186,7 @@ export async function handle(ctx, matched) {
     if (typeof body.read !== 'boolean') throw badRequest('read must be a boolean.')
     return {
       status: 200,
-      body: await services.notifications.markRead(ownerAddress, notificationId(matched.notificationId), body.read),
+      body: await services.notifications.markRead(ownerAddress, uuidParam(matched.notificationId), body.read),
     }
   }
 
@@ -302,7 +332,7 @@ export async function handle(ctx, matched) {
     const body = await readJsonBody(ctx.request)
     return {
       status: 201,
-      body: await services.reviews.submitReview(ownerAddress, notificationId(matched.requestId), body),
+      body: await services.reviews.submitReview(ownerAddress, uuidParam(matched.requestId), body),
     }
   }
 
@@ -357,6 +387,76 @@ export async function handle(ctx, matched) {
   if (matched.name === 'decideRelation') {
     const body = await readJsonBody(ctx.request)
     return { status: 200, body: await services.relationships.decide(ownerAddress, matched.relationId, body) }
+  }
+
+  if (matched.name === 'listProposals') {
+    return { status: 200, body: await services.proposals.listMine(ownerAddress) }
+  }
+
+  if (matched.name === 'listProposalReviews') {
+    return { status: 200, body: await services.proposals.listInbox(ownerAddress) }
+  }
+
+  if (matched.name === 'listDisputes') {
+    return { status: 200, body: await services.disputes.listMine(ownerAddress) }
+  }
+
+  if (matched.name === 'createProposal') {
+    const body = await readJsonBody(ctx.request, 1_000_000)
+    return { status: 201, body: await services.proposals.create(ownerAddress, decodeURIComponent(matched.slug), body) }
+  }
+
+  if (matched.name === 'submitProposalReview') {
+    const body = await readJsonBody(ctx.request)
+    return {
+      status: 201,
+      body: await services.proposals.submitReview(ownerAddress, uuidParam(matched.proposalId), body),
+    }
+  }
+
+  if (matched.name === 'withdrawProposal') {
+    return { status: 200, body: await services.proposals.withdraw(ownerAddress, uuidParam(matched.proposalId)) }
+  }
+
+  if (matched.name === 'mergeProposal') {
+    const body = await readJsonBody(ctx.request)
+    if (!services.publications) throw serviceUnavailable('On-chain publication is not configured.')
+    return {
+      status: 201,
+      body: await services.publications.prepare({
+        userId,
+        input: {
+          kind: 'proposal-merge',
+          proposalId: uuidParam(matched.proposalId),
+          walletAddress: body?.walletAddress,
+          revisionSummary: typeof body?.revisionSummary === 'string' ? body.revisionSummary : undefined,
+          idempotencyKey: body?.idempotencyKey,
+        },
+      }),
+    }
+  }
+
+  if (matched.name === 'reportDispute') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 201, body: await services.disputes.report(ownerAddress, decodeURIComponent(matched.slug), body) }
+  }
+
+  if (matched.name === 'withdrawDispute') {
+    return { status: 200, body: await services.disputes.withdrawDispute(ownerAddress, uuidParam(matched.disputeId)) }
+  }
+
+  if (matched.name === 'resolveDispute') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.disputes.resolve(ownerAddress, uuidParam(matched.disputeId), body) }
+  }
+
+  if (matched.name === 'retractArticle') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 201, body: await services.disputes.retract(ownerAddress, decodeURIComponent(matched.slug), body) }
+  }
+
+  if (matched.name === 'withdrawRetraction') {
+    return { status: 200, body: await services.disputes.withdrawRetraction(ownerAddress, uuidParam(matched.retractionId)) }
   }
 
   return { status: 200, body: await services.notifications.markAllRead(ownerAddress) }

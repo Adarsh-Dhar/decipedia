@@ -110,11 +110,17 @@ export const contributorDetailSchema = z.object({ contributor: contributorSchema
 export const contributorLinkResponseSchema = z.object({ contributor: contributorSchema }).strict()
 
 export const searchHitSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('article'), article: articleSummarySchema }).strict(),
+  z.object({ type: z.literal('article'), article: articleSummarySchema, similarity: z.number().min(0).max(1).optional() }).strict(),
   z.object({ type: z.literal('topic'), topic: topicSchema }).strict(),
   z.object({ type: z.literal('contributor'), contributor: contributorSchema }).strict(),
 ])
-export const searchResponseSchema = z.object({ query: z.string(), items: z.array(searchHitSchema), ...pageFields }).strict()
+export const searchResponseSchema = z.object({
+  query: z.string(),
+  items: z.array(searchHitSchema),
+  mode: z.enum(['lexical', 'semantic']).optional(),
+  model: z.string().optional(),
+  ...pageFields,
+}).strict()
 
 export const revisionSchema = z.object({
   id: z.string(),
@@ -480,7 +486,7 @@ export const preparedPublicationSchema = z.object({
     chainId: z.string().min(1),
     rpcUrl: httpUrl,
     realmPath: z.string().min(1),
-    functionName: z.literal('PublishArticle'),
+    functionName: z.enum(['PublishArticle', 'PublishReviewedRevision']),
     args: z.array(z.string()),
     memo: z.string(),
   }).strict(),
@@ -502,6 +508,110 @@ export const publicationStatusResponseSchema = z.object({
   updatedAt: z.string().datetime({ offset: true }),
 }).strict()
 
+// --- Edit proposals ---------------------------------------------------------
+
+export const proposalStatusSchema = z.enum(['open', 'approved', 'rejected', 'merged', 'withdrawn', 'stale'])
+export const proposalReviewSchema = z.object({
+  id: z.string(),
+  proposalId: z.string(),
+  verdict: reviewVerdictSchema,
+  body: z.string(),
+  accuracyOk: z.boolean().nullable(),
+  sourcesOk: z.boolean().nullable(),
+  qualityOk: z.boolean().nullable(),
+  createdAt: z.string().datetime({ offset: true }).nullable().optional(),
+  updatedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  reviewer: z.object({ username: z.string(), name: z.string() }).strict().nullable(),
+}).strict()
+export const editProposalSchema = z.object({
+  id: z.string(),
+  articleId: z.string(),
+  articleSlug: z.string(),
+  baseRevisionId: z.string(),
+  baseRevisionNumber: z.number().int().positive().nullable().optional(),
+  baseContentHash: nullableString,
+  proposerId: z.string(),
+  proposer: z.object({ username: z.string(), name: z.string() }).strict().nullable(),
+  origin: z.enum(['human', 'ai']),
+  title: z.string(),
+  summary: z.string(),
+  topic: z.string(),
+  tags: z.array(z.string()),
+  content: z.string(),
+  referenceUrls: z.array(z.string()),
+  rationale: z.string(),
+  contentHash: z.string(),
+  status: proposalStatusSchema,
+  reviewHash: nullableString,
+  mergedRevisionId: nullableString,
+  mergedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  stale: z.boolean().optional(),
+  createdAt: z.string().datetime({ offset: true }).nullable().optional(),
+  updatedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  reviews: z.array(proposalReviewSchema),
+}).strict()
+export const proposalSummarySchema = z.object({
+  total: z.number().int().nonnegative(),
+  open: z.number().int().nonnegative(),
+  approved: z.number().int().nonnegative(),
+  rejected: z.number().int().nonnegative(),
+  merged: z.number().int().nonnegative(),
+  withdrawn: z.number().int().nonnegative(),
+  stale: z.number().int().nonnegative(),
+}).strict()
+export const articleProposalsResponseSchema = z.object({
+  articleSlug: z.string(),
+  currentRevisionId: nullableString,
+  items: z.array(editProposalSchema),
+  summary: proposalSummarySchema,
+}).strict()
+export const proposalListResponseSchema = z.object({ items: z.array(editProposalSchema) }).strict()
+export const proposalResponseSchema = z.object({ proposal: editProposalSchema }).strict()
+
+// --- Disputes and retractions ----------------------------------------------
+
+export const disputeStatusSchema = z.enum(['open', 'accepted', 'rejected', 'withdrawn'])
+export const claimDisputeSchema = z.object({
+  id: z.string(),
+  articleId: z.string(),
+  articleSlug: z.string(),
+  revisionId: z.string(),
+  revisionNumber: z.number().int().positive().nullable().optional(),
+  reporterId: z.string(),
+  reporter: z.object({ username: z.string(), name: z.string() }).strict().nullable(),
+  claimText: z.string(),
+  reason: z.string(),
+  evidenceUrls: z.array(z.string()),
+  status: disputeStatusSchema,
+  resolutionNote: nullableString,
+  resolvedBy: z.object({ username: z.string(), name: z.string() }).strict().nullable(),
+  resolvedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  correctionProposalId: nullableString,
+  createdAt: z.string().datetime({ offset: true }).nullable().optional(),
+  updatedAt: z.string().datetime({ offset: true }).nullable().optional(),
+}).strict()
+export const articleRetractionSchema = z.object({
+  id: z.string(),
+  articleId: z.string(),
+  articleSlug: z.string(),
+  revisionId: nullableString,
+  revisionNumber: z.number().int().positive().nullable().optional(),
+  retractedById: z.string(),
+  retractedBy: z.object({ username: z.string(), name: z.string() }).strict().nullable(),
+  reason: z.string(),
+  active: z.boolean(),
+  createdAt: z.string().datetime({ offset: true }).nullable().optional(),
+  withdrawnAt: z.string().datetime({ offset: true }).nullable().optional(),
+}).strict()
+export const articleDisputesResponseSchema = z.object({
+  articleSlug: z.string(),
+  disputes: z.array(claimDisputeSchema),
+  retractions: z.array(articleRetractionSchema),
+}).strict()
+export const disputeListResponseSchema = z.object({ items: z.array(claimDisputeSchema) }).strict()
+export const disputeResponseSchema = z.object({ dispute: claimDisputeSchema }).strict()
+export const retractionResponseSchema = z.object({ retraction: articleRetractionSchema }).strict()
+
 export type PreparedPublication = z.infer<typeof preparedPublicationSchema>
 export type PublicationStatusResponse = z.infer<typeof publicationStatusResponseSchema>
 export type ApiArticle = z.infer<typeof articleSchema>
@@ -522,5 +632,11 @@ export type ApiSourceHistoryResponse = z.infer<typeof articleSourceHistoryRespon
 export type ApiDiscussion = z.infer<typeof discussionSchema>
 export type ApiModerationReport = z.infer<typeof moderationReportSchema>
 export type ApiArticleRelation = z.infer<typeof articleRelationSchema>
+export type ApiEditProposal = z.infer<typeof editProposalSchema>
+export type ApiProposalReview = z.infer<typeof proposalReviewSchema>
+export type ApiArticleProposals = z.infer<typeof articleProposalsResponseSchema>
+export type ApiClaimDispute = z.infer<typeof claimDisputeSchema>
+export type ApiArticleRetraction = z.infer<typeof articleRetractionSchema>
+export type ApiArticleDisputes = z.infer<typeof articleDisputesResponseSchema>
 export type ApiKnowledgeGraph = z.infer<typeof knowledgeGraphSchema>
 export type ApiPage<T> = { items: T[]; nextCursor?: string | null; total?: number | null }

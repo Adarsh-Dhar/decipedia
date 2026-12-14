@@ -5,7 +5,14 @@ import {
   activityPageSchema,
   articleDetailSchema,
   articleRelationsResponseSchema,
+  articleProposalsResponseSchema,
   articleReviewsResponseSchema,
+  articleDisputesResponseSchema,
+  disputeListResponseSchema,
+  disputeResponseSchema,
+  proposalListResponseSchema,
+  proposalResponseSchema,
+  retractionResponseSchema,
   articleSourcesResponseSchema,
   discussionDeleteResponseSchema,
   discussionListResponseSchema,
@@ -61,6 +68,8 @@ import {
   type ApiActivityEvent,
   type ApiArticle,
   type ApiArticleRelation,
+  type ApiClaimDispute,
+  type ApiEditProposal,
   type ApiArticleSummary,
   type ApiContributor,
   type ApiDiscussion,
@@ -112,9 +121,11 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
         get(`articles/${pathSegment(slug)}/provenance`, articleProvenanceSchema, signal),
       discussions: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/discussions`, discussionListResponseSchema, signal),
       relations: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/relations`, articleRelationsResponseSchema, signal),
+      proposals: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/proposals`, articleProposalsResponseSchema, signal),
+      disputes: (slug: string, signal?: AbortSignal) => get(`articles/${pathSegment(slug)}/disputes`, articleDisputesResponseSchema, signal),
     },
     search: {
-      query: (query: string, options: ApiListQuery & { type?: 'all' | 'articles' | 'topics' | 'contributors' } = {}, signal?: AbortSignal): Promise<{ query: string; items: ApiSearchHit[]; nextCursor?: string | null; total?: number | null }> => get(`search${queryString({ q: query, type: options.type, cursor: options.cursor, limit: options.limit })}`, searchResponseSchema, signal),
+      query: (query: string, options: ApiListQuery & { type?: 'all' | 'articles' | 'topics' | 'contributors'; mode?: 'lexical' | 'semantic' } = {}, signal?: AbortSignal): Promise<{ query: string; items: ApiSearchHit[]; nextCursor?: string | null; total?: number | null; mode?: string; model?: string }> => get(`search${queryString({ q: query, type: options.type, mode: options.mode, cursor: options.cursor, limit: options.limit })}`, searchResponseSchema, signal),
     },
     topics: {
       list: (query: ApiListQuery & { query?: string } = {}, signal?: AbortSignal): Promise<ApiPage<ApiTopic>> => get(`topics${queryString({ q: query.query, cursor: query.cursor, limit: query.limit })}`, topicPageSchema, signal),
@@ -230,6 +241,30 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
         post(`me/discussion-reports/${pathSegment(reportId)}/resolve`, reportTransitionResponseSchema, input, signal),
       dismissDiscussionReport: (reportId: string, input: { note?: string } = {}, signal?: AbortSignal) =>
         post(`me/discussion-reports/${pathSegment(reportId)}/dismiss`, reportTransitionResponseSchema, input, signal),
+      proposals: (signal?: AbortSignal): Promise<{ items: ApiEditProposal[] }> =>
+        get('me/proposals', proposalListResponseSchema, signal),
+      proposalReviews: (signal?: AbortSignal): Promise<{ items: ApiEditProposal[] }> =>
+        get('me/proposal-reviews', proposalListResponseSchema, signal),
+      createProposal: (slug: string, input: Record<string, unknown>, signal?: AbortSignal) =>
+        post(`me/articles/${pathSegment(slug)}/proposals`, proposalResponseSchema, input, signal),
+      submitProposalReview: (proposalId: string, input: { verdict: string; body?: string; accuracyOk?: boolean; sourcesOk?: boolean; qualityOk?: boolean }, signal?: AbortSignal) =>
+        post(`me/proposals/${pathSegment(proposalId)}/reviews`, proposalResponseSchema, input, signal),
+      withdrawProposal: (proposalId: string, signal?: AbortSignal) =>
+        post(`me/proposals/${pathSegment(proposalId)}/withdraw`, proposalResponseSchema, {}, signal),
+      mergeProposal: (proposalId: string, input: { idempotencyKey: string; walletAddress?: string; revisionSummary?: string }, signal?: AbortSignal) =>
+        post(`me/proposals/${pathSegment(proposalId)}/merge`, preparedPublicationSchema, input, signal),
+      disputes: (signal?: AbortSignal): Promise<{ items: ApiClaimDispute[] }> =>
+        get('me/disputes', disputeListResponseSchema, signal),
+      reportDispute: (slug: string, input: { claimText: string; reason: string; evidenceUrls?: string[]; revisionId?: string }, signal?: AbortSignal) =>
+        post(`me/articles/${pathSegment(slug)}/disputes`, disputeResponseSchema, input, signal),
+      withdrawDispute: (disputeId: string, signal?: AbortSignal) =>
+        post(`me/disputes/${pathSegment(disputeId)}/withdraw`, disputeResponseSchema, {}, signal),
+      resolveDispute: (disputeId: string, input: { status: 'accepted' | 'rejected'; resolutionNote?: string; correctionProposalId?: string }, signal?: AbortSignal) =>
+        post(`me/disputes/${pathSegment(disputeId)}/resolve`, disputeResponseSchema, input, signal),
+      retractArticle: (slug: string, input: { reason: string; revisionId?: string }, signal?: AbortSignal) =>
+        post(`me/articles/${pathSegment(slug)}/retractions`, retractionResponseSchema, input, signal),
+      withdrawRetraction: (retractionId: string, signal?: AbortSignal) =>
+        post(`me/retractions/${pathSegment(retractionId)}/withdraw`, z.object({ ok: z.boolean() }).strict(), signal),
     },
   }
 }

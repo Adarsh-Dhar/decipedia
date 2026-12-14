@@ -22,6 +22,7 @@ const listQuerySchema = z.object({
   fromRevisionId: z.string().max(160).optional(),
   toRevisionId: z.string().max(160).optional(),
   revision: z.string().max(160).optional(),
+  mode: z.enum(['lexical', 'semantic']).optional(),
   article: z.string().max(160).optional(),
   depth: z.coerce.number().int().min(1).max(3).optional(),
 })
@@ -91,16 +92,18 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
       result = await publicApi.articles.provenance(segments[1], signal)
     } else if (segments[0] === 'shared' && segments[1] === 'bookmark-collections' && segments.length === 3) {
       result = await publicApi.shared.bookmarkCollection(segments[2], signal)
-    } else if (segments[0] === 'articles' && ['reviews', 'discussions', 'relations'].includes(segments[2]) && segments.length === 3) {
+    } else if (segments[0] === 'articles' && ['reviews', 'discussions', 'relations', 'proposals', 'disputes'].includes(segments[2]) && segments.length === 3) {
       const slug = segments[1]
       if (segments[2] === 'reviews') result = await publicApi.articles.reviews(slug, signal)
       else if (segments[2] === 'discussions') result = await publicApi.articles.discussions(slug, signal)
+      else if (segments[2] === 'proposals') result = await publicApi.articles.proposals(slug, signal)
+      else if (segments[2] === 'disputes') result = await publicApi.articles.disputes(slug, signal)
       else result = await publicApi.articles.relations(slug, signal)
     } else if (segments[0] === 'knowledge-graph' && segments.length === 1) {
       result = await publicApi.knowledgeGraph.get({ article: query.article, depth: query.depth, limit: query.limit }, signal)
     } else if (segments[0] === 'search' && segments.length === 1) {
       if (!query.q || query.q.length < 2) throw new ApiClientError('Search requires at least two characters.', 400)
-      result = await publicApi.search.query(query.q, { type: query.type as 'all' | 'articles' | 'topics' | 'contributors' | undefined, cursor: query.cursor, limit: query.limit }, signal)
+      result = await publicApi.search.query(query.q, { type: query.type as 'all' | 'articles' | 'topics' | 'contributors' | undefined, mode: query.mode, cursor: query.cursor, limit: query.limit }, signal)
     } else if (segments[0] === 'topics' && segments.length === 1) {
       result = await publicApi.topics.list({ query: query.q, cursor: query.cursor, limit: query.limit }, signal)
     } else if (segments[0] === 'topics' && segments.length === 2) {
@@ -146,6 +149,12 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
       result = await auth.me.preferences(signal)
     } else if (segments[0] === 'me' && segments[1] === 'review-requests' && segments.length === 2) {
       result = await auth.me.reviewRequests(signal)
+    } else if (segments[0] === 'me' && segments[1] === 'proposals' && segments.length === 2) {
+      result = await auth.me.proposals(signal)
+    } else if (segments[0] === 'me' && segments[1] === 'proposal-reviews' && segments.length === 2) {
+      result = await auth.me.proposalReviews(signal)
+    } else if (segments[0] === 'me' && segments[1] === 'disputes' && segments.length === 2) {
+      result = await auth.me.disputes(signal)
     } else if (segments[0] === 'me' && segments[1] === 'moderation' && segments[2] === 'reports' && segments.length === 3) {
       result = await auth.me.moderationReports({ status: query.status, limit: query.limit }, signal)
     } else if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'relations' && segments.length === 4) {
@@ -238,7 +247,45 @@ const moderationActionSchema = z.object({
   action: z.enum(['hide', 'restore']),
   reportId: z.string().max(64).optional(),
 }).strict()
+const urlValue = z.string().trim().url().max(2000)
 const reportNoteSchema = z.object({ note: z.string().max(1000).optional() }).strict()
+const proposalCreateSchema = z.object({
+  title: z.string().trim().min(1).max(160),
+  summary: z.string().trim().min(1).max(320),
+  topic: z.string().trim().min(1).max(120),
+  tags: z.array(z.string().trim().min(1).max(80)).max(30).optional(),
+  content: z.string().trim().min(1).max(200_000),
+  referenceUrls: z.array(urlValue).max(30).optional(),
+  rationale: z.string().trim().max(2000).optional(),
+  baseRevisionId: z.string().max(64).optional(),
+}).strict()
+const proposalReviewSubmitSchema = z.object({
+  verdict: z.enum(['approved', 'changes_requested', 'rejected']),
+  body: z.string().trim().max(4000).optional(),
+  accuracyOk: z.boolean().optional(),
+  sourcesOk: z.boolean().optional(),
+  qualityOk: z.boolean().optional(),
+}).strict()
+const proposalMergeSchema = z.object({
+  idempotencyKey: z.string().min(8).max(160),
+  walletAddress: z.string().trim().min(3).max(160).optional(),
+  revisionSummary: z.string().trim().max(500).optional(),
+}).strict()
+const disputeReportSchema = z.object({
+  claimText: z.string().trim().min(1).max(1000),
+  reason: z.string().trim().min(1).max(2000),
+  evidenceUrls: z.array(urlValue).max(10).optional(),
+  revisionId: z.string().max(64).optional(),
+}).strict()
+const disputeResolveSchema = z.object({
+  status: z.enum(['accepted', 'rejected']),
+  resolutionNote: z.string().trim().max(2000).optional(),
+  correctionProposalId: z.string().max(64).optional(),
+}).strict()
+const retractionCreateSchema = z.object({
+  reason: z.string().trim().min(1).max(2000),
+  revisionId: z.string().max(64).optional(),
+}).strict()
 
 export async function PATCH(request: NextRequest, context: { params: Promise<{ segments: string[] }> }) {
   try {
@@ -345,6 +392,54 @@ export async function POST(request: NextRequest, context: { params: Promise<{ se
       if (!parsed.success) return apiError(new ApiClientError('The relationship proposal is invalid.', 400))
       const result = await auth.me.proposeRelation(segments[2], parsed.data, request.signal)
       return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'proposals' && segments.length === 4) {
+      const parsed = proposalCreateSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The edit proposal is invalid.', 400))
+      const result = await auth.me.createProposal(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'proposals' && segments[3] === 'reviews' && segments.length === 4) {
+      const parsed = proposalReviewSubmitSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The proposal review is invalid.', 400))
+      const result = await auth.me.submitProposalReview(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'proposals' && segments[3] === 'withdraw' && segments.length === 4) {
+      const result = await auth.me.withdrawProposal(segments[2], request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'proposals' && segments[3] === 'merge' && segments.length === 4) {
+      const parsed = proposalMergeSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The merge request is invalid.', 400))
+      const result = await auth.me.mergeProposal(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'disputes' && segments.length === 4) {
+      const parsed = disputeReportSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The dispute report is invalid.', 400))
+      const result = await auth.me.reportDispute(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'disputes' && segments[3] === 'withdraw' && segments.length === 4) {
+      const result = await auth.me.withdrawDispute(segments[2], request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'disputes' && segments[3] === 'resolve' && segments.length === 4) {
+      const parsed = disputeResolveSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The dispute resolution is invalid.', 400))
+      const result = await auth.me.resolveDispute(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'retractions' && segments.length === 4) {
+      const parsed = retractionCreateSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The retraction request is invalid.', 400))
+      const result = await auth.me.retractArticle(segments[2], parsed.data, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'retractions' && segments[3] === 'withdraw' && segments.length === 4) {
+      const result = await auth.me.withdrawRetraction(segments[2], request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
     }
     if (segments[0] === 'me' && segments[1] === 'discussions' && segments[3] === 'moderation' && segments.length === 4) {
       const parsed = moderationActionSchema.safeParse(await requestJson(request))

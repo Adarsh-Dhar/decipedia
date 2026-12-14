@@ -26,6 +26,9 @@ import { createReferenceService } from './services/reference-service.mjs'
 import { createDiscussionService } from './services/discussion-service.mjs'
 import { createRelationshipService } from './services/relationship-service.mjs'
 import { createProvenanceService } from './services/provenance-service.mjs'
+import { createProposalService } from './services/proposal-service.mjs'
+import { createDisputeService } from './services/dispute-service.mjs'
+import { createEmbedder } from './services/embedding-service.mjs'
 
 const API_VERSION = '0.1.0'
 const NO_STORE = { 'Cache-Control': 'no-store' }
@@ -58,7 +61,7 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = n
         articles: createArticleService(db),
         topics: createTopicService(db),
         contributors: createContributorService(db),
-        search: createSearchService(db),
+        search: createSearchService(db, { embedder: createEmbedder() }),
         revisions: createRevisionService(db),
         activity: createActivityService(db),
         notifications: createNotificationService(db),
@@ -79,6 +82,8 @@ export function createApiServer({ verifyAccessToken, allowedOrigins = [], db = n
     services.provenance = createProvenanceService(db, {
       explorerTransactionUrl: publication.explorerTransactionUrl || process.env.GNO_TX_EXPLORER_URL || null,
     })
+    services.proposals = createProposalService(db, { notify })
+    services.disputes = createDisputeService(db, { notify })
   }
 
   async function dispatch(request, response, { method, pathname, searchParams, segments, identity, corsHeaders }) {

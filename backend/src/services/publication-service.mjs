@@ -11,9 +11,11 @@ import {
 } from '../repositories/publication-repository.mjs'
 import { findTopicBySlugOrName } from '../repositories/topic-repository.mjs'
 import { getArticlePublisherWallet } from '../repositories/ownership-repository.mjs'
+import { getArticleBySlug } from '../repositories/article-repository.mjs'
+import { getProposal } from '../repositories/proposal-repository.mjs'
 import { isSupportedReference } from './reference-checker.mjs'
 
-const ARTICLE_KINDS = new Set(['article-create', 'article-revision'])
+const ARTICLE_KINDS = new Set(['article-create', 'article-revision', 'proposal-merge'])
 const INTENT_TTL_MS = 15 * 60 * 1000
 const MAX_CONTENT_CHARS = 200_000
 
@@ -178,13 +180,130 @@ export function createPublicationService(db, config = {}) {
     return callback(db)
   }
 
+  // Merges an approved edit proposal: the signer must be the article owner
+  // (granted editors are authorized on-chain by the realm; off-chain we only
+  // know the owner wallet, so editor merges are prepared by the owner flow
+  // once editor wallets are tracked). The prepared transaction calls
+  // PublishReviewedRevision with the proposer address and the review-bundle
+  // commitment; the indexer records revision_attributions on confirmation.
+  async function prepareProposalMerge({ userId, contributorRow, walletAddress, input }) {
+    const proposalId = cleanString(input.proposalId, 'proposalId', { required: true, max: 64 })
+    const idempotencyKey = cleanString(input.idempotencyKey, 'idempotencyKey', { required: true, max: 160 })
+    if (idempotencyKey.length < 8) throw badRequest('idempotencyKey must be at least 8 characters.')
+
+    const proposal = await getProposal(db, proposalId)
+    if (!proposal) throw notFound('The requested proposal does not exist.')
+    if (proposal.status !== 'approved') {
+      throw conflict(`Only an approved proposal can be merged (status: ${proposal.status}).`)
+    }
+    const article = await getArticleBySlug(db, proposal.articleSlug)
+    if (!article || !article.revisionId) throw notFound('The requested article does not exist.')
+    if (proposal.baseRevisionId !== article.revisionId) {
+      throw conflict('The proposal is stale: the article has a newer revision.')
+    }
+
+    const creatorWallet = await getArticlePublisherWallet(db, article.slug, article.id)
+    if (!creatorWallet || normalizeWalletAddress(creatorWallet) !== walletAddress) {
+      throw forbidden('Only the article owner may merge a proposal.')
+    }
+
+    const proposerWallet = normalizeWalletAddress(proposal.proposerAddress)
+    if (!proposerWallet) throw badRequest('The proposer has no wallet address to attribute the merge to.')
+    if (!proposal.reviewHash) throw conflict('The proposal is missing its review commitment.')
+
+    const topic = await findTopicBySlugOrName(db, proposal.topic)
+    const topicName = (topic?.name || proposal.topic).normalize('NFC')
+    const tags = normalizeList(proposal.tags || [])
+    const references = normalizeList(proposal.referenceUrls || [])
+    const contentHash = hashArticleContent({
+      title: proposal.title,
+      summary: proposal.summary,
+      topic: topicName,
+      tags,
+      content: proposal.content,
+      references,
+    })
+    const revisionSummary = cleanString(input.revisionSummary, 'revisionSummary', { required: false, max: 500 })
+      || `Merged community proposal: ${proposal.title}`.slice(0, 500)
+
+    const tagsArg = sortUtf16(tags).join(',')
+    const referencesArg = sortUtf16(references).join(',')
+    const args = [article.slug, proposal.title, proposal.summary, topicName, tagsArg, referencesArg, proposal.content, proposerWallet, proposal.reviewHash]
+    const expectedRevisionNumber = Number(article.revisionNumber) + 1
+    const expectedPreviousHash = article.contentHash || null
+    const snapshot = {
+      kind: 'proposal-merge',
+      article: {
+        title: proposal.title,
+        summary: proposal.summary,
+        topic: topicName,
+        tags,
+        content: proposal.content,
+        references,
+      },
+      revisionSummary,
+      topicId: topic?.id || null,
+      expectedRevisionNumber,
+      expectedPreviousHash,
+      functionName: 'PublishReviewedRevision',
+      proposerWallet,
+      reviewHash: proposal.reviewHash,
+      proposalId: proposal.id,
+      proposerContributorId: proposal.proposerId,
+      args,
+    }
+    const expiresAt = new Date(Date.now() + INTENT_TTL_MS)
+
+    return run(async (client) => {
+      const existing = await findPublicationIntentByIdempotencyKey(client, { ownerUserId: userId, idempotencyKey })
+      if (existing) {
+        const sameRequest = existing.kind === 'proposal-merge'
+          && existing.contentHash === contentHash
+          && existing.snapshot?.proposalId === proposal.id
+        if (!sameRequest || existing.status !== 'awaiting-wallet' || isExpired(existing)) {
+          throw conflict('The idempotency key has already been used.')
+        }
+        const refreshed = existing.expectedWalletAddress === walletAddress
+          ? existing
+          : await updatePublicationIntentExpectedWallet(client, {
+              id: existing.id,
+              ownerUserId: userId,
+              expectedWalletAddress: walletAddress,
+            }) || existing
+        return preparedResponse(refreshed, publicationConfig)
+      }
+
+      let intent
+      try {
+        intent = await createPublicationIntent(client, {
+          ownerUserId: userId,
+          contributorId: contributorRow.id,
+          kind: 'proposal-merge',
+          slug: article.slug,
+          snapshot,
+          contentHash,
+          expectedWalletAddress: walletAddress,
+          expectedRevisionNumber,
+          chainId,
+          realmPath,
+          idempotencyKey,
+          expiresAt,
+        })
+      } catch (error) {
+        if (error?.code === '23505') throw conflict('Another publication is already in progress for this article.')
+        throw error
+      }
+      return preparedResponse(intent, publicationConfig)
+    })
+  }
+
   return {
     config: publicationConfig,
 
     async prepare({ userId, input }) {
       if (!input || typeof input !== 'object' || Array.isArray(input)) throw badRequest('The request body must be a JSON object.')
       const kind = input.kind
-      if (!ARTICLE_KINDS.has(kind)) throw badRequest('kind must be article-create or article-revision.')
+      if (!ARTICLE_KINDS.has(kind)) throw badRequest('kind must be article-create, article-revision, or proposal-merge.')
 
       const contributor = await db.query(
         `select id, username, name, wallet_address as "walletAddress"
@@ -201,6 +320,10 @@ export function createPublicationService(db, config = {}) {
       if (input.walletAddress !== undefined && input.walletAddress !== null && input.walletAddress !== '') {
         const requested = normalizeWalletAddress(input.walletAddress)
         if (requested !== walletAddress) throw forbidden('The connected wallet does not match this account.')
+      }
+
+      if (kind === 'proposal-merge') {
+        return prepareProposalMerge({ userId, contributorRow, walletAddress, input })
       }
 
       const article = input.article && typeof input.article === 'object' ? input.article : {}
