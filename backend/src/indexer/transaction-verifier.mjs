@@ -1,3 +1,4 @@
+import { articleEditors, findArticleState, parseRealmState } from './realm-state.mjs'
 import { transactionFailed, transactionSucceeded } from './confirmation-processor.mjs'
 import { transactionMessages } from './amino-transaction-decoder.mjs'
 import { addressToBech32 } from '@gnolang/amino-ts/gno'
@@ -114,14 +115,6 @@ function transactionReturnData(tx) {
   return null
 }
 
-function parseRenderedState(renderedState) {
-  if (renderedState == null) return null
-  if (typeof renderedState === 'string') {
-    try { return JSON.parse(renderedState) } catch { return null }
-  }
-  return asObject(renderedState)
-}
-
 function chainIdCandidates(tx) {
   const candidates = []
   for (const payload of transactionPayloadCandidates(tx)) {
@@ -144,25 +137,46 @@ export function verifyPublicationTransaction({ tx, intent, renderedState, realmP
     return { status: 'failed', reason: 'WRONG_CHAIN' }
   }
 
-  const call = findPublishArticleCall(tx, { realmPath: intent.realmPath || realmPath, functionName: 'PublishArticle' })
+  // The prepared intent decides which realm function must have been called;
+  // a transaction for a different function never satisfies it.
+  const reviewed = intent.snapshot?.functionName === 'PublishReviewedRevision'
+  const call = findPublishArticleCall(tx, {
+    realmPath: intent.realmPath || realmPath,
+    functionName: reviewed ? 'PublishReviewedRevision' : 'PublishArticle',
+  })
   if (!call) return { status: 'failed', reason: 'WRONG_TRANSACTION' }
   if (normalizeAddress(call.caller) !== normalizeAddress(intent.expectedWalletAddress)) {
     return { status: 'failed', reason: 'SIGNER_MISMATCH' }
   }
   const callArgs = Array.isArray(call.args) ? call.args : []
   if (callArgs[0] !== intent.slug) return { status: 'failed', reason: 'ARGUMENTS_MISMATCH' }
+  const expectedProposer = normalizeAddress(intent.snapshot?.proposerWallet)
+  const expectedReviewHash = String(intent.snapshot?.reviewHash || '')
+  if (reviewed) {
+    // args: slug,title,summary,topic,tags,references,content,proposer,reviewHash
+    if (!expectedProposer || !expectedReviewHash) return { status: 'failed', reason: 'ARGUMENTS_MISMATCH' }
+    if (normalizeAddress(callArgs[7]) !== expectedProposer || callArgs[8] !== expectedReviewHash) {
+      return { status: 'failed', reason: 'ARGUMENTS_MISMATCH' }
+    }
+  }
   const returnedData = transactionReturnData(tx)
   if (returnedData && intent.contentHash && !returnedData.includes(intent.contentHash)) {
     return { status: 'failed', reason: 'CONTENT_HASH_MISMATCH' }
   }
 
-  const state = parseRenderedState(renderedState)
+  const state = parseRealmState(renderedState)
   if (!state || !Array.isArray(state.articles)) return { status: 'pending' }
-  const article = state.articles.find((item) => item?.slug === intent.slug)
+  const article = findArticleState(state, intent.slug)
   if (!article || !Array.isArray(article.revisions)) return { status: 'pending' }
 
   const expectedWallet = normalizeAddress(intent.expectedWalletAddress)
-  if (normalizeAddress(article.author) !== expectedWallet) {
+  if (reviewed) {
+    // The signer must be the article owner or one of its granted editors.
+    const owner = normalizeAddress(article.author)
+    if (owner !== expectedWallet && !articleEditors(article).includes(expectedWallet)) {
+      return { status: 'failed', reason: 'NOT_AUTHORIZED' }
+    }
+  } else if (normalizeAddress(article.author) !== expectedWallet) {
     return { status: 'failed', reason: 'AUTHOR_MISMATCH' }
   }
 
@@ -173,6 +187,11 @@ export function verifyPublicationTransaction({ tx, intent, renderedState, realmP
   }
   if (intent.expectedRevisionNumber != null && Number(revision.number) !== Number(intent.expectedRevisionNumber)) {
     return { status: 'failed', reason: 'REVISION_MISMATCH' }
+  }
+  if (reviewed) {
+    if (normalizeAddress(revision.proposer) !== expectedProposer || String(revision.reviewHash || '') !== expectedReviewHash) {
+      return { status: 'failed', reason: 'ATTRIBUTION_MISMATCH' }
+    }
   }
   const expectedPrevious = intent.snapshot?.expectedPreviousHash ?? ''
   if ((revision.previousContentHash || '') !== expectedPrevious) {
@@ -185,6 +204,8 @@ export function verifyPublicationTransaction({ tx, intent, renderedState, realmP
     revision: {
       number: revision.number,
       author: revision.author,
+      proposer: revision.proposer || '',
+      reviewHash: revision.reviewHash || '',
       title: revision.title,
       contentHash: revision.contentHash,
       previousContentHash: revision.previousContentHash || '',

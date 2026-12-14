@@ -10,6 +10,7 @@ import {
   updatePublicationIntentExpectedWallet,
 } from '../repositories/publication-repository.mjs'
 import { findTopicBySlugOrName } from '../repositories/topic-repository.mjs'
+import { getArticlePublisherWallet } from '../repositories/ownership-repository.mjs'
 import { isSupportedReference } from './reference-checker.mjs'
 
 const ARTICLE_KINDS = new Set(['article-create', 'article-revision'])
@@ -108,37 +109,7 @@ async function articlePublicationContext(db, slug) {
   return result.rows[0] || null
 }
 
-async function originalAuthorWallet(db, articleId) {
-  const result = await db.query(
-    `select c.wallet_address as "walletAddress"
-       from content.article_revisions rv
-       join content.contributors c on c.id = rv.author_id
-      where rv.article_id = $1::uuid
-      order by rv.revision_number asc
-      limit 1`,
-    [articleId],
-  )
-  return normalizeWalletAddress(result.rows[0]?.walletAddress)
-}
-
-// The wallet that published an article's first revision. Prefers the confirmed
-// publication intent (the actual on-chain signer); falls back to the original
-// author's profile wallet for articles published before intents existed.
-async function articlePublisherWallet(db, slug, articleId) {
-  const intent = await db.query(
-    `select expected_wallet_address as "walletAddress"
-       from content.publication_intents
-      where slug = $1 and status = 'confirmed'
-      order by updated_at desc
-      limit 1`,
-    [slug],
-  )
-  const fromIntent = normalizeWalletAddress(intent.rows[0]?.walletAddress)
-  if (fromIntent) return fromIntent
-  return originalAuthorWallet(db, articleId)
-}
-
-function preparedResponse(intent, config) {
+export function preparedResponse(intent, config) {
   const snapshot = intent.snapshot || {}
   return {
     publicationId: intent.id,
@@ -149,7 +120,7 @@ function preparedResponse(intent, config) {
       chainId: intent.chainId,
       rpcUrl: config.rpcUrl,
       realmPath: intent.realmPath,
-      functionName: 'PublishArticle',
+      functionName: snapshot.functionName || 'PublishArticle',
       args: snapshot.args || [],
       memo: `Decipedia:publication-${intent.id}`,
     },
@@ -297,7 +268,7 @@ export function createPublicationService(db, config = {}) {
           const context = await articlePublicationContext(client, slug)
           if (!context) throw notFound('The requested article does not exist.')
           if (context.status !== 'published') throw notFound('The requested article does not exist.')
-          const creatorWallet = await articlePublisherWallet(client, slug, context.id)
+          const creatorWallet = await getArticlePublisherWallet(client, slug, context.id)
           if (creatorWallet && creatorWallet !== walletAddress) {
             throw forbidden('Only the original article author may prepare a revision.')
           }

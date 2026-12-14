@@ -116,6 +116,12 @@ func appendJSONStringField(buf []byte, key, value string) []byte {
 	return append(buf, jsonEscape(value)...)
 }
 
+func appendJSONKey(buf []byte, key string) []byte {
+	buf = append(buf, '"')
+	buf = append(buf, key...)
+	return append(buf, '"', ':')
+}
+
 func appendJSONList(buf []byte, values []string) []byte {
 	buf = append(buf, '[')
 	for i, v := range values {

@@ -1,6 +1,10 @@
 package articles
 
-import "testing"
+import (
+	"strconv"
+	"strings"
+	"testing"
+)
 
 func TestPublishArticleCreatesRevision(t *testing.T) {
 	Articles = map[string]Article{}
@@ -93,4 +97,167 @@ func TestPublishArticleRejectsNonAuthorRevision(t *testing.T) {
 		}
 	}()
 	publishArticle("owned", "T", "S", "Topic", "g1intruder", "", "", "v2")
+}
+
+var (
+	ownerAddr    = "g1" + strings.Repeat("a", 38)
+	editorAddr   = "g1" + strings.Repeat("b", 38)
+	proposerAddr = "g1" + strings.Repeat("c", 38)
+	strangerAddr = "g1" + strings.Repeat("d", 38)
+)
+
+var goodReviewHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func seedOwned(t *testing.T, slug string) {
+	t.Helper()
+	Articles = map[string]Article{}
+	publishArticle(slug, "T", "S", "Topic", ownerAddr, "", "", "v1")
+}
+
+func expectPanic(t *testing.T, name string, fn func()) {
+	t.Helper()
+	defer func() {
+		if recover() == nil {
+			t.Fatalf("%s: expected panic", name)
+		}
+	}()
+	fn()
+}
+
+func TestOwnerPublishUnchangedByReviewFields(t *testing.T) {
+	seedOwned(t, "plain")
+	article, _ := ArticleAt("plain")
+	rev := article.Revisions[0]
+	if rev.Proposer != "" || rev.ReviewHash != "" {
+		t.Fatal("owner-only publication must not record proposer or review hash")
+	}
+	if len(article.Editors) != 0 {
+		t.Fatal("new article must start with no editors")
+	}
+}
+
+func TestGrantAndRevokeEditor(t *testing.T) {
+	seedOwned(t, "grant")
+	grantEditor("grant", ownerAddr, editorAddr)
+	grantEditor("grant", ownerAddr, editorAddr) // idempotent
+	article, _ := ArticleAt("grant")
+	if len(article.Editors) != 1 || !IsEditor("grant", editorAddr) {
+		t.Fatalf("expected exactly one editor, got %v", article.Editors)
+	}
+	revokeEditor("grant", ownerAddr, editorAddr)
+	revokeEditor("grant", ownerAddr, strangerAddr) // no-op
+	if IsEditor("grant", editorAddr) {
+		t.Fatal("editor should have been revoked")
+	}
+}
+
+func TestOnlyOwnerManagesEditors(t *testing.T) {
+	seedOwned(t, "guard")
+	expectPanic(t, "stranger grant", func() { grantEditor("guard", strangerAddr, editorAddr) })
+	expectPanic(t, "editor grants editor", func() {
+		grantEditor("guard", ownerAddr, editorAddr)
+		grantEditor("guard", editorAddr, strangerAddr)
+	})
+	expectPanic(t, "stranger revoke", func() { revokeEditor("guard", strangerAddr, editorAddr) })
+	expectPanic(t, "grant owner", func() { grantEditor("guard", ownerAddr, ownerAddr) })
+	expectPanic(t, "unknown article", func() { grantEditor("missing", ownerAddr, editorAddr) })
+}
+
+func TestEditorLimit(t *testing.T) {
+	seedOwned(t, "limit")
+	for i := 0; i < maxEditorsPerArticle; i++ {
+		grantEditor("limit", ownerAddr, "g1editor"+strconv.Itoa(i))
+	}
+	expectPanic(t, "over limit", func() { grantEditor("limit", ownerAddr, "g1onetoomany") })
+}
+
+func TestReviewedRevisionRecordsProposerAndCommitment(t *testing.T) {
+	seedOwned(t, "reviewed")
+	grantEditor("reviewed", ownerAddr, editorAddr)
+	hash := publishReviewed("reviewed", "T", "S", "Topic", editorAddr, "", "", "v2 by proposal", proposerAddr, goodReviewHash)
+	article, _ := ArticleAt("reviewed")
+	if len(article.Revisions) != 2 || article.CurrentRevision != 2 {
+		t.Fatalf("expected revision 2, got %d revisions", len(article.Revisions))
+	}
+	rev := article.Revisions[1]
+	if rev.Author != editorAddr || rev.Proposer != proposerAddr || rev.ReviewHash != goodReviewHash {
+		t.Fatalf("attribution not recorded: %+v", rev)
+	}
+	if rev.ContentHash != hash || rev.PreviousContentHash != article.Revisions[0].ContentHash {
+		t.Fatal("revision chain broken")
+	}
+	if article.Author != ownerAddr {
+		t.Fatal("a reviewed publish must never change the article owner")
+	}
+}
+
+func TestOwnerMayPublishReviewedRevisionWithoutBeingEditor(t *testing.T) {
+	seedOwned(t, "ownermerge")
+	publishReviewed("ownermerge", "T", "S", "Topic", ownerAddr, "", "", "v2", proposerAddr, goodReviewHash)
+	article, _ := ArticleAt("ownermerge")
+	if article.Revisions[1].Author != ownerAddr {
+		t.Fatal("owner merge should be attributed to the owner as signer")
+	}
+}
+
+func TestReviewedRevisionAuthorization(t *testing.T) {
+	seedOwned(t, "authz")
+	expectPanic(t, "stranger", func() {
+		publishReviewed("authz", "T", "S", "Topic", strangerAddr, "", "", "v2", proposerAddr, goodReviewHash)
+	})
+	grantEditor("authz", ownerAddr, editorAddr)
+	revokeEditor("authz", ownerAddr, editorAddr)
+	expectPanic(t, "revoked editor", func() {
+		publishReviewed("authz", "T", "S", "Topic", editorAddr, "", "", "v2", proposerAddr, goodReviewHash)
+	})
+	expectPanic(t, "unknown article", func() {
+		publishReviewed("nope", "T", "S", "Topic", ownerAddr, "", "", "v2", proposerAddr, goodReviewHash)
+	})
+}
+
+func TestReviewedRevisionValidatesCommitment(t *testing.T) {
+	seedOwned(t, "commit")
+	for _, bad := range []string{"", "abc", strings.Repeat("A", 64), strings.Repeat("g", 64), goodReviewHash + "0"} {
+		bad := bad
+		expectPanic(t, "bad review hash "+bad, func() {
+			publishReviewed("commit", "T", "S", "Topic", ownerAddr, "", "", "v2", proposerAddr, bad)
+		})
+	}
+	expectPanic(t, "empty proposer", func() {
+		publishReviewed("commit", "T", "S", "Topic", ownerAddr, "", "", "v2", "  ", goodReviewHash)
+	})
+}
+
+func TestOriginalPublishPathStillOwnerOnly(t *testing.T) {
+	seedOwned(t, "legacy")
+	grantEditor("legacy", ownerAddr, editorAddr)
+	expectPanic(t, "editor via PublishArticle path", func() {
+		publishArticle("legacy", "T", "S", "Topic", editorAddr, "", "", "sneaky")
+	})
+}
+
+func TestAddressAndHashValidators(t *testing.T) {
+	if !validAddress(ownerAddr) {
+		t.Fatal("40-char g1 address must be valid")
+	}
+	for _, bad := range []string{"", "g1short", "x1" + strings.Repeat("a", 38), "g1" + strings.Repeat("A", 38), "g1" + strings.Repeat("a", 39)} {
+		if validAddress(bad) {
+			t.Fatalf("address %q must be rejected", bad)
+		}
+	}
+	if !validReviewHash(goodReviewHash) || validReviewHash(strings.ToUpper(goodReviewHash)) {
+		t.Fatal("review hash validator must require lowercase hex")
+	}
+}
+
+func TestRenderIncludesEditorsAndCommitments(t *testing.T) {
+	seedOwned(t, "render")
+	grantEditor("render", ownerAddr, editorAddr)
+	publishReviewed("render", "T", "S", "Topic", editorAddr, "", "", "v2", proposerAddr, goodReviewHash)
+	out := Render("")
+	for _, want := range []string{`"editors":["` + editorAddr + `"]`, `"proposer":"` + proposerAddr + `"`, `"reviewHash":"` + goodReviewHash + `"`, `"author":"` + ownerAddr + `"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("Render output missing %s in %s", want, out)
+		}
+	}
 }

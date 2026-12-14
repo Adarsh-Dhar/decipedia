@@ -2,13 +2,28 @@ package articles
 
 // Article state — immutable revisions grouped under a stable slug.
 //
-// Articles[slug].Revisions is append-only: PublishArticle never edits an
-// existing revision, mirroring content.article_revisions in Postgres.
-// Slugs are the article identity; revision numbers start at 1 and increment.
+// Articles[slug].Revisions is append-only: publishing never edits an existing
+// revision, mirroring content.article_revisions in Postgres. Slugs are the
+// article identity; revision numbers start at 1 and increment.
+//
+// Authorization model:
+//   - Article.Author is the owner: the address that created the article.
+//   - Article.Editors are addresses the owner explicitly granted merge rights.
+//   - PublishArticle (owner only) is the original, unreviewed publication path.
+//   - PublishReviewedRevision (owner or editor) records the proposer of a
+//     community edit and a commitment (ReviewHash) to the off-chain review
+//     bundle that approved it. The realm stores only the commitment; the
+//     reviews themselves live in the Decipedia database.
+//
+// State transitions live in pure helpers (publishRevision, grantEditor,
+// revokeEditor) so they can be unit-tested without a realm context. The
+// crossing entrypoints are in entrypoints.gno.
 
 type Revision struct {
 	Number              int
-	Author              string
+	Author              string // the signer that published this revision
+	Proposer            string // content author for reviewed revisions; "" otherwise
+	ReviewHash          string // sha256 commitment to the review bundle; "" otherwise
 	Title               string
 	Summary             string
 	Topic               string
@@ -22,6 +37,7 @@ type Revision struct {
 type Article struct {
 	Slug            string
 	Author          string
+	Editors         []string
 	CurrentRevision int
 	Revisions       []Revision
 }
@@ -35,6 +51,9 @@ const (
 	maxAuthorLength        = 120
 	maxContentLength       = 200000
 	maxRevisionsPerArticle = 10000
+	maxEditorsPerArticle   = 20
+	reviewHashLength       = 64
+	addressLength          = 40
 )
 
 func validSlug(slug string) bool {
@@ -50,42 +69,73 @@ func validSlug(slug string) bool {
 	return slug[0] != '-' && slug[len(slug)-1] != '-'
 }
 
-// PublishArticle creates an article or appends a new immutable revision.
-// It is a crossing function: call it via MsgCall.
-//
-//	slug          — lowercase URL-safe article slug (a-z, 0-9, hyphens)
-//	title         — revision title (required, <= 200 chars)
-//	summary       — short summary (<= 1000 chars)
-//	topic         — topic label recorded on the revision
-//	tagsArg       — comma-separated tags; order is irrelevant to the hash
-//	referencesArg — comma-separated reference URLs; order is irrelevant
-//	content       — full article body in Markdown (required, <= 200k chars)
-//
-// The publisher is never an argument. PublishArticle requires a direct user
-// call and records cur.Previous().Address() as both the article creator and
-// the revision author. Only the creator may append a revision, matching the
-// backend publication policy.
-//
-// Returns the decipedia-content-hash/v1 content hash of the resulting
-// current revision. If the submitted snapshot hashes identically to the
-// latest revision, no new revision is appended (idempotent republish).
-//
-// Failure is represented by a panic: the transaction reverts and no state
-// is written.
-func PublishArticle(cur realm, slug, title, summary, topic, tagsArg, referencesArg, content string) string {
-	if !cur.IsCurrent() {
-		panic("PublishArticle: invalid realm context")
+// validAddress accepts the bech32 form of a Gno address (g1 + 38 chars).
+func validAddress(addr string) bool {
+	if len(addr) != addressLength || addr[0] != 'g' || addr[1] != '1' {
+		return false
 	}
-	caller := cur.Previous()
-	if !caller.IsUserCall() {
-		panic("PublishArticle: direct user call required")
+	for i := 2; i < len(addr); i++ {
+		c := addr[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+			return false
+		}
 	}
-	return publishArticle(slug, title, summary, topic, caller.Address().String(), tagsArg, referencesArg, content)
+	return true
 }
 
-// publishArticle holds the state transition so it can be unit-tested
-// without a realm context.
+// validReviewHash requires 64 lowercase hex characters (a SHA-256 digest).
+func validReviewHash(hash string) bool {
+	if len(hash) != reviewHashLength {
+		return false
+	}
+	for i := 0; i < len(hash); i++ {
+		c := hash[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func validLoginNonce(nonce string) bool {
+	return len(nonce) >= 16 && len(nonce) <= 128
+}
+
+func isEditor(article Article, addr string) bool {
+	for _, editor := range article.Editors {
+		if editor == addr {
+			return true
+		}
+	}
+	return false
+}
+
+// IsEditor reports whether addr holds merge rights on the article.
+func IsEditor(slug, addr string) bool {
+	article, ok := Articles[slug]
+	return ok && isEditor(article, addr)
+}
+
+// publishArticle is the original owner-only publication path. It holds the
+// state transition so it can be unit-tested without a realm context.
 func publishArticle(slug, title, summary, topic, author, tagsArg, referencesArg, content string) string {
+	return publishRevision(slug, title, summary, topic, author, tagsArg, referencesArg, content, "", "", false)
+}
+
+// publishReviewed appends a revision on behalf of a reviewed proposal. The
+// author must be the owner or an editor and the article must already exist.
+func publishReviewed(slug, title, summary, topic, author, tagsArg, referencesArg, content, proposer, reviewHash string) string {
+	proposer = normalizeText(proposer)
+	if proposer == "" || len(proposer) > maxAuthorLength {
+		panic("PublishReviewedRevision: proposer is required and must be <= 120 chars")
+	}
+	if !validReviewHash(reviewHash) {
+		panic("PublishReviewedRevision: reviewHash must be 64 lowercase hex characters")
+	}
+	return publishRevision(slug, title, summary, topic, author, tagsArg, referencesArg, content, proposer, reviewHash, true)
+}
+
+func publishRevision(slug, title, summary, topic, author, tagsArg, referencesArg, content, proposer, reviewHash string, reviewed bool) string {
 	slug = normalizeText(slug)
 	title = normalizeText(title)
 	summary = normalizeText(summary)
@@ -114,8 +164,15 @@ func publishArticle(slug, title, summary, topic, author, tagsArg, referencesArg,
 	newHash := ContentHash(title, summary, topic, content, tags, references)
 
 	article, exists := Articles[slug]
-	if !exists {
-		article = Article{Slug: slug, Author: author, CurrentRevision: 0, Revisions: []Revision{}}
+	if reviewed {
+		if !exists {
+			panic("PublishReviewedRevision: article does not exist")
+		}
+		if article.Author != author && !isEditor(article, author) {
+			panic("PublishReviewedRevision: only the owner or an editor may publish reviewed revisions")
+		}
+	} else if !exists {
+		article = Article{Slug: slug, Author: author, Editors: []string{}, CurrentRevision: 0, Revisions: []Revision{}}
 	} else if article.Author != author {
 		panic("PublishArticle: only the original author may publish revisions")
 	}
@@ -136,6 +193,8 @@ func publishArticle(slug, title, summary, topic, author, tagsArg, referencesArg,
 	revision := Revision{
 		Number:              len(article.Revisions) + 1,
 		Author:              author,
+		Proposer:            proposer,
+		ReviewHash:          reviewHash,
 		Title:               title,
 		Summary:             summary,
 		Topic:               topic,
@@ -151,5 +210,43 @@ func publishArticle(slug, title, summary, topic, author, tagsArg, referencesArg,
 	return newHash
 }
 
-// splitListArg and normalizeList live in hash.gno so the canonicalization
-// rules stay in exactly one place.
+// grantEditor lets the owner add an editor. Granting twice is a no-op.
+func grantEditor(slug, owner, editor string) {
+	article, ok := Articles[slug]
+	if !ok {
+		panic("GrantEditor: article does not exist")
+	}
+	if article.Author != owner {
+		panic("GrantEditor: only the owner may grant editors")
+	}
+	if editor == article.Author {
+		panic("GrantEditor: the owner already has full rights")
+	}
+	if isEditor(article, editor) {
+		return
+	}
+	if len(article.Editors) >= maxEditorsPerArticle {
+		panic("GrantEditor: editor limit reached")
+	}
+	article.Editors = append(article.Editors, editor)
+	Articles[slug] = article
+}
+
+// revokeEditor removes an editor. Revoking a non-editor is a no-op.
+func revokeEditor(slug, owner, editor string) {
+	article, ok := Articles[slug]
+	if !ok {
+		panic("RevokeEditor: article does not exist")
+	}
+	if article.Author != owner {
+		panic("RevokeEditor: only the owner may revoke editors")
+	}
+	kept := []string{}
+	for _, existing := range article.Editors {
+		if existing != editor {
+			kept = append(kept, existing)
+		}
+	}
+	article.Editors = kept
+	Articles[slug] = article
+}

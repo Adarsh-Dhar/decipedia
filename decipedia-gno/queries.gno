@@ -34,11 +34,12 @@ func CurrentContentHash(slug string) string {
 }
 
 // Render produces the realm value returned by abci_query on the realm path.
-// It is a JSON document containing every article's slug, author, current
-// revision number and each revision's number/author/contentHash — enough for
-// an indexer to confirm that a given content hash was published on-chain.
-// The full revision bodies are included for transparency; indexers should
-// only rely on the hash fields.
+// It is a JSON document containing every article's slug, owner, editors,
+// current revision number and each revision's number/author/proposer/
+// reviewHash/contentHash — enough for an indexer to confirm that a given
+// content hash was published on-chain, by whom, and under which review
+// commitment. The full revision bodies are included for transparency;
+// indexers should only rely on the hash and address fields.
 func Render(path string) string {
 	buf := []byte(`{"articles":[`)
 	slugs := ListArticleSlugs()
@@ -52,19 +53,27 @@ func Render(path string) string {
 		buf = append(buf, ',')
 		buf = appendJSONStringField(buf, "author", article.Author)
 		buf = append(buf, ',')
-		buf = append(buf, '"', 'c', 'u', 'r', 'r', 'e', 'n', 't', 'R', 'e', 'v', 'i', 's', 'i', 'o', 'n', '"', ':')
+		buf = appendJSONKey(buf, "editors")
+		buf = appendJSONList(buf, article.Editors)
+		buf = append(buf, ',')
+		buf = appendJSONKey(buf, "currentRevision")
 		buf = append(buf, strconv.Itoa(article.CurrentRevision)...)
 		buf = append(buf, ',')
-		buf = append(buf, '"', 'r', 'e', 'v', 'i', 's', 'i', 'o', 'n', 's', '"', ':', '[')
+		buf = appendJSONKey(buf, "revisions")
+		buf = append(buf, '[')
 		for j, rev := range article.Revisions {
 			if j > 0 {
 				buf = append(buf, ',')
 			}
 			buf = append(buf, '{')
-			buf = append(buf, '"', 'n', 'u', 'm', 'b', 'e', 'r', '"', ':')
+			buf = appendJSONKey(buf, "number")
 			buf = append(buf, strconv.Itoa(rev.Number)...)
 			buf = append(buf, ',')
 			buf = appendJSONStringField(buf, "author", rev.Author)
+			buf = append(buf, ',')
+			buf = appendJSONStringField(buf, "proposer", rev.Proposer)
+			buf = append(buf, ',')
+			buf = appendJSONStringField(buf, "reviewHash", rev.ReviewHash)
 			buf = append(buf, ',')
 			buf = appendJSONStringField(buf, "title", rev.Title)
 			buf = append(buf, ',')
@@ -72,10 +81,10 @@ func Render(path string) string {
 			buf = append(buf, ',')
 			buf = appendJSONStringField(buf, "previousContentHash", rev.PreviousContentHash)
 			buf = append(buf, ',')
-			buf = append(buf, '"', 't', 'a', 'g', 's', '"', ':')
+			buf = appendJSONKey(buf, "tags")
 			buf = appendJSONList(buf, rev.Tags)
 			buf = append(buf, ',')
-			buf = append(buf, '"', 'r', 'e', 'f', 'e', 'r', 'e', 'n', 'c', 'e', 's', '"', ':')
+			buf = appendJSONKey(buf, "references")
 			buf = appendJSONList(buf, rev.References)
 			buf = append(buf, '}')
 		}

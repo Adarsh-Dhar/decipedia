@@ -219,7 +219,9 @@ export async function publishConfirmedPublication(client, { intent, transactionH
     tags: articleSnapshot.tags || [],
     content: articleSnapshot.content,
     references: articleSnapshot.references || [],
-    authorId: current.contributorId,
+    // A reviewed merge credits the proposer as content author; the signing
+    // merger is recorded separately in revision_attributions.
+    authorId: snapshot.proposerContributorId || current.contributorId,
     revisionSummary: snapshot.revisionSummary,
   })
 
@@ -248,6 +250,29 @@ export async function publishConfirmedPublication(client, { intent, transactionH
     transactionHash,
     verificationStatus: 'verified',
   })
+  if (snapshot.proposalId) {
+    await client.query(
+      `insert into content.revision_attributions (revision_id, proposal_id, proposer_id, merged_by_id, review_hash)
+       values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5)
+       on conflict (revision_id) do nothing`,
+      [revisionId, snapshot.proposalId, snapshot.proposerContributorId || null, current.contributorId, snapshot.reviewHash || null],
+    )
+    await client.query(
+      `update content.edit_proposals
+          set status = 'merged', merged_revision_id = $2::uuid, merged_by_id = $3::uuid,
+              merged_at = coalesce(merged_at, now()), updated_at = now()
+        where id = $1::uuid and status in ('open', 'approved')`,
+      [snapshot.proposalId, revisionId, current.contributorId],
+    )
+  }
+  if (snapshot.forkOf?.sourceArticleId && snapshot.forkOf?.sourceRevisionId) {
+    await client.query(
+      `insert into content.article_forks (fork_article_id, source_article_id, source_revision_id, forked_by_id)
+       values ($1::uuid, $2::uuid, $3::uuid, $4::uuid)
+       on conflict (fork_article_id) do nothing`,
+      [articleId, snapshot.forkOf.sourceArticleId, snapshot.forkOf.sourceRevisionId, current.contributorId],
+    )
+  }
   await markPublicationIntentConfirmed(client, { id: current.id, articleId, revisionId })
   return { articleId, revisionId, revisionNumber: published?.revisionNumber || null, contentHash: current.contentHash }
 }

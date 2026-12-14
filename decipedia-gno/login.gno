@@ -14,7 +14,3 @@ func Login(cur realm, nonce string) string {
 	}
 	return nonce
 }
-
-func validLoginNonce(nonce string) bool {
-	return len(nonce) >= 16 && len(nonce) <= 128
-}
