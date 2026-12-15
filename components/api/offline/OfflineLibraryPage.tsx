@@ -7,7 +7,7 @@ import remarkGfm from 'remark-gfm'
 import rehypeSanitize from 'rehype-sanitize'
 import { ArrowLeft, BookOpen, RefreshCw, Trash2 } from 'lucide-react'
 import { clearReadingProgress, getOfflineArticle, listOfflineArticles, listReadingProgress, offlineStorageAvailable, removeOfflineArticle, saveOfflineArticle, saveReadingProgress, type OfflineArticle, type ReadingProgress } from '@/lib/offline-db'
-import { updateSavedBookmark } from '@/lib/account-data'
+import { syncReadingProgress } from '@/lib/account-data'
 
 function dateLabel(value: string | null | undefined) {
   if (!value) return 'unknown date'
@@ -40,9 +40,11 @@ export function OfflineLibraryPage() {
     return () => window.clearTimeout(timer)
   }, [refresh])
 
-  // Flush queued reading progress to the account bookmarks whenever the
-  // network is reachable. Entries that fail to sync stay queued for the
-  // next attempt — progress recorded offline is never lost.
+  // Flush queued reading progress to the account whenever the network is
+  // reachable. Progress syncs through the dedicated reading-progress
+  // endpoint, so offline-only articles (never bookmarked) still sync.
+  // Entries that fail stay queued for the next attempt — progress recorded
+  // offline is never lost.
   const syncProgress = useCallback(async () => {
     if (!available || !navigator.onLine) return
     let queued: ReadingProgress[] = []
@@ -53,10 +55,10 @@ export function OfflineLibraryPage() {
     }
     for (const entry of queued) {
       try {
-        await updateSavedBookmark(entry.slug, { progress: entry.progress })
+        await syncReadingProgress(entry.slug, entry.progress)
         await clearReadingProgress(entry.slug)
       } catch {
-        // Not signed in, article not bookmarked, or still offline — keep queued.
+        // Not signed in or still unreachable — keep queued for retry.
       }
     }
   }, [available])
@@ -64,9 +66,12 @@ export function OfflineLibraryPage() {
   useEffect(() => {
     const timer = window.setTimeout(() => void syncProgress(), 0)
     window.addEventListener('online', syncProgress)
+    // Signing in or returning to the tab also retries the queue.
+    window.addEventListener('focus', syncProgress)
     return () => {
       window.clearTimeout(timer)
       window.removeEventListener('online', syncProgress)
+      window.removeEventListener('focus', syncProgress)
     }
   }, [syncProgress])
 

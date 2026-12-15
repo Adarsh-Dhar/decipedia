@@ -423,51 +423,15 @@ export function createTranslationService(db) {
 
       // Approval requires a concrete, verifiable target: a target article
       // whose current revision content matches the recorded translation
-      // hash, in the proposal's target language. Anything less cannot create
-      // a trustworthy translation link.
-      let targetArticle = null
-      let targetRevision = null
-      let targetLanguageSet = null
+      // hash, in the proposal's target language. The authoritative checks
+      // run inside the approval transaction under row locks — anything
+      // verified here outside the lock could change before commit.
       if (decision === 'approved') {
         if (!proposal.targetArticleId || !proposal.targetSlug) {
           throw conflict('This proposal has no target article and cannot be approved.')
         }
         if (!proposal.translatedContentHash) {
           throw conflict('This proposal has no translated content hash and cannot be approved.')
-        }
-        targetArticle = await getArticleBySlug(db, proposal.targetSlug)
-        if (!targetArticle) throw notFound('The target article does not exist.')
-        if (targetArticle.id !== proposal.targetArticleId) {
-          throw conflict('The target article no longer matches this proposal.')
-        }
-        targetLanguageSet = await getArticleLanguage(db, targetArticle.id)
-        if (targetLanguageSet && targetLanguageSet !== proposal.targetLanguage) {
-          throw conflict(`The target article's language is '${targetLanguageSet}', not '${proposal.targetLanguage}'.`)
-        }
-        if (!targetArticle.revisionId) {
-          throw conflict('The target article has no published revision to verify against.')
-        }
-        const revision = await db.query(
-          `select r.content_hash as "contentHash", r.title, r.summary, r.content,
-                  r.tags, r.reference_urls as "referenceUrls", t.name as "topicName"
-             from content.article_revisions r
-             left join content.topics t on t.id = r.topic_id
-            where r.id = $1::uuid limit 1`,
-          [targetArticle.revisionId],
-        )
-        targetRevision = revision.rows[0] || null
-        if (!targetRevision) throw conflict('The target article has no published revision to verify against.')
-        const expectedHash = targetRevision.contentHash
-          || hashArticleContent({
-            title: targetRevision.title,
-            summary: targetRevision.summary,
-            topic: targetRevision.topicName,
-            tags: targetRevision.tags,
-            content: targetRevision.content,
-            references: targetRevision.referenceUrls,
-          })
-        if (String(expectedHash).toLowerCase() !== String(proposal.translatedContentHash).toLowerCase()) {
-          throw conflict('The target article content does not match the recorded translation hash. Update the translation and resubmit the proposal.')
         }
       }
 
@@ -476,17 +440,66 @@ export function createTranslationService(db) {
         if (!locked || locked.status !== 'pending_review') {
           throw conflict('This proposal is no longer pending review.')
         }
+        if (locked.targetArticleId !== proposal.targetArticleId
+            || locked.translatedContentHash !== proposal.translatedContentHash) {
+          throw conflict('This proposal changed while it was under review. Reload and review it again.')
+        }
+
+        let sourceCurrentRevisionId = null
+        let targetLanguage = null
         if (decision === 'approved') {
-          // Re-check inside the lock: the source may have moved while the
-          // reviewer was deciding, which makes the recorded source revision
-          // stale.
-          if (locked.sourceRevisionId && locked.sourceCurrentRevisionId
-              && locked.sourceRevisionId !== locked.sourceCurrentRevisionId) {
+          // Lock the proposal (done above), then the source and target
+          // article rows, and re-verify everything under the locks: the
+          // source revision the proposal was reviewed against, the target
+          // article's current revision content hash, and its language. A
+          // revision published between review and approval can never slip
+          // through — the whole decision commits or rolls back together.
+          const articleRows = await tx.query(
+            `select id, current_revision_id as "currentRevisionId", language
+               from content.articles
+              where id = any($1::uuid[])
+              order by id
+              for update`,
+            [[locked.sourceArticleId, locked.targetArticleId]],
+          )
+          const sourceRow = articleRows.rows.find((row) => row.id === locked.sourceArticleId)
+          const targetRow = articleRows.rows.find((row) => row.id === locked.targetArticleId)
+          if (!sourceRow) throw notFound('The source article does not exist.')
+          if (!targetRow) throw notFound('The target article does not exist.')
+          sourceCurrentRevisionId = sourceRow.currentRevisionId || null
+          targetLanguage = targetRow.language || null
+
+          if (locked.sourceRevisionId && sourceCurrentRevisionId
+              && locked.sourceRevisionId !== sourceCurrentRevisionId) {
             throw conflict('The source article has changed since this proposal was submitted. The proposal must be resubmitted for review.')
           }
-          if (locked.targetArticleId !== proposal.targetArticleId
-              || locked.translatedContentHash !== proposal.translatedContentHash) {
-            throw conflict('This proposal changed while it was under review. Reload and review it again.')
+          if (targetLanguage && targetLanguage !== locked.targetLanguage) {
+            throw conflict(`The target article's language is '${targetLanguage}', not '${locked.targetLanguage}'.`)
+          }
+          if (!targetRow.currentRevisionId) {
+            throw conflict('The target article has no published revision to verify against.')
+          }
+          const revision = await tx.query(
+            `select r.content_hash as "contentHash", r.title, r.summary, r.content,
+                    r.tags, r.reference_urls as "referenceUrls", t.name as "topicName"
+               from content.article_revisions r
+               left join content.topics t on t.id = r.topic_id
+              where r.id = $1::uuid limit 1`,
+            [targetRow.currentRevisionId],
+          )
+          const targetRevision = revision.rows[0] || null
+          if (!targetRevision) throw conflict('The target article has no published revision to verify against.')
+          const expectedHash = targetRevision.contentHash
+            || hashArticleContent({
+              title: targetRevision.title,
+              summary: targetRevision.summary,
+              topic: targetRevision.topicName,
+              tags: targetRevision.tags,
+              content: targetRevision.content,
+              references: targetRevision.referenceUrls,
+            })
+          if (String(expectedHash).toLowerCase() !== String(locked.translatedContentHash).toLowerCase()) {
+            throw conflict('The target article content does not match the recorded translation hash. Update the translation and resubmit the proposal.')
           }
         }
         await updateTranslationProposal(tx, proposal.id, {
@@ -509,7 +522,7 @@ export function createTranslationService(db) {
         // translation of the source, bound to the translated source revision,
         // and stamp the target's language when it was never set.
         if (decision === 'approved' && locked.targetArticleId) {
-          if (!targetLanguageSet) {
+          if (!targetLanguage) {
             await setArticleLanguage(tx, locked.targetArticleId, locked.targetLanguage)
           }
           await insertTranslation(tx, {
@@ -517,7 +530,7 @@ export function createTranslationService(db) {
             translationArticleId: locked.targetArticleId,
             language: locked.targetLanguage,
             createdById: contributor.id,
-            basedOnRevisionId: locked.sourceRevisionId || source.revisionId || null,
+            basedOnRevisionId: locked.sourceRevisionId || sourceCurrentRevisionId || null,
           })
         }
         return locked

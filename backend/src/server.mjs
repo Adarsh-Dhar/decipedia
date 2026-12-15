@@ -36,6 +36,12 @@ const sessionSecret = process.env.SESSION_SECRET
 if (!sessionSecret) throw new Error('SESSION_SECRET is required (>= 32 bytes).')
 const internalKey = process.env.INTERNAL_API_KEY
 if (!internalKey) throw new Error('INTERNAL_API_KEY is required (>= 32 bytes).')
+// Viewer-dedup hashes must stay stable across restarts and instances; a
+// process-local fallback would reset deduplication on every deploy, so
+// production refuses to start without an explicit secret.
+if (process.env.NODE_ENV === 'production' && !process.env.ANALYTICS_HASH_SECRET) {
+  throw new Error('ANALYTICS_HASH_SECRET is required in production.')
+}
 const realmPath = process.env.GNO_REALM_PATH || process.env.GNO_ARTICLE_REALM
 
 const server = createApiServer({

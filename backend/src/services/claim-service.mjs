@@ -16,11 +16,14 @@ import { insertDispute } from '../repositories/dispute-repository.mjs'
 import {
   getClaimSource,
   getLiveAssessmentByAssessor,
+  getLiveQualityAssessmentByAssessor,
   insertClaimSourceAssessment,
   insertClaimSources,
+  insertSourceQualityAssessment,
   listAssessmentsForClaims,
   listChecksForRevisionUrls,
   listClaimSourcesForClaims,
+  listQualityAssessmentsForClaims,
 } from '../repositories/claim-source-repository.mjs'
 import { getArticleBySlug } from '../repositories/article-repository.mjs'
 import { getRevisionById, getRevisionByNumber } from '../repositories/revision-repository.mjs'
@@ -49,7 +52,16 @@ const ASSESSMENT_VERDICTS = new Set([
   'supports', 'partially_supports', 'contradicts', 'not_relevant', 'quality_concern',
 ])
 
-function toSource(row, availability = null, assessments = []) {
+// Source-quality dimensions: independent of claim support. Each accepts
+// 'unknown'; an assessment must set at least one dimension to a real value.
+const QUALITY_DIMENSIONS = {
+  authority: new Set(['high', 'medium', 'low', 'unknown']),
+  sourceKind: new Set(['primary', 'secondary', 'tertiary', 'unknown']),
+  peerReviewed: new Set(['yes', 'no', 'unknown']),
+  methodology: new Set(['rigorous', 'adequate', 'weak', 'unknown']),
+}
+
+function toSource(row, availability = null, assessments = [], qualityAssessments = []) {
   return {
     id: row.id,
     claimId: row.claimId,
@@ -60,6 +72,23 @@ function toSource(row, availability = null, assessments = []) {
     createdBy: row.createdByUsername ? { username: row.createdByUsername, name: row.createdByName } : null,
     createdAt: iso(row.createdAt),
     assessments: assessments.map(toAssessment),
+    qualityAssessments: qualityAssessments.map(toQualityAssessment),
+  }
+}
+
+function toQualityAssessment(row) {
+  return {
+    id: row.id,
+    claimSourceId: row.claimSourceId,
+    claimId: row.claimId,
+    authority: row.authority || 'unknown',
+    sourceKind: row.sourceKind || 'unknown',
+    peerReviewed: row.peerReviewed || 'unknown',
+    methodology: row.methodology || 'unknown',
+    rationale: row.rationale || null,
+    assessor: row.assessorUsername ? { username: row.assessorUsername, name: row.assessorName } : null,
+    createdAt: iso(row.createdAt),
+    supersededAt: iso(row.supersededAt),
   }
 }
 
@@ -390,6 +419,7 @@ export function createClaimService(db) {
       }
       const sources = await listClaimSourcesForClaims(db, [claim.id])
       const assessments = await listAssessmentsForClaims(db, [claim.id])
+      const qualityAssessments = await listQualityAssessmentsForClaims(db, [claim.id])
       const checks = await listChecksForRevisionUrls(db, claim.revisionId, sources.map((s) => s.referenceUrl))
       const checkByUrl = new Map(checks.map((c) => [c.url, c]))
       const assessmentsBySource = new Map()
@@ -397,6 +427,12 @@ export function createClaimService(db) {
         const list = assessmentsBySource.get(assessment.claimSourceId) || []
         list.push(assessment)
         assessmentsBySource.set(assessment.claimSourceId, list)
+      }
+      const qualityBySource = new Map()
+      for (const assessment of qualityAssessments) {
+        const list = qualityBySource.get(assessment.claimSourceId) || []
+        list.push(assessment)
+        qualityBySource.set(assessment.claimSourceId, list)
       }
       const revision = await getRevisionById(db, article.id, claim.revisionId)
       const referenceUrls = revision?.referenceUrls || article.referenceUrls || []
@@ -408,7 +444,7 @@ export function createClaimService(db) {
             status: check.status,
             httpStatus: check.httpStatus ?? null,
             checkedAt: iso(check.checkedAt),
-          } : null, assessmentsBySource.get(source.id) || [])
+          } : null, assessmentsBySource.get(source.id) || [], qualityBySource.get(source.id) || [])
         }),
       }
     },
@@ -495,6 +531,96 @@ export function createClaimService(db) {
           claimSourceId: source.id,
           claimId: claim.id,
           verdict,
+          rationale,
+          assessor: { username: contributor.username, name: contributor.name },
+          createdAt: iso(new Date()),
+          supersededAt: null,
+        },
+      }
+    },
+
+    // Authenticated: a qualified reviewer or moderator records an
+    // independent source-quality assessment — authority, primary vs
+    // secondary material, peer-review status and methodological quality.
+    // This is deliberately separate from the support verdict: a reliable
+    // source can still contradict a claim, and a weak source can still
+    // support one. Same reviewer rules and history-preserving supersede
+    // semantics as support assessments.
+    async assessSourceQuality(ownerAddress, rawClaimId, input = {}) {
+      if (!UUID_PATTERN.test(String(rawClaimId))) throw notFound('The requested claim does not exist.')
+      const claim = await getClaim(db, rawClaimId)
+      if (!claim || claim.deletedAt) throw notFound('The requested claim does not exist.')
+      const article = await getArticleBySlug(db, claim.articleSlug)
+      if (!article) throw notFound('The requested article does not exist.')
+
+      const contributor = await getContributorByOwnerAddress(db, ownerAddress)
+      if (!contributor) throw badRequest('Link a contributor profile before assessing sources.')
+      if (claim.createdById && contributor.id === claim.createdById) {
+        throw forbidden('You cannot assess sources for a claim you recorded.')
+      }
+
+      const claimSourceId = String(input.claimSourceId || '')
+      if (!UUID_PATTERN.test(claimSourceId)) throw badRequest('claimSourceId must be a UUID.')
+      const source = await getClaimSource(db, claimSourceId)
+      if (!source || source.claimId !== claim.id) {
+        throw notFound('The requested claim source does not exist.')
+      }
+
+      const dimensions = {}
+      let assessed = 0
+      for (const [field, allowed] of Object.entries(QUALITY_DIMENSIONS)) {
+        const value = String(input[field] ?? 'unknown').trim().toLowerCase() || 'unknown'
+        if (!allowed.has(value)) {
+          throw badRequest(`${field} must be one of: ${[...allowed].join(', ')}.`)
+        }
+        dimensions[field] = value
+        if (value !== 'unknown') assessed += 1
+      }
+      if (!assessed) {
+        throw badRequest('At least one quality dimension must be set to a real value (not \'unknown\').')
+      }
+      const rationale = String(input.rationale || '').trim().normalize('NFC')
+      if (rationale.length < 10 || rationale.length > 2000) {
+        throw badRequest('rationale is required and must be 10-2000 characters.')
+      }
+
+      const revision = await getRevisionById(db, article.id, claim.revisionId)
+      const topicId = revision?.topicId || null
+      await requireModeratorOrQualifiedReviewer(db, ownerAddress, contributor.id, topicId)
+
+      // The quality insert (which supersedes any previous live assessment)
+      // and the reputation credit commit together. Reputation is only
+      // awarded for the assessor's FIRST live assessment of a source of any
+      // kind — a support verdict and a quality verdict on the same source
+      // cannot both farm points.
+      const assessmentId = await db.withTransaction(async (tx) => {
+        const priorQuality = await getLiveQualityAssessmentByAssessor(tx, source.id, contributor.id)
+        const priorSupport = await getLiveAssessmentByAssessor(tx, source.id, contributor.id)
+        const id = await insertSourceQualityAssessment(tx, {
+          claimSourceId: source.id,
+          claimId: claim.id,
+          assessorId: contributor.id,
+          ...dimensions,
+          rationale,
+        })
+        if (!priorQuality && !priorSupport) {
+          await recordReputationEvent(tx, {
+            contributorId: contributor.id,
+            eventType: 'source_assessment',
+            topicId,
+            articleId: article.id,
+            idempotencyKey: `source_quality:${source.id}:${contributor.id}`,
+            detail: { claimId: claim.id, claimSourceId: source.id, kind: 'quality', ...dimensions },
+          })
+        }
+        return id
+      })
+      return {
+        assessment: {
+          id: assessmentId,
+          claimSourceId: source.id,
+          claimId: claim.id,
+          ...dimensions,
           rationale,
           assessor: { username: contributor.username, name: contributor.name },
           createdAt: iso(new Date()),

@@ -16,6 +16,8 @@ import {
   updateAccountBookmark,
   updateAccountBookmarkCollection,
   upsertAccountDraft,
+  upsertAccountReadingProgress,
+  listAccountReadingProgress,
 } from '../repositories/account-repository.mjs'
 import { randomUUID } from 'node:crypto'
 import { getArticleBySlug } from '../repositories/article-repository.mjs'
@@ -270,6 +272,12 @@ export function createAccountService(db) {
         ...(progress !== null ? { progress } : {}),
       })
       if (!updated) throw notFound('The requested bookmark does not exist.')
+      // Keep the account-level reading-progress record in step with the
+      // bookmark. Best-effort: the bookmark update must not fail if the
+      // progress table is unavailable (e.g. migration not yet applied).
+      if (progress !== null) {
+        await upsertAccountReadingProgress(db, ownerAddress, slug, { progress, read }).catch(() => null)
+      }
       // Completion counts once: the first time reading progress reaches 100%.
       if (progress === 100 && updated.previousProgress !== 100) {
         const article = await getArticleBySlug(db, slug)
@@ -283,6 +291,48 @@ export function createAccountService(db) {
     async removeBookmark(ownerAddress, rawSlug) {
       await removeAccountBookmark(db, ownerAddress, articleSlug(rawSlug))
       return { articleSlug: articleSlug(rawSlug), saved: false }
+    },
+
+    // Account-level reading progress, independent of bookmarks. Offline
+    // reading syncs here so progress is recorded even for articles that
+    // were never saved — downloading an article offline must not
+    // implicitly bookmark it. When a bookmark does exist its progress is
+    // kept in step, but no bookmark is ever created by this path.
+    async listReadingProgress(ownerAddress) {
+      const rows = await listAccountReadingProgress(db, ownerAddress)
+      return {
+        items: rows.map((row) => ({
+          articleSlug: row.articleSlug,
+          progress: row.progress,
+          readAt: row.readAt ? new Date(row.readAt).toISOString() : null,
+          updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : null,
+        })),
+      }
+    },
+
+    async updateReadingProgress(ownerAddress, input) {
+      if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw badRequest('The request body must be a JSON object.')
+      }
+      const slug = articleSlug(String(input.articleSlug || ''))
+      const article = await getArticleBySlug(db, slug)
+      if (!article) throw notFound('The requested article does not exist.')
+      const progress = Number(input.progress)
+      if (!Number.isInteger(progress) || progress < 0 || progress > 100) {
+        throw badRequest('progress must be an integer between 0 and 100.')
+      }
+      const read = typeof input.read === 'boolean' ? input.read : undefined
+      const updated = await upsertAccountReadingProgress(db, ownerAddress, slug, { progress, read })
+      // Mirror the progress onto an existing bookmark (never creates one).
+      await updateAccountBookmark(db, ownerAddress, slug, {
+        progress,
+        ...(read !== undefined ? { read } : {}),
+      }).catch(() => null)
+      // Completion counts once: the first time progress reaches 100%.
+      if (progress === 100 && updated?.previousProgress !== 100) {
+        await recordEngagementForActor(db, { articleId: article.id, event: 'completion', actorKey: ownerAddress })
+      }
+      return { articleSlug: slug, progress, synced: true }
     },
 
     // --- Bookmark collections -------------------------------------------------

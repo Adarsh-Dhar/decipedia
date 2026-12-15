@@ -1019,6 +1019,21 @@ export const claimSourceAssessmentSchema = z.object({
 }).strict()
 export type ApiClaimSourceAssessment = z.infer<typeof claimSourceAssessmentSchema>
 
+export const claimSourceQualityAssessmentSchema = z.object({
+  id: z.string(),
+  claimSourceId: z.string(),
+  claimId: z.string(),
+  authority: z.string().optional(),
+  sourceKind: z.string().optional(),
+  peerReviewed: z.string().optional(),
+  methodology: z.string().optional(),
+  rationale: z.string().nullable().optional(),
+  assessor: contributorRefSchema.optional(),
+  createdAt: z.string().nullable().optional(),
+  supersededAt: z.string().nullable().optional(),
+}).strict()
+export type ApiClaimSourceQualityAssessment = z.infer<typeof claimSourceQualityAssessmentSchema>
+
 export const claimSourceSchema = z.object({
   id: z.string(),
   claimId: z.string(),
@@ -1033,6 +1048,7 @@ export const claimSourceSchema = z.object({
   createdBy: contributorRefSchema.optional(),
   createdAt: z.string().nullable().optional(),
   assessments: z.array(claimSourceAssessmentSchema),
+  qualityAssessments: z.array(claimSourceQualityAssessmentSchema).optional(),
 }).strict()
 export type ApiClaimSource = z.infer<typeof claimSourceSchema>
 
@@ -1052,6 +1068,11 @@ export const claimAssessmentResponseSchema = z.object({
   assessment: claimSourceAssessmentSchema,
 }).strict()
 export type ApiClaimAssessment = z.infer<typeof claimAssessmentResponseSchema>
+
+export const claimQualityAssessmentResponseSchema = z.object({
+  assessment: claimSourceQualityAssessmentSchema,
+}).strict()
+export type ApiClaimQualityAssessment = z.infer<typeof claimQualityAssessmentResponseSchema>
 
 export const transparencyDimensionSchema = z.object({
   key: z.string(), label: z.string(), score: z.number().nullable(),
@@ -1127,7 +1148,9 @@ const archiveStoreConfigSchema = z.object({
   name: z.string(),
   kind: z.string(),
   provider: z.string().nullable(),
+  providerDeclared: z.boolean().nullable().optional(),
   failureDomain: z.string().nullable(),
+  failureDomainDeclared: z.boolean().nullable().optional(),
   authenticated: z.boolean().nullable(),
   independent: z.boolean(),
 }).strict()

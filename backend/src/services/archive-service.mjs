@@ -135,8 +135,19 @@ export function createArchiveService(db, { fetchImpl = fetch } = {}) {
     if (production) {
       if (!isRemoteStore(primary)) {
         problems.push('production archival requires a remote primary object store (ARCHIVE_OBJECT_STORE_URL); local storage cannot be the permanent archive')
-      } else if (!primary.authenticated) {
-        problems.push('the primary object store requires authentication (ARCHIVE_OBJECT_STORE_TOKEN)')
+      } else {
+        if (!primary.authenticated) {
+          problems.push('the primary object store requires authentication (ARCHIVE_OBJECT_STORE_TOKEN)')
+        }
+        // Provider and failure domain must be explicitly declared — values
+        // derived from the store URL do not prove the store's failure
+        // isolation and cannot satisfy the durability policy.
+        if (primary.providerDeclared === false) {
+          problems.push('the primary object store must declare its provider (ARCHIVE_OBJECT_STORE_PROVIDER)')
+        }
+        if (primary.failureDomainDeclared === false) {
+          problems.push('the primary object store must declare its failure domain (ARCHIVE_OBJECT_STORE_FAILURE_DOMAIN)')
+        }
       }
       const remoteReplicas = replicas.filter(isRemoteStore)
       if (remoteReplicas.length === 0) {
@@ -145,6 +156,12 @@ export function createArchiveService(db, { fetchImpl = fetch } = {}) {
         for (const replica of remoteReplicas) {
           if (!replica.authenticated) {
             problems.push(`replica '${replica.name}' requires authentication`)
+          }
+          if (replica.providerDeclared === false) {
+            problems.push(`replica '${replica.name}' must declare its provider`)
+          }
+          if (replica.failureDomainDeclared === false) {
+            problems.push(`replica '${replica.name}' must declare a failureDomain`)
           }
           if (!storeIndependent(replica)) {
             problems.push(`replica '${replica.name}' must declare a failureDomain distinct from the primary's`)
@@ -319,7 +336,9 @@ export function createArchiveService(db, { fetchImpl = fetch } = {}) {
       name: store.name,
       kind: store.kind || 'remote',
       provider: store.provider || null,
+      providerDeclared: store.providerDeclared ?? null,
       failureDomain: store.failureDomain || null,
+      failureDomainDeclared: store.failureDomainDeclared ?? null,
       authenticated: store.authenticated ?? null,
       independent: store !== primary && storeIndependent(store),
     })

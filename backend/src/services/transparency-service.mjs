@@ -7,8 +7,8 @@ import { listDisputesForArticle } from '../repositories/dispute-repository.mjs'
 import { listEntitiesForArticle } from '../repositories/entity-repository.mjs'
 import { listTranslationsForArticle, listTranslationsPointingTo, getArticleLanguage } from '../repositories/translation-repository.mjs'
 import { getArchiveRecordForRevision } from '../repositories/archive-repository.mjs'
-import { assessmentStatsForArticle } from '../repositories/claim-source-repository.mjs'
-import { outcomeStatsForContributors } from '../repositories/reputation-repository.mjs'
+import { assessmentStatsForArticle, latestQualityAssessmentsForArticle } from '../repositories/claim-source-repository.mjs'
+import { outcomeStatsForContributors, reviewOutcomeStatsForContributors } from '../repositories/reputation-repository.mjs'
 import { listQualificationsForTopic } from '../repositories/qualification-repository.mjs'
 import { notFound } from '../http.mjs'
 import { iso } from '../http.mjs'
@@ -19,7 +19,7 @@ const SOURCE_OK = new Set(['reachable', 'redirected'])
 // below this the estimate is treated as pending evidence, not a verdict.
 const MIN_ASSESSMENTS = 3
 
-// v3 dimension weights. Dimensions with no evidence (score null) are
+// v4 dimension weights. Dimensions with no evidence (score null) are
 // excluded and the remaining weights are renormalized, so missing data
 // never contributes an arbitrary midpoint to the overall score.
 const DIMENSION_WEIGHTS = {
@@ -38,15 +38,27 @@ const DIMENSION_WEIGHTS = {
   breadth: 0.01,
 }
 
-// Verdict weights for the source-reliability dimension: full support is a
-// sound source, partial support mostly sound, an irrelevant source is
-// neutral-ish, contradictions and quality concerns are serious negatives.
-const RELIABILITY_VERDICT_WEIGHTS = {
-  supports: 1.0,
-  partially_supports: 0.6,
-  not_relevant: 0.5,
-  contradicts: 0.2,
-  quality_concern: 0.1,
+// Source-quality dimension values → 0-1 scores. 'unknown' is never scored;
+// it is excluded from that source's mean so missing data does not drag the
+// estimate toward an arbitrary midpoint. A source's quality score is the
+// mean of its assessed dimensions; the article's source-reliability score
+// is the mean across quality-assessed sources — each source weighs equally
+// and no source is counted in two dimensions.
+const QUALITY_DIMENSION_SCORES = {
+  authority: { high: 1.0, medium: 0.6, low: 0.2 },
+  sourceKind: { primary: 1.0, secondary: 0.7, tertiary: 0.4 },
+  peerReviewed: { yes: 1.0, no: 0.5 },
+  methodology: { rigorous: 1.0, adequate: 0.7, weak: 0.3 },
+}
+
+function sourceQualityScore(row) {
+  const values = []
+  for (const [field, scores] of Object.entries(QUALITY_DIMENSION_SCORES)) {
+    const score = scores[row[field]]
+    if (score !== undefined) values.push(score)
+  }
+  if (!values.length) return null
+  return values.reduce((sum, value) => sum + value, 0) / values.length
 }
 
 function clampScore(value) {
@@ -70,7 +82,7 @@ export function createTransparencyService(db) {
     if (!article) throw notFound('The requested article does not exist.')
     const revision = await getRevisionById(db, article.id, article.revisionId)
 
-    const [claims, claimRows, checks, requests, disputes, entities, translations, inbound, archive, language, assessments, authorIds] = await Promise.all([
+    const [claims, claimRows, checks, requests, disputes, entities, translations, inbound, archive, language, assessments, qualityAssessments, authorIds] = await Promise.all([
       countClaimsForArticle(db, article.id),
       listClaimsForArticle(db, article.id, { limit: 500 }),
       listChecksForArticle(db, article.id, { revisionId: article.revisionId }),
@@ -82,6 +94,7 @@ export function createTransparencyService(db) {
       getArchiveRecordForRevision(db, article.revisionId),
       getArticleLanguage(db, article.id),
       assessmentStatsForArticle(db, article.id),
+      latestQualityAssessmentsForArticle(db, article.id),
       listRevisionAuthorIds(db, article.id),
     ])
     const reviews = await listReviewsForRequests(db, requests.map((row) => row.id))
@@ -96,12 +109,13 @@ export function createTransparencyService(db) {
       revision?.authorId,
       ...claimRows.map((row) => row.createdById),
     ].filter(Boolean))]
-    const [reviewStats, outcomeStats, topicQualifications] = await Promise.all([
+    const [reviewStats, reviewOutcomes, outcomeStats, topicQualifications] = await Promise.all([
       reviewStatsForContributors(db, reviewerIds),
+      reviewOutcomeStatsForContributors(db, reviewerIds),
       outcomeStatsForContributors(db, contributorIds),
       listQualificationsForTopic(db, reviewerIds, revision?.topicId || null),
     ])
-    const reviewStatsById = new Map(reviewStats.map((row) => [row.contributorId, row]))
+    const reviewOutcomeById = new Map(reviewOutcomes.map((row) => [row.contributorId, row]))
     const outcomeById = new Map(outcomeStats.map((row) => [row.contributorId, row]))
     const qualificationById = new Map(topicQualifications.map((row) => [row.contributorId, row.status]))
 
@@ -185,27 +199,34 @@ export function createTransparencyService(db) {
       sampleSize: assessedSources,
     })
 
-    // Source reliability: verdict-weighted soundness of the assessed
-    // sources themselves — separate from whether they support the claim.
+    // Source reliability: quality of the assessed sources themselves,
+    // scored from independent source-quality assessments (authority,
+    // primary vs secondary material, peer-review status, methodology) —
+    // never from claim-support verdicts. A reliable source that
+    // contradicts a claim is still reliable; claim support stays its own
+    // dimension above and the two never share inputs.
+    const qualityScored = qualityAssessments
+      .map((row) => ({ row, score: sourceQualityScore(row) }))
+      .filter((entry) => entry.score !== null)
+    const qualityAssessedSources = qualityScored.length
     let sourceReliabilityScore = null
-    let sourceReliabilityExplanation = 'No formal source assessments recorded yet.'
-    if (assessedSources > 0) {
-      const reliabilityUnits =
-        supports * RELIABILITY_VERDICT_WEIGHTS.supports
-        + partialSupports * RELIABILITY_VERDICT_WEIGHTS.partially_supports
-        + notRelevant * RELIABILITY_VERDICT_WEIGHTS.not_relevant
-        + contradicting * RELIABILITY_VERDICT_WEIGHTS.contradicts
-        + qualityConcerns * RELIABILITY_VERDICT_WEIGHTS.quality_concern
-      sourceReliabilityScore = assessedSources >= MIN_ASSESSMENTS
-        ? clampScore((reliabilityUnits / assessedSources) * 100)
+    let sourceReliabilityExplanation = 'No formal source-quality assessments recorded yet.'
+    if (qualityAssessments.length > 0) {
+      const authoritative = qualityAssessments.filter((row) => row.authority === 'high').length
+      const primary = qualityAssessments.filter((row) => row.sourceKind === 'primary').length
+      const peerReviewed = qualityAssessments.filter((row) => row.peerReviewed === 'yes').length
+      sourceReliabilityScore = qualityAssessedSources >= MIN_ASSESSMENTS
+        ? clampScore((qualityScored.reduce((sum, entry) => sum + entry.score, 0) / qualityScored.length) * 100)
         : null
-      sourceReliabilityExplanation = `Weighted verdicts across ${assessedSources} assessed sources: full support strongest, contradictions and quality concerns weakest.`
+      sourceReliabilityExplanation = `${qualityAssessedSources} source${qualityAssessedSources === 1 ? '' : 's'} formally assessed for quality`
+        + ` (${authoritative} high-authority, ${primary} primary, ${peerReviewed} peer-reviewed` +
+        (qualityAssessments.length - qualityAssessedSources ? `; ${qualityAssessments.length - qualityAssessedSources} with all dimensions unknown` : '') + ').'
       if (sourceReliabilityScore === null) {
-        sourceReliabilityExplanation += ` Limited evidence — ${assessedSources} of ${MIN_ASSESSMENTS}+ assessments needed.`
+        sourceReliabilityExplanation += ` Limited evidence — ${qualityAssessedSources} of ${MIN_ASSESSMENTS}+ assessments needed.`
       }
     }
     push('sourceReliability', 'Source reliability', sourceReliabilityScore, sourceReliabilityExplanation, {
-      sampleSize: assessedSources,
+      sampleSize: qualityAssessedSources,
     })
 
     // Reference health: share of checked sources that resolve. Reliability
@@ -248,31 +269,32 @@ export function createTransparencyService(db) {
       sampleSize: reviews.length,
     })
 
-    // Reviewer reliability: qualification status for the revision's topic,
-    // platform-wide review history and recorded review outcomes (invalidated
-    // reputation events count against the reviewer).
+    // Reviewer reliability: grounded in what reviewers' verdicts actually
+    // did — validated review outcomes (non-invalidated article_review
+    // reputation events) versus overturned decisions (invalidated events).
+    // Qualification and review volume are context, not the score: a
+    // qualified reviewer with many overturned verdicts scores below an
+    // unqualified reviewer whose decisions held up.
     let reviewerScore = null
     let reviewerExplanation = 'No review verdicts recorded yet.'
     if (reviewerIds.length > 0) {
       const qualified = reviewerIds.filter((id) => qualificationById.get(id) === 'approved').length
       const reviewerScores = reviewerIds.map((id) => {
-        const stats = reviewStatsById.get(id)
-        const totalReviews = stats?.totalReviews || 0
-        const outcomes = outcomeById.get(id)
-        const invalidated = outcomes?.invalidatedEvents || 0
-        let score = 40
-        if (qualificationById.get(id) === 'approved') score += 30
-        else if (qualificationById.get(id)) score += 5
-        if (totalReviews >= 10) score += 20
-        else if (totalReviews >= 3) score += 12
-        else score += 5
-        score -= Math.min(invalidated * 10, 20)
+        const outcomes = reviewOutcomeById.get(id)
+        const valid = outcomes?.validReviewEvents || 0
+        const overturned = outcomes?.overturnedEvents || 0
+        let score = 50
+        if (qualificationById.get(id) === 'approved') score += 10
+        else if (qualificationById.get(id)) score += 3
+        score += Math.min(valid, 10) * 3
+        score -= Math.min(overturned * 15, 45)
         return clampScore(score)
       })
       reviewerScore = clampScore(reviewerScores.reduce((sum, value) => sum + value, 0) / reviewerScores.length)
       const totalReviewHistory = reviewStats.reduce((sum, row) => sum + (row.totalReviews || 0), 0)
-      const invalidatedOutcomes = reviewerIds.reduce((sum, id) => sum + (outcomeById.get(id)?.invalidatedEvents || 0), 0)
-      reviewerExplanation = `${reviewerIds.length} reviewer${reviewerIds.length === 1 ? '' : 's'}; ${qualified} hold${qualified === 1 ? 's' : ''} an approved qualification for this topic; ${totalReviewHistory} review verdict${totalReviewHistory === 1 ? '' : 's'} on record; ${invalidatedOutcomes} invalidated reputation event${invalidatedOutcomes === 1 ? '' : 's'}.`
+      const totalValidated = reviewerIds.reduce((sum, id) => sum + (reviewOutcomeById.get(id)?.validReviewEvents || 0), 0)
+      const totalOverturned = reviewerIds.reduce((sum, id) => sum + (reviewOutcomeById.get(id)?.overturnedEvents || 0), 0)
+      reviewerExplanation = `${reviewerIds.length} reviewer${reviewerIds.length === 1 ? '' : 's'}; ${qualified} hold${qualified === 1 ? 's' : ''} an approved qualification for this topic; ${totalValidated} validated review outcome${totalValidated === 1 ? '' : 's'}; ${totalOverturned} overturned decision${totalOverturned === 1 ? '' : 's'}; ${totalReviewHistory} review verdict${totalReviewHistory === 1 ? '' : 's'} on record.`
     }
     push('reviewerReliability', 'Reviewer reliability', reviewerScore, reviewerExplanation, {
       sampleSize: reviewerIds.length,
@@ -369,7 +391,7 @@ export function createTransparencyService(db) {
     // Confidence reflects how much evidence fed the index: few claims,
     // reviews, checks and assessments means a low-sample estimate.
     const sampleSize = (claims.total || 0) + reviews.length + checks.length + (assessments.assessedSources || 0)
-      + reviewerIds.length + contributorsWithEvidence.length
+      + qualityAssessedSources + reviewerIds.length + contributorsWithEvidence.length
     const confidenceLevel = sampleSize >= 20 ? 'high' : sampleSize >= 8 ? 'moderate' : 'limited'
     const calculatedAt = new Date().toISOString()
 
@@ -377,7 +399,7 @@ export function createTransparencyService(db) {
       articleSlug: article.slug,
       score,
       grade,
-      scoreVersion: 3,
+      scoreVersion: 4,
       confidenceLevel,
       sampleSize,
       pendingDimensions,
@@ -392,6 +414,7 @@ export function createTransparencyService(db) {
         verifiedClaims: claims.verified,
         disputedClaims: claims.disputed,
         assessedSources: assessments.assessedSources || 0,
+        qualityAssessedSources,
         supportingAssessments: assessments.supporting || 0,
         partialSupportAssessments: partialSupports,
         contradictingAssessments: assessments.contradicting || 0,

@@ -39,13 +39,22 @@ function analyticsSecret() {
 // corrections, published revisions). The actor key is the contributor's owner
 // address or contributor id; the same per-day deduplication rules apply, so
 // repeated actions and retries cannot inflate counters.
+//
+// Analytics is best-effort: a failure here must never make an
+// already-completed save, follow or other primary action look unsuccessful,
+// so errors are logged and swallowed.
 export async function recordEngagementForActor(db, { articleId, event, actorKey }) {
-  if (!articleId || !ENGAGEMENT_EVENTS.has(event)) return false
-  const viewerHash = createHash('sha256')
-    .update(`${analyticsSecret()}|${actorKey || ''}|server|`)
-    .digest('hex')
-    .slice(0, 32)
-  return recordEngagementEvent(db, { articleId, event, viewerHash })
+  try {
+    if (!articleId || !ENGAGEMENT_EVENTS.has(event)) return false
+    const viewerHash = createHash('sha256')
+      .update(`${analyticsSecret()}|${actorKey || ''}|server|`)
+      .digest('hex')
+      .slice(0, 32)
+    return await recordEngagementEvent(db, { articleId, event, viewerHash })
+  } catch (error) {
+    console.error(`[analytics] engagement recording failed for ${event}: ${error?.message || error}`)
+    return false
+  }
 }
 
 function viewerHash(request, ownerAddress) {

@@ -141,6 +141,17 @@ export async function updateSavedBookmark(articleSlug: string, input: { collecti
   })
 }
 
+// Account-level reading progress — works for any article, including ones
+// saved only for offline reading that were never bookmarked. Throws on
+// failure so callers can keep the entry queued for a later retry.
+export async function syncReadingProgress(articleSlug: string, progress: number) {
+  await accountFetch('/me/reading-progress', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ articleSlug, progress }),
+  })
+}
+
 export async function getTopicFollows(): Promise<TopicFollow[]> {
   const body = await accountFetch('/me/followed-topics') as { items?: TopicFollow[] }
   return body.items || []

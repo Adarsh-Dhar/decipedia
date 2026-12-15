@@ -42,6 +42,10 @@ export function match(method, segments) {
   if (method === 'DELETE' && segments[1] === 'bookmarks' && segments.length === 3) {
     return { name: 'removeBookmark', articleSlug: segments[2] }
   }
+  if (segments[1] === 'reading-progress' && segments.length === 2) {
+    if (method === 'GET') return { name: 'listReadingProgress' }
+    if (method === 'PUT') return { name: 'updateReadingProgress' }
+  }
   if (method === 'GET' && segments[1] === 'bookmark-collections' && segments.length === 2) {
     return { name: 'listBookmarkCollections' }
   }
@@ -279,6 +283,9 @@ export function match(method, segments) {
   if (segments[1] === 'claims' && segments.length === 4 && segments[3] === 'source-assessments' && method === 'POST') {
     return { name: 'assessClaimSource', claimId: segments[2] }
   }
+  if (segments[1] === 'claims' && segments.length === 4 && segments[3] === 'source-quality' && method === 'POST') {
+    return { name: 'assessClaimSourceQuality', claimId: segments[2] }
+  }
   if (segments[1] === 'articles' && segments[3] === 'claims' && segments.length === 4 && method === 'POST') {
     return { name: 'createClaim', slug: segments[2] }
   }
@@ -488,6 +495,15 @@ export async function handle(ctx, matched) {
 
   if (matched.name === 'removeBookmark') {
     return { status: 200, body: await services.account.removeBookmark(ownerAddress, matched.articleSlug) }
+  }
+
+  if (matched.name === 'listReadingProgress') {
+    return { status: 200, body: await services.account.listReadingProgress(ownerAddress) }
+  }
+
+  if (matched.name === 'updateReadingProgress') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 200, body: await services.account.updateReadingProgress(ownerAddress, body) }
   }
 
   if (matched.name === 'listBookmarkCollections') {
@@ -926,6 +942,10 @@ export async function handle(ctx, matched) {
   if (matched.name === 'assessClaimSource') {
     const body = await readJsonBody(ctx.request)
     return { status: 201, body: await services.claims.assessSource(ownerAddress, matched.claimId, body) }
+  }
+  if (matched.name === 'assessClaimSourceQuality') {
+    const body = await readJsonBody(ctx.request)
+    return { status: 201, body: await services.claims.assessSourceQuality(ownerAddress, matched.claimId, body) }
   }
 
   // --- Knowledge entities ---------------------------------------------------

@@ -78,7 +78,7 @@ export class LocalArchiveStore {
 }
 
 export class HttpArchiveStore {
-  constructor({ name, baseUrl, token = null, keyPrefix = '', provider = null, failureDomain = null, fetchImpl = fetch, timeoutMs = 30000 }) {
+  constructor({ name, baseUrl, token = null, keyPrefix = '', provider = null, failureDomain = null, providerDeclared = null, failureDomainDeclared = null, fetchImpl = fetch, timeoutMs = 30000 }) {
     if (!baseUrl) throw new Error('HttpArchiveStore requires a baseUrl.')
     this.name = name || baseUrl
     this.baseUrl = String(baseUrl).trim().replace(/\/+$/, '')
@@ -90,6 +90,11 @@ export class HttpArchiveStore {
     this.provider = provider || this.baseUrl
     this.failureDomain = failureDomain || this.provider
     this.authenticated = Boolean(this.token)
+    // Whether the operator explicitly declared the value (vs. it being
+    // derived from the URL). Production durability requires explicit
+    // declarations so a copied endpoint cannot silently satisfy the policy.
+    this.providerDeclared = providerDeclared ?? Boolean(provider)
+    this.failureDomainDeclared = failureDomainDeclared ?? Boolean(failureDomain)
   }
 
   urlFor(hash) {
@@ -163,19 +168,24 @@ export class HttpArchiveStore {
 //     ARCHIVE_MIRROR_TOKEN, single shared token, or per-entry `url|token`;
 //     failure domain via ARCHIVE_MIRROR_FAILURE_DOMAIN, default the host).
 export function configuredStores({ rootDir, fetchImpl = fetch } = {}) {
-  const stores = []
+  // The primary and the replica list are tracked separately: a replica is
+  // never promoted to primary. Without ARCHIVE_OBJECT_STORE_URL the primary
+  // is the local baseline store even when replicas are configured.
   const objectUrl = (process.env.ARCHIVE_OBJECT_STORE_URL || '').trim()
-  if (objectUrl) {
-    const provider = (process.env.ARCHIVE_OBJECT_STORE_PROVIDER || '').trim() || objectUrl
-    stores.push(new HttpArchiveStore({
-      name: 'object-store',
-      baseUrl: objectUrl,
-      token: process.env.ARCHIVE_OBJECT_STORE_TOKEN || null,
-      provider,
-      failureDomain: (process.env.ARCHIVE_OBJECT_STORE_FAILURE_DOMAIN || '').trim() || provider,
-      fetchImpl,
-    }))
-  }
+  const objectProvider = (process.env.ARCHIVE_OBJECT_STORE_PROVIDER || '').trim()
+  const objectDomain = (process.env.ARCHIVE_OBJECT_STORE_FAILURE_DOMAIN || '').trim()
+  const primary = objectUrl
+    ? new HttpArchiveStore({
+        name: 'object-store',
+        baseUrl: objectUrl,
+        token: process.env.ARCHIVE_OBJECT_STORE_TOKEN || null,
+        provider: objectProvider || null,
+        failureDomain: objectDomain || null,
+        providerDeclared: Boolean(objectProvider),
+        failureDomainDeclared: Boolean(objectDomain),
+        fetchImpl,
+      })
+    : new LocalArchiveStore(rootDir, { name: 'local' })
   let replicas = []
   const replicaJson = (process.env.ARCHIVE_REPLICA_STORES || '').trim()
   if (replicaJson) {
@@ -194,17 +204,24 @@ export function configuredStores({ rootDir, fetchImpl = fetch } = {}) {
   const mirrorDomain = (process.env.ARCHIVE_MIRROR_FAILURE_DOMAIN || '').trim() || null
   for (const entry of mirrorUrls) {
     const [url, token] = entry.split('|').map((part) => part.trim())
-    replicas.push({ name: url, url, token: token || sharedToken || null, failureDomain: mirrorDomain || undefined })
+    replicas.push({
+      name: url,
+      url,
+      token: token || sharedToken || null,
+      provider: undefined,
+      failureDomain: mirrorDomain || undefined,
+      failureDomainDeclared: Boolean(mirrorDomain),
+    })
   }
-  for (const replica of replicas) {
-    stores.push(new HttpArchiveStore({
-      name: replica.name || replica.url,
-      baseUrl: replica.url,
-      token: replica.token || null,
-      provider: replica.provider || undefined,
-      failureDomain: replica.failureDomain || undefined,
-      fetchImpl,
-    }))
-  }
-  return { primary: stores[0] || new LocalArchiveStore(rootDir, { name: 'local' }), replicas: stores.slice(1) }
+  const replicaStores = replicas.map((replica) => new HttpArchiveStore({
+    name: replica.name || replica.url,
+    baseUrl: replica.url,
+    token: replica.token || null,
+    provider: replica.provider || undefined,
+    failureDomain: replica.failureDomain || undefined,
+    providerDeclared: Boolean(replica.provider),
+    failureDomainDeclared: replica.failureDomainDeclared ?? Boolean(replica.failureDomain),
+    fetchImpl,
+  }))
+  return { primary, replicas: replicaStores }
 }

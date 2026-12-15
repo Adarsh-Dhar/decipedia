@@ -166,6 +166,50 @@ export async function removeAccountBookmark(db, ownerAddress, articleSlug) {
   )
 }
 
+// --- Reading progress -------------------------------------------------------
+// Account-level reading state, independent of bookmarks: progress syncs for
+// any article the reader opened (including offline-only saves that were
+// never bookmarked). Returns the pre-update progress so callers can detect
+// transitions such as first reaching 100%.
+
+export async function upsertAccountReadingProgress(db, ownerAddress, articleSlug, { progress, read } = {}) {
+  const result = await db.query(
+    `with prev as (
+       select progress from content.account_reading_progress
+        where owner_address = $1 and article_slug = $2
+     ), upd as (
+       insert into content.account_reading_progress
+         (owner_address, article_slug, progress, read_at, updated_at)
+       values ($1, $2, $3, case when $4::boolean then now() else null end, now())
+       on conflict (owner_address, article_slug) do update set
+         progress = excluded.progress,
+         read_at = case
+           when $4::boolean then coalesce(content.account_reading_progress.read_at, now())
+           when excluded.progress >= 100 then coalesce(content.account_reading_progress.read_at, now())
+           else content.account_reading_progress.read_at
+         end,
+         updated_at = now()
+       returning article_slug, progress
+     )
+     select upd.article_slug, upd.progress, prev.progress as "previousProgress"
+       from upd left join prev on true`,
+    [ownerAddress, articleSlug, progress, read === true],
+  )
+  return result.rows[0] || null
+}
+
+export async function listAccountReadingProgress(db, ownerAddress, { limit = 200 } = {}) {
+  const result = await db.query(
+    `select article_slug as "articleSlug", progress, read_at as "readAt", updated_at as "updatedAt"
+       from content.account_reading_progress
+      where owner_address = $1
+      order by updated_at desc
+      limit $2`,
+    [ownerAddress, limit],
+  )
+  return result.rows
+}
+
 // --- Bookmark collections ---------------------------------------------------
 
 const COLLECTION_SELECT = `

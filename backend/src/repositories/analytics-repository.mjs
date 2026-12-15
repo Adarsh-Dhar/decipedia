@@ -1,23 +1,26 @@
 // Article analytics: daily aggregate view counts. Views are deduplicated per
-// (article, day, viewer hash) so refreshes do not inflate totals, and no
+// (article, day, viewer hash) so refreshes do not inflate totals — each
+// counter measures unique viewers per day, not total page loads — and no
 // per-reader data is retained.
 
+// The dedup insert and the counter increment run as one statement: if the
+// dedup row already exists the whole statement is a no-op, and a failure
+// can never leave a dedup record that suppresses a future increment.
 export async function recordArticleView(db, { articleId, viewerHash }) {
-  const inserted = await db.query(
-    `insert into content.article_view_visitors (article_id, day, viewer_hash)
-     values ($1::uuid, current_date, $2)
-     on conflict (article_id, day, viewer_hash) do nothing
+  const result = await db.query(
+    `with ins as (
+       insert into content.article_view_visitors (article_id, day, viewer_hash)
+       values ($1::uuid, current_date, $2)
+       on conflict (article_id, day, viewer_hash) do nothing
+       returning article_id
+     )
+     insert into content.article_view_daily (article_id, day, views)
+     select $1::uuid, current_date, 1 from ins
+     on conflict (article_id, day) do update set views = content.article_view_daily.views + 1
      returning article_id`,
     [articleId, viewerHash],
   )
-  if (!inserted.rows[0]) return false
-  await db.query(
-    `insert into content.article_view_daily (article_id, day, views)
-     values ($1::uuid, current_date, 1)
-     on conflict (article_id, day) do update set views = content.article_view_daily.views + 1`,
-    [articleId],
-  )
-  return true
+  return result.rows.length > 0
 }
 
 export async function getArticleViewStats(db, articleId, { days = 30 } = {}) {
@@ -46,7 +49,10 @@ export async function listArticleViewSeries(db, articleId, { days = 30 } = {}) {
 }
 
 // Engagement events are deduplicated per (article, day, event, viewer) via
-// the visitors table; only aggregate daily counters are retained.
+// the visitors table, so each counter measures unique contributors per day
+// rather than total actions; only aggregate daily counters are retained.
+// The dedup insert and counter increment are a single atomic statement —
+// same guarantee as recordArticleView.
 export async function recordEngagementEvent(db, { articleId, event, viewerHash }) {
   const column = {
     save: 'saves',
@@ -58,21 +64,20 @@ export async function recordEngagementEvent(db, { articleId, event, viewerHash }
     revision: 'revision_events',
   }[event]
   if (!column) return false
-  const inserted = await db.query(
-    `insert into content.article_engagement_visitors (article_id, day, event, viewer_hash)
-     values ($1::uuid, current_date, $2, $3)
-     on conflict (article_id, day, event, viewer_hash) do nothing
+  const result = await db.query(
+    `with ins as (
+       insert into content.article_engagement_visitors (article_id, day, event, viewer_hash)
+       values ($1::uuid, current_date, $2, $3)
+       on conflict (article_id, day, event, viewer_hash) do nothing
+       returning article_id
+     )
+     insert into content.article_engagement_daily (article_id, day, ${column})
+     select $1::uuid, current_date, 1 from ins
+     on conflict (article_id, day) do update set ${column} = content.article_engagement_daily.${column} + 1
      returning article_id`,
     [articleId, event, viewerHash],
   )
-  if (!inserted.rows[0]) return false
-  await db.query(
-    `insert into content.article_engagement_daily (article_id, day, ${column})
-     values ($1::uuid, current_date, 1)
-     on conflict (article_id, day) do update set ${column} = content.article_engagement_daily.${column} + 1`,
-    [articleId],
-  )
-  return true
+  return result.rows.length > 0
 }
 
 export async function getArticleEngagementStats(db, articleId, { days = 30 } = {}) {

@@ -123,6 +123,26 @@ export async function outcomeStatsForContributors(db, contributorIds) {
   return result.rows
 }
 
+// Review outcomes per contributor, restricted to article_review reputation
+// events: valid (non-invalidated) events are validated review outcomes and
+// invalidated ones are overturned decisions. Used by the transparency index
+// so reviewer reliability reflects what reviewers' verdicts actually did,
+// not just their qualification or review volume.
+export async function reviewOutcomeStatsForContributors(db, contributorIds) {
+  if (!contributorIds.length) return []
+  const result = await db.query(
+    `select contributor_id as "contributorId",
+            count(*) filter (where invalidated_at is null)::int as "validReviewEvents",
+            count(*) filter (where invalidated_at is not null)::int as "overturnedEvents"
+       from content.contributor_reputation_events
+      where contributor_id = any($1::uuid[])
+        and event_type = 'article_review'
+      group by contributor_id`,
+    [contributorIds],
+  )
+  return result.rows
+}
+
 export async function getReputationBreakdown(db, contributorId) {
   const [byType, byTopic, score] = await Promise.all([
     db.query(

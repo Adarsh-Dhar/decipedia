@@ -120,6 +120,96 @@ export async function getLiveAssessmentByAssessor(db, claimSourceId, assessorId)
   return result.rows[0] || null
 }
 
+// --- Source-quality assessments ---------------------------------------------
+// Independent of support verdicts: these rows assess the source itself
+// (authority, primary/secondary material, peer review, methodology) and are
+// the only input to the transparency index's source-reliability dimension.
+
+const QUALITY_SELECT = `
+  select q.id, q.claim_source_id as "claimSourceId", q.claim_id as "claimId",
+         q.assessor_id as "assessorId",
+         q.authority, q.source_kind as "sourceKind",
+         q.peer_reviewed as "peerReviewed", q.methodology,
+         q.rationale,
+         q.created_at as "createdAt", q.superseded_at as "supersededAt",
+         c.username as "assessorUsername", c.name as "assessorName"
+    from content.source_quality_assessments q
+    left join content.contributors c on c.id = q.assessor_id
+`
+
+// Insert a quality assessment and supersede the assessor's previous live
+// one — same history-preserving pattern as support assessments.
+export async function insertSourceQualityAssessment(db, assessment) {
+  const run = async (q) => {
+    await q.query(
+      `update content.source_quality_assessments
+          set superseded_at = now()
+        where claim_source_id = $1::uuid and assessor_id = $2::uuid and superseded_at is null`,
+      [assessment.claimSourceId, assessment.assessorId],
+    )
+    const result = await q.query(
+      `insert into content.source_quality_assessments
+         (claim_source_id, claim_id, assessor_id, authority, source_kind,
+          peer_reviewed, methodology, rationale)
+       values ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8)
+       returning id`,
+      [assessment.claimSourceId, assessment.claimId, assessment.assessorId,
+       assessment.authority || 'unknown', assessment.sourceKind || 'unknown',
+       assessment.peerReviewed || 'unknown', assessment.methodology || 'unknown',
+       assessment.rationale || null],
+    )
+    return result.rows[0]?.id || null
+  }
+  if (typeof db.withTransaction === 'function') {
+    return db.withTransaction(run)
+  }
+  return run(db)
+}
+
+export async function getLiveQualityAssessmentByAssessor(db, claimSourceId, assessorId) {
+  const result = await db.query(
+    `${QUALITY_SELECT}
+      where q.claim_source_id = $1::uuid and q.assessor_id = $2::uuid and q.superseded_at is null
+      limit 1`,
+    [claimSourceId, assessorId],
+  )
+  return result.rows[0] || null
+}
+
+export async function listQualityAssessmentsForClaims(db, claimIds, { includeSuperseded = true } = {}) {
+  if (!claimIds.length) return []
+  const result = await db.query(
+    `${QUALITY_SELECT}
+      where q.claim_id = any($1::uuid[]) ${includeSuperseded ? '' : 'and q.superseded_at is null'}
+      order by q.created_at desc, q.id desc`,
+    [claimIds],
+  )
+  return result.rows
+}
+
+// Latest live quality assessment per claim source for an article — the
+// input to the transparency index's source-reliability dimension. Each
+// source contributes exactly once (most recent live assessment wins).
+export async function latestQualityAssessmentsForArticle(db, articleId) {
+  const result = await db.query(
+    `with latest as (
+       select distinct on (q.claim_source_id)
+              q.claim_source_id, q.claim_id, q.authority, q.source_kind,
+              q.peer_reviewed, q.methodology
+         from content.source_quality_assessments q
+         join content.article_claims cl on cl.id = q.claim_id
+        where cl.article_id = $1::uuid and cl.deleted_at is null and q.superseded_at is null
+        order by q.claim_source_id, q.created_at desc, q.id desc
+     )
+     select claim_source_id as "claimSourceId", claim_id as "claimId",
+            authority, source_kind as "sourceKind",
+            peer_reviewed as "peerReviewed", methodology
+       from latest`,
+    [articleId],
+  )
+  return result.rows
+}
+
 // Aggregate live-assessment stats for an article's claims: how many claim
 // sources have been formally assessed and how the latest verdicts split.
 // Each claim source contributes exactly once — the most recent live
