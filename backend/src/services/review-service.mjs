@@ -13,7 +13,8 @@ import {
 import { getArticleBySlug } from '../repositories/article-repository.mjs'
 import { getContributorById, getContributorByOwnerAddress } from '../repositories/contributor-repository.mjs'
 import { notificationEnabled } from '../repositories/account-repository.mjs'
-import { isQualifiedReviewer } from '../repositories/qualification-repository.mjs'
+import { requireModeratorOrQualifiedReviewer } from './reviewer-policy.mjs'
+import { recordReputationEvent } from './reputation-service.mjs'
 import { badRequest, conflict, forbidden, notFound, tooManyRequests } from '../http.mjs'
 import { iso } from '../http.mjs'
 
@@ -181,18 +182,16 @@ export function createReviewService(db, { notify } = {}) {
           throw forbidden(`A reputation score of ${minScore} is required to review articles.`)
         }
       }
-      // Optional topic-expertise gate: when enabled, only contributors with an
-      // approved reviewer qualification for the revision's topic may review.
-      if (process.env.REVIEW_REQUIRE_TOPIC_QUALIFICATION === '1') {
-        const revision = await db.query(
-          `select topic_id as "topicId" from content.article_revisions where id = $1::uuid limit 1`,
-          [request.revisionId],
-        )
-        const topicId = revision.rows[0]?.topicId
-        if (topicId && !(await isQualifiedReviewer(db, contributor.id, topicId))) {
-          throw forbidden('An approved reviewer qualification for this article\'s topic is required.')
-        }
-      }
+      // Topic-expertise gate: reviewers need an approved qualification for
+      // the revision's topic. Editorial moderators may override; operators
+      // can relax enforcement entirely with
+      // REVIEW_REQUIRE_TOPIC_QUALIFICATION=0. Reputation is not a substitute.
+      const revision = await db.query(
+        `select topic_id as "topicId" from content.article_revisions where id = $1::uuid limit 1`,
+        [request.revisionId],
+      )
+      const topicId = revision.rows[0]?.topicId
+      await requireModeratorOrQualifiedReviewer(db, ownerAddress, contributor.id, topicId)
 
       let reviewId
       try {
@@ -206,6 +205,15 @@ export function createReviewService(db, { notify } = {}) {
         if (error?.code === '23505') throw conflict('You have already reviewed this request.')
         throw error
       }
+
+      // Credit the reviewer for completed review work.
+      await recordReputationEvent(db, {
+        contributorId: contributor.id,
+        eventType: 'article_review',
+        topicId: topicId || null,
+        articleId: request.articleId || null,
+        detail: { requestId: request.id, verdict },
+      })
 
       // Notify the requester that their review request received a verdict.
       if (request.requesterContributorId && request.requesterContributorId !== contributor.id) {

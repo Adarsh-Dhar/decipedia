@@ -1,8 +1,11 @@
 import {
   decideQualification,
   getQualification,
+  insertQualificationEvent,
   isQualifiedReviewer,
+  listQualificationEvents,
   listApprovedReviewersForTopic,
+  listApprovedTopicIdsForContributor,
   listPendingQualifications,
   listQualificationsForContributor,
   revokeAllQualificationsForContributor,
@@ -62,6 +65,11 @@ export function createQualificationService(db) {
       if (existing?.status === 'approved') throw conflict('You are already a qualified reviewer for this topic.')
       const row = await upsertQualificationRequest(db, { contributorId: contributor.id, topicId: topic.id, note })
       if (!row) throw conflict('A qualification request already exists for this topic.')
+      await insertQualificationEvent(db, {
+        contributorId: contributor.id, topicId: topic.id,
+        fromStatus: existing?.status || null, toStatus: 'pending',
+        actorContributorId: contributor.id,
+      })
       return { qualification: { topic: { name: topic.name, slug: topic.slug }, status: row.status } }
     },
 
@@ -89,6 +97,10 @@ export function createQualificationService(db) {
       if (qualification.status !== 'pending' && !(status === 'revoked' && qualification.status === 'approved')) {
         throw conflict('This qualification has already been decided.')
       }
+      const reason = String(input.reason || '').trim().normalize('NFC')
+      if (reason.length < 3 || reason.length > 500) {
+        throw badRequest('reason is required (3-500 characters) for every qualification decision.')
+      }
       // Decider must be an editorial moderator, an approved reviewer for the
       // same topic, or (when configured) meet the reputation floor.
       // Revoking an already-approved qualification is moderator-only so peer
@@ -114,12 +126,55 @@ export function createQualificationService(db) {
         contributorId: target.id, topicId: topic.id, status, decidedById: contributor.id,
       })
       if (!decided) throw conflict('This qualification has already been decided.')
+      await insertQualificationEvent(db, {
+        contributorId: target.id, topicId: topic.id,
+        fromStatus: qualification.status, toStatus: status,
+        actorContributorId: contributor.id, reason,
+      })
       return { qualification: { contributorId: target.id, topic: { name: topic.name, slug: topic.slug }, status } }
     },
 
-    async pending({ limit = 100 } = {}) {
-      const rows = await listPendingQualifications(db, { limit })
+    // Pending requests are scoped to what the caller may decide: moderators
+    // see everything, approved reviewers see requests for their qualified
+    // topics, and ordinary contributors see nothing.
+    async pending(ownerAddress, { limit = 100 } = {}) {
+      if (isModerator(ownerAddress)) {
+        const rows = await listPendingQualifications(db, { limit })
+        return { items: rows.map(toQualification) }
+      }
+      const contributor = await getContributorByOwnerAddress(db, ownerAddress)
+      if (!contributor) return { items: [] }
+      const topicIds = await listApprovedTopicIdsForContributor(db, contributor.id)
+      if (topicIds.length === 0) return { items: [] }
+      const rows = await listPendingQualifications(db, { limit, topicIds })
       return { items: rows.map(toQualification) }
+    },
+
+    // Append-only decision history for the caller's own qualifications, or
+    // for a contributor ref when the caller is a moderator.
+    async history(ownerAddress, contributorRef) {
+      const contributor = await getContributorByOwnerAddress(db, ownerAddress)
+      if (!contributor) throw badRequest('Link a contributor profile first.')
+      let targetId = contributor.id
+      if (contributorRef) {
+        if (!isModerator(ownerAddress)) {
+          throw forbidden('Only an editorial moderator can view another contributor\'s qualification history.')
+        }
+        targetId = (await resolveContributorRef(contributorRef)).id
+      }
+      const rows = await listQualificationEvents(db, { contributorId: targetId })
+      return {
+        items: rows.map((row) => ({
+          id: row.id,
+          contributorId: row.contributorId,
+          topic: row.topicName ? { name: row.topicName, slug: row.topicSlug } : null,
+          fromStatus: row.fromStatus,
+          toStatus: row.toStatus,
+          actor: row.actorUsername ? { username: row.actorUsername, name: row.actorName } : null,
+          reason: row.reason || null,
+          createdAt: iso(row.createdAt),
+        })),
+      }
     },
 
     // Topic-specific reviewer management: approved reviewers for a topic,
@@ -154,9 +209,20 @@ export function createQualificationService(db) {
       }
       const moderator = await requireContributor(ownerAddress)
       const target = await resolveContributorRef(contributorRef)
-      const reason = String(input.reason || '').trim()
-      if (reason.length > 500) throw badRequest('reason must be 500 characters or fewer.')
+      const reason = String(input.reason || '').trim().normalize('NFC')
+      if (reason.length < 3 || reason.length > 500) {
+        throw badRequest('reason is required (3-500 characters) when revoking qualifications.')
+      }
+      const prior = await listQualificationsForContributor(db, target.id)
+      const priorStatus = new Map(prior.map((row) => [row.topicId, row.status]))
       const rows = await revokeAllQualificationsForContributor(db, target.id, moderator.id)
+      for (const row of rows) {
+        await insertQualificationEvent(db, {
+          contributorId: target.id, topicId: row.topicId,
+          fromStatus: priorStatus.get(row.topicId) || null, toStatus: 'revoked',
+          actorContributorId: moderator.id, reason,
+        })
+      }
       return { revoked: rows.length, qualifications: rows.map((row) => ({ contributorId: row.contributorId, topicId: row.topicId, status: row.status })) }
     },
   }

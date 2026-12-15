@@ -7,6 +7,7 @@ import { listDisputesForArticle } from '../repositories/dispute-repository.mjs'
 import { listEntitiesForArticle } from '../repositories/entity-repository.mjs'
 import { listTranslationsForArticle, listTranslationsPointingTo, getArticleLanguage } from '../repositories/translation-repository.mjs'
 import { getArchiveRecordForRevision } from '../repositories/archive-repository.mjs'
+import { assessmentStatsForArticle } from '../repositories/claim-source-repository.mjs'
 import { notFound } from '../http.mjs'
 import { iso } from '../http.mjs'
 
@@ -32,7 +33,7 @@ export function createTransparencyService(db) {
     if (!article) throw notFound('The requested article does not exist.')
     const revision = await getRevisionById(db, article.id, article.revisionId)
 
-    const [claims, checks, requests, disputes, entities, translations, inbound, archive, language] = await Promise.all([
+    const [claims, checks, requests, disputes, entities, translations, inbound, archive, language, assessments] = await Promise.all([
       countClaimsForArticle(db, article.id),
       listChecksForArticle(db, article.id, { revisionId: article.revisionId }),
       listReviewRequestsForArticle(db, article.id),
@@ -42,6 +43,7 @@ export function createTransparencyService(db) {
       listTranslationsPointingTo(db, article.id),
       getArchiveRecordForRevision(db, article.revisionId),
       getArticleLanguage(db, article.id),
+      assessmentStatsForArticle(db, article.id),
     ])
     const reviews = await listReviewsForRequests(db, requests.map((row) => row.id))
 
@@ -75,6 +77,17 @@ export function createTransparencyService(db) {
         : 'No references listed and no claim mappings recorded.'
     }
     dimensions.push({ key: 'sources', label: 'Source coverage', score: sourceScore, explanation: sourceExplanation })
+
+    // Claim support: share of assessed claim sources whose latest verdict
+    // supports the claim. A reachable URL alone never counts as support.
+    let claimSupportScore = null
+    let claimSupportExplanation = 'No formal source-support assessments recorded yet.'
+    if ((assessments.assessedSources || 0) > 0) {
+      const supportRatio = (assessments.supporting || 0) / assessments.assessedSources
+      claimSupportScore = clampScore(supportRatio * 100)
+      claimSupportExplanation = `${assessments.supporting || 0} of ${assessments.assessedSources} assessed source${assessments.assessedSources === 1 ? '' : 's'} support their claims${assessments.contradicting ? `; ${assessments.contradicting} contradict` : ''}${assessments.qualityConcerns ? `; ${assessments.qualityConcerns} flagged for quality` : ''} across ${assessments.assessedClaims} claim${assessments.assessedClaims === 1 ? '' : 's'}.`
+    }
+    dimensions.push({ key: 'claimSupport', label: 'Claim support', score: claimSupportScore ?? 40, explanation: claimSupportExplanation, pending: claimSupportScore === null })
 
     // Reference health: share of checked sources that resolve.
     let healthScore = null
@@ -126,14 +139,36 @@ export function createTransparencyService(db) {
       explanation: provenanceBits.length ? provenanceBits.join(', ') + '.' : 'No hash, verification or archive record yet.',
     })
 
-    // Breadth: linked entities and translations enrich the graph.
-    const breadthScore = clampScore(Math.min(entities.length, 5) * 15 + Math.min(translations.length + inbound.length, 3) * 10)
+    // Archive availability: whether the current revision has a verified
+    // snapshot record in the permanent archive.
+    const archiveScore = archive?.status === 'archived' ? 100 : archive ? 40 : 0
     dimensions.push({
-      key: 'breadth', label: 'Knowledge connections', score: breadthScore,
-      explanation: `${entities.length} linked entit${entities.length === 1 ? 'y' : 'ies'}; ${translations.length} translation${translations.length === 1 ? '' : 's'}${language && language !== 'en' ? ` (language: ${language})` : ''}.`,
+      key: 'archive', label: 'Archive availability', score: archiveScore,
+      explanation: archive?.status === 'archived'
+        ? 'Current revision has an archived snapshot.'
+        : archive
+          ? `Archive record exists with status '${archive.status}'.`
+          : 'Current revision is not archived yet.',
     })
 
-    const weights = { sources: 0.25, sourceHealth: 0.1, review: 0.2, freshness: 0.1, disputes: 0.15, provenance: 0.15, breadth: 0.05 }
+    // Translation coverage: linked translations in either direction.
+    const translationCount = translations.length + inbound.length
+    const translationScore = clampScore(Math.min(translationCount, 3) * 34)
+    dimensions.push({
+      key: 'translations', label: 'Translation coverage', score: translationScore,
+      explanation: translationCount
+        ? `${translationCount} linked translation${translationCount === 1 ? '' : 's'}${language && language !== 'en' ? ` (article language: ${language})` : ''}.`
+        : 'No translations linked yet.',
+    })
+
+    // Breadth: linked entities enrich the graph.
+    const breadthScore = clampScore(Math.min(entities.length, 5) * 20)
+    dimensions.push({
+      key: 'breadth', label: 'Knowledge connections', score: breadthScore,
+      explanation: `${entities.length} linked entit${entities.length === 1 ? 'y' : 'ies'}.`,
+    })
+
+    const weights = { sources: 0.2, claimSupport: 0.15, sourceHealth: 0.1, review: 0.15, disputes: 0.1, freshness: 0.05, provenance: 0.15, archive: 0.05, translations: 0.03, breadth: 0.02 }
     let totalWeight = 0
     let weighted = 0
     for (const dim of dimensions) {
@@ -144,17 +179,31 @@ export function createTransparencyService(db) {
     const score = clampScore(weighted / totalWeight)
     const grade = score >= 85 ? 'A' : score >= 70 ? 'B' : score >= 55 ? 'C' : score >= 40 ? 'D' : 'F'
 
+    // Confidence reflects how much evidence fed the index: few claims,
+    // reviews and checks means a low-sample estimate, not a verdict.
+    const sampleSize = (claims.total || 0) + reviews.length + checks.length + (assessments.assessedSources || 0)
+    const confidenceLevel = sampleSize >= 20 ? 'high' : sampleSize >= 8 ? 'moderate' : 'limited'
+    const calculatedAt = new Date().toISOString()
+
     return {
       articleSlug: article.slug,
       score,
       grade,
-      generatedAt: new Date().toISOString(),
+      scoreVersion: 2,
+      confidenceLevel,
+      sampleSize,
+      calculatedAt,
+      generatedAt: calculatedAt,
+      scoreBreakdown: dimensions,
       dimensions,
       signals: {
         claims: claims.total,
         sourcedClaims: claims.sourced,
         verifiedClaims: claims.verified,
         disputedClaims: claims.disputed,
+        assessedSources: assessments.assessedSources || 0,
+        supportingAssessments: assessments.supporting || 0,
+        contradictingAssessments: assessments.contradicting || 0,
         references: referenceCount,
         checksRun: checks.length,
         checksOk,

@@ -14,6 +14,7 @@ import {
   updateContributorProfile,
 } from '../repositories/contributor-repository.mjs'
 import { listArticles } from '../repositories/article-repository.mjs'
+import { getReputationBreakdown, listReputationEvents } from '../repositories/reputation-repository.mjs'
 import { listActivity } from '../repositories/activity-repository.mjs'
 import { toActivityEvent, toArticleSummary, toContributor } from '../mappers.mjs'
 import { badRequest, conflict, forbidden, notFound } from '../http.mjs'
@@ -142,8 +143,29 @@ export function createContributorService(db) {
       const contributor = await getContributorByUsername(db, username)
       if (!contributor || !contributor.isPublic) throw notFound('The requested contributor does not exist.')
       const rows = await listContributorTopicStats(db, contributor.id)
+      const [reputation, events] = await Promise.all([
+        getReputationBreakdown(db, contributor.id),
+        listReputationEvents(db, contributor.id, { limit: 50 }),
+      ])
       return {
         contributor: { username: contributor.username, name: contributor.name },
+        reputation: {
+          eventScore: reputation.eventScore,
+          eventCount: reputation.eventCount,
+          byType: reputation.byType,
+          byTopic: reputation.byTopic,
+        },
+        events: events.map((event) => ({
+          id: event.id,
+          eventType: event.eventType,
+          points: event.points,
+          topic: event.topic ? { slug: event.topicSlug, name: event.topic } : null,
+          articleSlug: event.articleSlug || null,
+          actor: event.actorUsername ? { username: event.actorUsername, name: event.actorName || event.actorUsername } : null,
+          detail: event.detail || {},
+          createdAt: event.createdAt,
+          invalidatedAt: event.invalidatedAt,
+        })),
         items: rows.map((row) => ({
           topic: row.topic,
           topicSlug: row.topicSlug,

@@ -5,11 +5,13 @@ import { notificationEnabled } from '../repositories/account-repository.mjs'
 import { getArticleBySlug } from '../repositories/article-repository.mjs'
 import { getArticlePublisherWallet } from '../repositories/ownership-repository.mjs'
 import { isSupportedReference } from './reference-checker.mjs'
+import { recordReputationEvent } from './reputation-service.mjs'
 import { getProposal } from '../repositories/proposal-repository.mjs'
 import { getClaim } from '../repositories/claim-repository.mjs'
 import {
   getActiveRetraction,
   getDispute,
+  getDisputeForUpdate,
   insertDispute,
   insertRetraction,
   listDisputesByReporter,
@@ -207,31 +209,50 @@ export function createDisputeService(db, { notify, claims } = {}) {
       }
 
       const resolver = await getContributorByOwnerAddress(db, ownerAddress)
-      const updated = await updateDisputeStatus(db, dispute.id, {
-        status,
-        resolutionNote,
-        resolvedById: resolver?.id || null,
-        correctionProposalId,
-      })
-      if (!updated) throw conflict('This dispute is no longer open.')
-
-      // Claim synchronization: an accepted dispute confirms the claim is
-      // contested (verified -> disputed); a rejected dispute returns a
-      // disputed claim to active. Every transition is recorded as an
-      // immutable claim status event with source='dispute'.
-      if (dispute.claimId && claims?.syncFromDispute) {
-        const claim = await getClaim(db, dispute.claimId).catch(() => null)
-        const target = status === 'accepted'
-          ? (claim && claim.status !== 'disputed' && claim.status !== 'retracted' ? 'disputed' : null)
-          : (claim?.status === 'disputed' ? 'active' : null)
-        if (claim && target) {
-          await claims.syncFromDispute(db, {
-            claimId: dispute.claimId,
-            status: target,
-            reason: `Dispute ${status}${resolutionNote ? `: ${resolutionNote}` : ''}`.slice(0, 2000),
-            actorId: resolver?.id || null,
-          }).catch(() => null)
+      // Dispute update and claim-status sync commit atomically: lock the
+      // dispute, validate it is still open, apply the resolution, then sync
+      // the linked claim inside the same transaction.
+      await db.withTransaction(async (tx) => {
+        const locked = await getDisputeForUpdate(tx, dispute.id)
+        if (!locked || locked.status !== 'open') {
+          throw conflict('This dispute is no longer open.')
         }
+        const updated = await updateDisputeStatus(tx, dispute.id, {
+          status,
+          resolutionNote,
+          resolvedById: resolver?.id || null,
+          correctionProposalId,
+        })
+        if (!updated) throw conflict('This dispute is no longer open.')
+
+        if (locked.claimId && claims?.syncFromDispute) {
+          const claim = await getClaim(tx, locked.claimId)
+          const target = status === 'accepted'
+            ? (claim && claim.status !== 'disputed' && claim.status !== 'retracted' ? 'disputed' : null)
+            : (claim?.status === 'disputed' ? 'active' : null)
+          if (claim && target) {
+            await claims.syncFromDispute(tx, {
+              claimId: locked.claimId,
+              status: target,
+              reason: `Dispute ${status}${resolutionNote ? `: ${resolutionNote}` : ''}`.slice(0, 2000),
+              actorId: resolver?.id || null,
+              actorUsername: resolver?.username || null,
+              actorName: resolver?.name || null,
+            })
+          }
+        }
+      })
+
+      // Credit the reporter when their dispute is accepted — the resolver is
+      // recorded as the actor so self-awarded credit is impossible.
+      if (status === 'accepted' && dispute.reporterId) {
+        await recordReputationEvent(db, {
+          contributorId: dispute.reporterId,
+          eventType: 'accepted_correction',
+          articleId: article.id,
+          actorContributorId: resolver?.id || null,
+          detail: { disputeId: dispute.id },
+        })
       }
 
       if (dispute.reporterAddress && dispute.reporterAddress !== ownerAddress) {

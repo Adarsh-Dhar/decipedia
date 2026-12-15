@@ -13,6 +13,8 @@ const CLAIM_SELECT = `
     cl.evidence_urls as "evidenceUrls",
     cl.status,
     cl.created_by_id as "createdById",
+    cl.deleted_at as "deletedAt",
+    cl.deleted_by_id as "deletedById",
     cl.created_at as "createdAt",
     cl.updated_at as "updatedAt",
     cb.username as "createdByUsername",
@@ -40,9 +42,10 @@ export async function getClaim(db, id) {
   return result.rows[0] || null
 }
 
-export async function listClaimsForArticle(db, articleId, { status, limit = 200 } = {}) {
+export async function listClaimsForArticle(db, articleId, { status, limit = 200, includeDeleted = false } = {}) {
   const clauses = ['cl.article_id = $1::uuid']
   const params = [articleId]
+  if (!includeDeleted) clauses.push('cl.deleted_at is null')
   if (status) { params.push(status); clauses.push(`cl.status = $${params.length}`) }
   params.push(limit)
   const result = await db.query(
@@ -53,9 +56,9 @@ export async function listClaimsForArticle(db, articleId, { status, limit = 200 
   return result.rows
 }
 
-export async function listClaimsForRevision(db, revisionId) {
+export async function listClaimsForRevision(db, revisionId, { includeDeleted = false } = {}) {
   const result = await db.query(
-    `${CLAIM_SELECT} where cl.revision_id = $1::uuid order by cl.created_at, cl.id`,
+    `${CLAIM_SELECT} where cl.revision_id = $1::uuid${includeDeleted ? '' : ' and cl.deleted_at is null'} order by cl.created_at, cl.id`,
     [revisionId],
   )
   return result.rows
@@ -77,11 +80,12 @@ export async function setClaimStatus(db, { id, status }) {
 export async function insertClaimStatusEvent(db, event) {
   const result = await db.query(
     `insert into content.claim_status_events
-       (claim_id, from_status, to_status, reason, evidence_urls, actor_id, source)
-     values ($1::uuid, $2, $3, $4, $5, $6::uuid, $7)
+       (claim_id, from_status, to_status, reason, evidence_urls, actor_id, actor_username, actor_name, source)
+     values ($1::uuid, $2, $3, $4, $5, $6::uuid, $7, $8, $9)
      returning id`,
     [event.claimId, event.fromStatus, event.toStatus, event.reason || null,
-     event.evidenceUrls || [], event.actorId || null, event.source || 'reviewer'],
+     event.evidenceUrls || [], event.actorId || null,
+     event.actorUsername || null, event.actorName || null, event.source || 'reviewer'],
   )
   return result.rows[0]?.id || null
 }
@@ -91,7 +95,8 @@ export async function listClaimStatusEvents(db, claimId, { limit = 100 } = {}) {
     `select e.id, e.claim_id as "claimId", e.from_status as "fromStatus",
             e.to_status as "toStatus", e.reason, e.evidence_urls as "evidenceUrls",
             e.source, e.created_at as "createdAt",
-            c.username as "actorUsername", c.name as "actorName"
+            coalesce(c.username, e.actor_username) as "actorUsername",
+            coalesce(c.name, e.actor_name) as "actorName"
        from content.claim_status_events e
        left join content.contributors c on c.id = e.actor_id
       where e.claim_id = $1::uuid
@@ -113,10 +118,15 @@ export async function findOpenDisputeForClaim(db, { revisionId, claimText }) {
   return result.rows[0] || null
 }
 
+// Soft delete: the claim row and its immutable status history are retained
+// for audit; only the contributor who recorded it may remove it, and only
+// while it has no recorded decisions.
 export async function deleteClaim(db, { id, contributorId }) {
   const result = await db.query(
-    `delete from content.article_claims
-      where id = $1::uuid and created_by_id = $2::uuid
+    `update content.article_claims
+        set deleted_at = now(), deleted_by_id = $2::uuid, updated_at = now()
+      where id = $1::uuid and created_by_id = $2::uuid and deleted_at is null
+        and not exists (select 1 from content.claim_status_events e where e.claim_id = article_claims.id)
       returning id`,
     [id, contributorId],
   )
@@ -126,12 +136,21 @@ export async function deleteClaim(db, { id, contributorId }) {
 export async function listClaimsForContributor(db, contributorId, { limit = 100 } = {}) {
   const result = await db.query(
     `${CLAIM_SELECT}
-     where cl.created_by_id = $1::uuid
+     where cl.created_by_id = $1::uuid and cl.deleted_at is null
      order by cl.created_at desc, cl.id desc
      limit $2`,
     [contributorId, limit],
   )
   return result.rows
+}
+
+// Row lock for transactional claim decisions.
+export async function getClaimForUpdate(db, id) {
+  const result = await db.query(
+    `${CLAIM_SELECT} where cl.id = $1::uuid for update of cl`,
+    [id],
+  )
+  return result.rows[0] || null
 }
 
 export async function countClaimsForArticle(db, articleId) {
@@ -141,7 +160,7 @@ export async function countClaimsForArticle(db, articleId) {
             count(*) filter (where status = 'verified')::int as verified,
             count(*) filter (where status = 'disputed')::int as disputed,
             count(*) filter (where reference_index is not null)::int as sourced
-       from content.article_claims where article_id = $1::uuid`,
+       from content.article_claims where article_id = $1::uuid and deleted_at is null`,
     [articleId],
   )
   return result.rows[0] || { total: 0, active: 0, verified: 0, disputed: 0, sourced: 0 }

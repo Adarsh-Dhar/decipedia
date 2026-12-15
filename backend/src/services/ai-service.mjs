@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { getArticleBySlug } from '../repositories/article-repository.mjs'
 import { getRevisionById } from '../repositories/revision-repository.mjs'
 import { listClaimsForArticle } from '../repositories/claim-repository.mjs'
@@ -7,6 +8,15 @@ import { listDisputesForArticle } from '../repositories/dispute-repository.mjs'
 import { listEmbeddingModels, nearestArticlesToRevision } from '../repositories/embedding-repository.mjs'
 import { badRequest, notFound, serviceUnavailable } from '../http.mjs'
 import { readingTimeMinutes } from '../http.mjs'
+import { getAccountDraft } from '../repositories/account-repository.mjs'
+import { getContributorByOwnerAddress } from '../repositories/contributor-repository.mjs'
+import {
+  getAiProposal,
+  insertAiProposal,
+  listAiProposalsForOwner,
+  updateAiProposalStatus,
+} from '../repositories/ai-proposal-repository.mjs'
+import { generateJson, llmConfig, providerInfo } from './llm-provider.mjs'
 
 // Experimental, fully local AI assists. No external model is called: every
 // feature is deterministic and inspectable — summaries are extractive,
@@ -61,6 +71,34 @@ function sections(content) {
   }).filter((section) => section.body.trim().length > 0)
 }
 
+function isFactualCandidate(sentence) {
+  if (/^(in this article|as mentioned|see also|references?:)/i.test(sentence)) return false
+  const hasNumber = /\d/.test(sentence)
+  const hasProperNoun = /\b[A-Z][a-z]+\s+[A-Z]/.test(sentence) || /\([A-Z][a-z]+,?\s*\d{4}\)/.test(sentence)
+  const declarative = /\b(is|are|was|were|has|have|had|caused|led|resulted|according to)\b/i.test(sentence)
+  return (hasNumber || hasProperNoun) && declarative && sentence.length < 400
+}
+
+const DRAFT_ASSIST_KINDS = new Set([
+  'structure', 'improve', 'citations', 'claims', 'translate', 'summary', 'quality',
+])
+
+const LLM_SYSTEM_PROMPTS = {
+  structure: 'You are a writing assistant for Decipedia, a verifiable encyclopedia. Propose an improved Markdown outline for the draft. Respond only with JSON of the form {"outline":[{"heading":"...","purpose":"..."}],"suggestions":["..."]}.',
+  improve: 'You are a writing assistant for Decipedia, a verifiable encyclopedia. Improve the clarity and readability of the draft while preserving every factual claim and citation marker. Respond only with JSON of the form {"revisedContent":"...full markdown...","changes":["..."]}.',
+  citations: 'You are a research assistant for Decipedia. Identify sentences that make factual claims needing sources and suggest candidate sources as {"uncitedSentences":[{"text":"...","sentenceIndex":0}],"suggestedSources":[{"title":"...","url":"...","publisher":"...","rationale":"..."}]}. Never invent URLs; only suggest sources you are confident exist.',
+  claims: 'You are a fact-checking assistant for Decipedia. Extract verifiable factual claims from the draft as {"claims":[{"text":"...","needsSource":true,"candidateReferenceIndexes":[0]}]}.',
+  translate: 'You are a professional translator for Decipedia. Translate the Markdown draft into the requested language, preserving headings, lists, citation markers and formatting exactly. Respond only with JSON of the form {"translation":"...full translated markdown...","notes":["..."]}.',
+  summary: 'You are a writing assistant for Decipedia. Write a concise summary and key takeaways for the draft as {"summary":"...","takeaways":["..."]}.',
+  quality: 'You are an editorial assistant for Decipedia. Review the draft for structure, readability, completeness and source coverage. Respond only with JSON of the form {"score":0,"issues":[{"code":"...","severity":"low|medium|high","message":"..."}],"suggestions":["..."]}.',
+}
+
+function draftInputHash(kind, text, options) {
+  return createHash('sha256')
+    .update(JSON.stringify({ kind, text: String(text || '').slice(0, 50000), options: options || {} }))
+    .digest('hex')
+}
+
 export function createAiService(db) {
   async function articleContext(slug) {
     const article = await getArticleBySlug(db, slug)
@@ -69,7 +107,7 @@ export function createAiService(db) {
     return { article, revision }
   }
 
-  return {
+  const api = {
     // Extractive summary (TL;DR) of the current revision.
     async summarize(slug) {
       const { article, revision } = await articleContext(slug)
@@ -333,5 +371,165 @@ export function createAiService(db) {
         disclaimer: 'Extractive answers quote the article verbatim; this is not a generated response.',
       }
     },
+
+    // --- AI proposals -------------------------------------------------------
+    // Model-assisted (or deterministic fallback) draft operations. Every
+    // result is stored as a reviewable ai_proposals row; nothing is applied
+    // to the draft or published automatically.
+
+    providerStatus() {
+      return providerInfo()
+    },
+
+    async proposeDraftAssist(ownerAddress, draftId, input = {}) {
+      const kind = String(input.kind || input.type || '').toLowerCase()
+      if (!DRAFT_ASSIST_KINDS.has(kind)) {
+        throw badRequest(`kind must be one of: ${[...DRAFT_ASSIST_KINDS].join(', ')}.`)
+      }
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(draftId))) {
+        throw badRequest('draftId must be a UUID.')
+      }
+      const draft = await getAccountDraft(db, ownerAddress, draftId)
+      if (!draft) throw notFound('The requested draft does not exist.')
+      const text = typeof input.text === 'string' && input.text.trim() ? input.text : (draft.content || '')
+      if (!text.trim()) throw badRequest('The draft has no content to assist with.')
+      const options = {}
+      if (kind === 'translate') {
+        const lang = String(input.targetLanguage || '').trim().toLowerCase()
+        if (!/^[a-z]{2,3}(-[a-z0-9]{2,8})?$/.test(lang)) throw badRequest('targetLanguage must be a BCP-47 language tag such as "es" or "pt-BR".')
+        options.targetLanguage = lang
+      }
+      if (typeof input.selection === 'string' && input.selection.trim()) options.selection = input.selection.slice(0, 20000)
+
+      // Deterministic baseline — always computed so a proposal exists even
+      // when no model provider is configured.
+      const heuristic = await heuristicDraftAssist(api, kind, { draft, text, options })
+      let output = { ...heuristic, mode: 'heuristic' }
+      let model = null
+      if (llmConfig()) {
+        try {
+          const userPayload = {
+            task: kind,
+            options,
+            draft: {
+              title: draft.title || null,
+              topic: draft.topic || null,
+              referenceUrls: draft.referenceUrls || [],
+            },
+            content: (options.selection || text).slice(0, 30000),
+          }
+          const { data, model: usedModel } = await generateJson({
+            system: LLM_SYSTEM_PROMPTS[kind],
+            user: JSON.stringify(userPayload),
+            maxTokens: kind === 'translate' || kind === 'improve' ? 4096 : 2048,
+          })
+          if (data && typeof data === 'object' && !Array.isArray(data)) {
+            output = { ...data, mode: 'llm', heuristicFallback: heuristic.mode === 'error' ? undefined : heuristic }
+            model = usedModel
+          }
+        } catch {
+          // Provider failures degrade to the deterministic proposal; the
+          // stored record still shows exactly what was produced.
+        }
+      }
+
+      const inputHash = draftInputHash(kind, text, options)
+      const contributor = await getContributorByOwnerAddress(db, ownerAddress).catch(() => null)
+      const id = await insertAiProposal(db, {
+        proposalType: kind,
+        ownerAddress,
+        draftId: draft.id,
+        articleId: draft.articleSlug ? (await getArticleBySlug(db, draft.articleSlug))?.id || null : null,
+        requestedById: contributor?.id || null,
+        provider: llmConfig()?.baseUrl ? 'openai-compatible' : 'local',
+        model,
+        inputHash,
+        output,
+        suggestedSources: Array.isArray(output.suggestedSources) ? output.suggestedSources : [],
+        status: 'proposed',
+      })
+      if (!id) throw serviceUnavailable('The AI proposal could not be stored.')
+      const proposal = await getAiProposal(db, id)
+      return { proposal, provider: providerInfo() }
+    },
+
+    async listMyAiProposals(ownerAddress, { limit = 50 } = {}) {
+      const rows = await listAiProposalsForOwner(db, ownerAddress, { limit: Math.min(Math.max(Number(limit) || 50, 1), 200) })
+      return { items: rows }
+    },
+
+    async decideAiProposal(ownerAddress, proposalId, input = {}) {
+      const decision = String(input.decision || '').toLowerCase()
+      if (!['accept', 'reject', 'withdraw'].includes(decision)) {
+        throw badRequest('decision must be one of: accept, reject, withdraw.')
+      }
+      const reason = typeof input.reason === 'string' ? input.reason.trim().slice(0, 2000) : ''
+      if (decision === 'reject' && !reason) throw badRequest('A reason is required when rejecting an AI proposal.')
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(proposalId))) {
+        throw badRequest('proposalId must be a UUID.')
+      }
+      const proposal = await getAiProposal(db, proposalId)
+      if (!proposal) throw notFound('The requested AI proposal does not exist.')
+      if (proposal.ownerAddress !== ownerAddress) throw badRequest('Only the requester can decide this proposal.')
+      if (proposal.status !== 'proposed') throw badRequest(`This proposal is already ${proposal.status}.`)
+      const status = decision === 'accept' ? 'accepted' : decision === 'reject' ? 'rejected' : 'withdrawn'
+      const contributor = await getContributorByOwnerAddress(db, ownerAddress).catch(() => null)
+      const updated = await updateAiProposalStatus(db, proposal.id, {
+        status,
+        reviewedById: contributor?.id || null,
+        decisionReason: reason || null,
+      })
+      if (!updated) throw notFound('The requested AI proposal does not exist.')
+      return { proposal: await getAiProposal(db, proposal.id) }
+    },
+  }
+  return api
+}
+
+// Deterministic draft assists used as the baseline (and fallback) for
+// proposal-backed AI operations.
+async function heuristicDraftAssist(api, kind, { draft, text, options }) {
+  const words = text.trim().split(/\s+/).filter(Boolean).length
+  const referenceCount = (draft.referenceUrls || []).length
+  switch (kind) {
+    case 'summary':
+      return { summary: extractiveSummary(text), takeaways: sentences(text).slice(0, 3), mode: 'extractive' }
+    case 'quality': {
+      const issues = []
+      const suggestions = []
+      if (words < 300) issues.push({ code: 'stub-length', severity: 'high', message: `Draft is short (${words} words).` })
+      if (!sections(text).some((s) => s.heading)) issues.push({ code: 'no-headings', severity: 'medium', message: 'No section headings.' })
+      if (referenceCount === 0) issues.push({ code: 'no-references', severity: 'high', message: 'No references listed.' })
+      const longParagraphs = text.split(/\n\s*\n/).filter((block) => block.split(/\s+/).length > 180).length
+      if (longParagraphs > 0) suggestions.push(`Split ${longParagraphs} long paragraph${longParagraphs === 1 ? '' : 's'}.`)
+      return { score: Math.max(0, 100 - issues.length * 20 - suggestions.length * 3), issues, suggestions }
+    }
+    case 'structure': {
+      const headings = sections(text).map((s) => s.heading).filter(Boolean)
+      const suggestions = []
+      if (!headings.includes('References') && referenceCount > 0) suggestions.push('Add a References section listing the draft\'s sources.')
+      if (!headings.some((h) => /intro|overview|background/i.test(h))) suggestions.push('Consider an introduction or background section.')
+      return { outline: headings, suggestions }
+    }
+    case 'improve': {
+      const flagged = sentences(text)
+        .filter((s) => s.split(/\s+/).length > 45 || /\b(very|really|just|actually|basically)\b/i.test(s))
+        .slice(0, 10)
+      return { suggestions: flagged.map((sentence) => ({ text: sentence, issue: 'Long or filler-heavy sentence; tighten wording without changing facts.' })) }
+    }
+    case 'citations':
+      return api.citationSuggestions(null, { text, limit: 20 })
+    case 'claims': {
+      const items = sentences(text).filter(isFactualCandidate).slice(0, 25)
+      return { items: items.map((sentence, index) => ({ text: sentence, sentenceIndex: index, needsSource: true })) }
+    }
+    case 'translate':
+      return {
+        translation: null,
+        notes: ['No model provider is configured; translate the draft manually and paste the result, or configure LLM_BASE_URL for assisted translation.'],
+        requiresManualTranslation: true,
+      }
+    default:
+      return { mode: 'error', error: 'unsupported-kind' }
   }
 }

@@ -3,6 +3,7 @@ import {
   deleteClaim,
   findOpenDisputeForClaim,
   getClaim,
+  getClaimForUpdate,
   insertClaim,
   insertClaimStatusEvent,
   listClaimStatusEvents,
@@ -12,17 +13,73 @@ import {
   setClaimStatus,
 } from '../repositories/claim-repository.mjs'
 import { insertDispute } from '../repositories/dispute-repository.mjs'
-import { isQualifiedReviewer } from '../repositories/qualification-repository.mjs'
+import {
+  getClaimSource,
+  insertClaimSources,
+  listAssessmentsForClaims,
+  listChecksForRevisionUrls,
+  listClaimSourcesForClaims,
+} from '../repositories/claim-source-repository.mjs'
 import { getArticleBySlug } from '../repositories/article-repository.mjs'
 import { getRevisionById, getRevisionByNumber } from '../repositories/revision-repository.mjs'
 import { getArticlePublisherWallet } from '../repositories/ownership-repository.mjs'
 import { getContributorByOwnerAddress, normalizeWalletAddress } from '../repositories/contributor-repository.mjs'
+import { isEditorialModerator, requireModeratorOrQualifiedReviewer, topicQualificationEnforced } from './reviewer-policy.mjs'
+import { recordReputationEvent } from './reputation-service.mjs'
 import { badRequest, forbidden, notFound } from '../http.mjs'
 import { iso } from '../http.mjs'
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const CLAIM_STATUSES = new Set(['active', 'disputed', 'verified', 'retracted'])
 const DECISION_STATUSES = new Set(['active', 'verified', 'disputed', 'retracted'])
+
+// The only legal claim-status transitions. Retracted claims may be reopened
+// to 'active' by an authorized reviewer or moderator with a mandatory
+// explanation; every other self-transition is rejected.
+const CLAIM_TRANSITIONS = {
+  active: ['verified', 'disputed', 'retracted'],
+  verified: ['active', 'disputed', 'retracted'],
+  disputed: ['active', 'verified', 'retracted'],
+  retracted: ['active'],
+}
+
+const ASSESSMENT_VERDICTS = new Set([
+  'supports', 'partially_supports', 'contradicts', 'not_relevant', 'quality_concern',
+])
+
+function toSource(row, availability = null, assessments = []) {
+  return {
+    id: row.id,
+    claimId: row.claimId,
+    revisionId: row.revisionId,
+    referenceUrl: row.referenceUrl,
+    sourceType: row.sourceType,
+    availability,
+    createdBy: row.createdByUsername ? { username: row.createdByUsername, name: row.createdByName } : null,
+    createdAt: iso(row.createdAt),
+    assessments: assessments.map(toAssessment),
+  }
+}
+
+function toAssessment(row) {
+  return {
+    id: row.id,
+    claimSourceId: row.claimSourceId,
+    claimId: row.claimId,
+    verdict: row.verdict,
+    rationale: row.rationale || null,
+    assessor: row.assessorUsername ? { username: row.assessorUsername, name: row.assessorName } : null,
+    createdAt: iso(row.createdAt),
+    supersededAt: iso(row.supersededAt),
+  }
+}
+
+function assertTransition(fromStatus, toStatus) {
+  if (fromStatus === toStatus) throw badRequest(`This claim is already ${toStatus}.`)
+  if (!(CLAIM_TRANSITIONS[fromStatus] || []).includes(toStatus)) {
+    throw badRequest(`A claim cannot move from '${fromStatus}' to '${toStatus}'.`)
+  }
+}
 
 function cleanText(value, field, max) {
   const text = String(value || '').trim().normalize('NFC')
@@ -139,6 +196,24 @@ export function createClaimService(db) {
         evidenceUrls,
         createdById: contributor.id,
       })
+      // Mirror the claim's references into claim_sources so reviewers can
+      // assess each source individually.
+      const sourceRows = []
+      if (referenceIndex !== null && referenceUrls[referenceIndex]) {
+        sourceRows.push({
+          claimId: id, revisionId: revision.id,
+          referenceUrl: referenceUrls[referenceIndex], sourceType: 'reference',
+          createdById: contributor.id,
+        })
+      }
+      for (const url of evidenceUrls) {
+        sourceRows.push({
+          claimId: id, revisionId: revision.id,
+          referenceUrl: url, sourceType: 'evidence',
+          createdById: contributor.id,
+        })
+      }
+      if (sourceRows.length) await insertClaimSources(db, sourceRows)
       const row = await getClaim(db, id)
       return { claim: toClaim(row, referenceUrls) }
     },
@@ -155,7 +230,7 @@ export function createClaimService(db) {
       const contributor = await getContributorByOwnerAddress(db, ownerAddress)
       if (!contributor) throw badRequest('Link a contributor profile before managing claims.')
       const removed = await deleteClaim(db, { id: claimId, contributorId: contributor.id })
-      if (!removed) throw notFound('The requested claim does not exist or is not yours.')
+      if (!removed) throw notFound('The requested claim does not exist, is not yours, or has recorded review decisions.')
       return { id: claimId, removed: true }
     },
 
@@ -165,7 +240,7 @@ export function createClaimService(db) {
       if (!article) throw notFound('The requested article does not exist.')
       if (!UUID_PATTERN.test(String(claimId))) throw notFound('The requested claim does not exist.')
       const row = await getClaim(db, claimId)
-      if (!row || row.articleId !== article.id) throw notFound('The requested claim does not exist.')
+      if (!row || row.articleId !== article.id || row.deletedAt) throw notFound('The requested claim does not exist.')
       const referenceUrls = row.referenceIndex !== null && row.referenceIndex !== undefined
         ? (await getRevisionById(db, article.id, row.revisionId))?.referenceUrls || article.referenceUrls || []
         : article.referenceUrls || []
@@ -187,11 +262,12 @@ export function createClaimService(db) {
 
     // Authenticated: reviewer decision on a claim — verify, dispute, retract
     // or reopen (back to active). Every decision requires a reason, is
-    // recorded immutably, and can never be cast by the claim's author.
+    // recorded immutably, can never be cast by the claim's author, and —
+    // together with any dispute it opens — commits in a single transaction.
     async decide(ownerAddress, rawClaimId, input = {}) {
       if (!UUID_PATTERN.test(String(rawClaimId))) throw notFound('The requested claim does not exist.')
       const claim = await getClaim(db, rawClaimId)
-      if (!claim) throw notFound('The requested claim does not exist.')
+      if (!claim || claim.deletedAt) throw notFound('The requested claim does not exist.')
       const article = await getArticleBySlug(db, claim.articleSlug)
       if (!article) throw notFound('The requested article does not exist.')
 
@@ -213,56 +289,67 @@ export function createClaimService(db) {
         ? input.evidenceUrls.slice(0, 10).map(cleanUrl)
         : []
 
-      // Authorization: the article owner, an operator-listed moderator, or a
+      // Authorization: the article owner, an editorial moderator, or a
       // contributor holding an approved reviewer qualification for the
-      // revision's topic may decide. REVIEW_REQUIRE_TOPIC_QUALIFICATION=0
-      // relaxes the topic gate to any contributor profile; it defaults to
-      // enforced so claim decisions stay reviewer-gated.
+      // revision's topic. REVIEW_REQUIRE_TOPIC_QUALIFICATION=0 relaxes the
+      // topic gate; it defaults to enforced so claim decisions stay
+      // reviewer-gated. Reputation is never a substitute for qualification.
       const publisherWallet = await getArticlePublisherWallet(db, article.slug, article.id)
       const callerWallet = normalizeWalletAddress(ownerAddress)
       const isOwner = Boolean(callerWallet && callerWallet === normalizeWalletAddress(publisherWallet))
       const revision = await getRevisionById(db, article.id, claim.revisionId)
-      const qualified = revision?.topicId ? await isQualifiedReviewer(db, contributor.id, revision.topicId) : false
-      const moderators = new Set((process.env.REVIEW_MODERATOR_ADDRESSES || '').split(',').map((v) => normalizeWalletAddress(v)).filter(Boolean))
-      const isModerator = moderators.has(callerWallet)
-      const enforcement = process.env.REVIEW_REQUIRE_TOPIC_QUALIFICATION !== '0'
-      if (!isOwner && !isModerator && !qualified && enforcement) {
-        throw forbidden('Only the article owner, a topic-qualified reviewer or a moderator can decide claims.')
+      const topicId = revision?.topicId || null
+      const moderator = isEditorialModerator(ownerAddress)
+      if (!isOwner && !moderator && topicQualificationEnforced()) {
+        await requireModeratorOrQualifiedReviewer(db, ownerAddress, contributor.id, topicId)
       }
 
       const fromStatus = claim.status
-      if (fromStatus === status) throw badRequest(`This claim is already ${status}.`)
-      const updated = await setClaimStatus(db, { id: claim.id, status })
-      if (!updated) throw badRequest(`This claim is already ${status}.`)
-      const eventId = await insertClaimStatusEvent(db, {
-        claimId: claim.id,
-        fromStatus,
-        toStatus: status,
-        reason,
-        evidenceUrls,
-        actorId: contributor.id,
-        source: 'reviewer',
-      })
-
-      // Dispute synchronization: marking a claim disputed opens a claim
-      // dispute for the article owner workflow (deduplicated per
-      // revision+claim text); reopening or verifying does not close disputes
-      // — only the owner resolving the dispute syncs back.
-      let disputeId = null
-      if (status === 'disputed') {
-        const open = await findOpenDisputeForClaim(db, { revisionId: claim.revisionId, claimText: claim.claimText })
-        if (!open) {
-          disputeId = await insertDispute(db, {
-            articleId: article.id,
-            revisionId: claim.revisionId,
-            reporterId: contributor.id,
-            claimText: claim.claimText,
-            claimId: claim.id,
-            reason: `Claim disputed by reviewer: ${reason}`,
-            evidenceUrls,
-          }).catch(() => null)
-        }
+      assertTransition(fromStatus, status)
+      // Reopening a retracted claim is restricted to reviewers/moderators —
+      // the article owner alone cannot resurrect a retracted claim.
+      if (fromStatus === 'retracted' && status === 'active' && !moderator) {
+        await requireModeratorOrQualifiedReviewer(db, ownerAddress, contributor.id, topicId)
       }
+
+      let disputeId = null
+      const eventId = await db.withTransaction(async (tx) => {
+        const locked = await getClaimForUpdate(tx, claim.id)
+        if (!locked || locked.deletedAt) throw notFound('The requested claim does not exist.')
+        assertTransition(locked.status, status)
+        const updated = await setClaimStatus(tx, { id: locked.id, status })
+        if (!updated) throw badRequest(`This claim is already ${status}.`)
+        const id = await insertClaimStatusEvent(tx, {
+          claimId: locked.id,
+          fromStatus: locked.status,
+          toStatus: status,
+          reason,
+          evidenceUrls,
+          actorId: contributor.id,
+          actorUsername: contributor.username || null,
+          actorName: contributor.name || null,
+          source: 'reviewer',
+        })
+
+        // Dispute synchronization inside the same transaction: marking a
+        // claim disputed opens a claim dispute (deduplicated per
+        // revision+claim text); failures roll back the status change too.
+        if (status === 'disputed') {
+          const open = await findOpenDisputeForClaim(tx, { revisionId: locked.revisionId, claimText: locked.claimText })
+          if (!open) {
+            disputeId = await insertDispute(tx, {
+              articleId: article.id,
+              revisionId: locked.revisionId,
+              reporterId: contributor.id,
+              claimText: locked.claimText,
+              claimId: locked.id,
+              reason: `Claim disputed by reviewer: ${reason}`,
+              evidenceUrls,
+            })
+          }
+        }
+        return id
+      })
 
       const fresh = await getClaim(db, claim.id)
       const referenceUrls = revision?.referenceUrls || article.referenceUrls || []
@@ -281,11 +368,125 @@ export function createClaimService(db) {
       }
     },
 
+    // Public: a claim's linked sources with availability checks and the
+    // latest support assessments. Availability (does the URL resolve) is
+    // reported separately from support (does it establish the claim).
+    async listSources(slug, rawClaimId) {
+      const article = await getArticleBySlug(db, slug)
+      if (!article) throw notFound('The requested article does not exist.')
+      if (!UUID_PATTERN.test(String(rawClaimId))) throw notFound('The requested claim does not exist.')
+      const claim = await getClaim(db, rawClaimId)
+      if (!claim || claim.articleId !== article.id || claim.deletedAt) {
+        throw notFound('The requested claim does not exist.')
+      }
+      const sources = await listClaimSourcesForClaims(db, [claim.id])
+      const assessments = await listAssessmentsForClaims(db, [claim.id])
+      const checks = await listChecksForRevisionUrls(db, claim.revisionId, sources.map((s) => s.referenceUrl))
+      const checkByUrl = new Map(checks.map((c) => [c.url, c]))
+      const assessmentsBySource = new Map()
+      for (const assessment of assessments) {
+        const list = assessmentsBySource.get(assessment.claimSourceId) || []
+        list.push(assessment)
+        assessmentsBySource.set(assessment.claimSourceId, list)
+      }
+      const revision = await getRevisionById(db, article.id, claim.revisionId)
+      const referenceUrls = revision?.referenceUrls || article.referenceUrls || []
+      return {
+        claim: toClaim(claim, referenceUrls),
+        sources: sources.map((source) => {
+          const check = checkByUrl.get(source.referenceUrl)
+          return toSource(source, check ? {
+            status: check.status,
+            httpStatus: check.httpStatus ?? null,
+            checkedAt: iso(check.checkedAt),
+          } : null, assessmentsBySource.get(source.id) || [])
+        }),
+      }
+    },
+
+    // Public: complete assessment history for a claim's sources.
+    async assessmentHistory(slug, rawClaimId) {
+      const article = await getArticleBySlug(db, slug)
+      if (!article) throw notFound('The requested article does not exist.')
+      if (!UUID_PATTERN.test(String(rawClaimId))) throw notFound('The requested claim does not exist.')
+      const claim = await getClaim(db, rawClaimId)
+      if (!claim || claim.articleId !== article.id || claim.deletedAt) {
+        throw notFound('The requested claim does not exist.')
+      }
+      const assessments = await listAssessmentsForClaims(db, [claim.id])
+      return { claimId: claim.id, items: assessments.map(toAssessment) }
+    },
+
+    // Authenticated: a qualified reviewer or moderator records whether a
+    // claim source supports the claim. Reviewers cannot assess sources on
+    // claims they recorded; a repeat assessment supersedes (never deletes)
+    // the assessor's previous verdict.
+    async assessSource(ownerAddress, rawClaimId, input = {}) {
+      if (!UUID_PATTERN.test(String(rawClaimId))) throw notFound('The requested claim does not exist.')
+      const claim = await getClaim(db, rawClaimId)
+      if (!claim || claim.deletedAt) throw notFound('The requested claim does not exist.')
+      const article = await getArticleBySlug(db, claim.articleSlug)
+      if (!article) throw notFound('The requested article does not exist.')
+
+      const contributor = await getContributorByOwnerAddress(db, ownerAddress)
+      if (!contributor) throw badRequest('Link a contributor profile before assessing sources.')
+      if (claim.createdById && contributor.id === claim.createdById) {
+        throw forbidden('You cannot assess sources for a claim you recorded.')
+      }
+
+      const claimSourceId = String(input.claimSourceId || '')
+      if (!UUID_PATTERN.test(claimSourceId)) throw badRequest('claimSourceId must be a UUID.')
+      const source = await getClaimSource(db, claimSourceId)
+      if (!source || source.claimId !== claim.id) {
+        throw notFound('The requested claim source does not exist.')
+      }
+
+      const verdict = String(input.verdict || '')
+      if (!ASSESSMENT_VERDICTS.has(verdict)) {
+        throw badRequest(`verdict must be one of: ${[...ASSESSMENT_VERDICTS].join(', ')}.`)
+      }
+      const rationale = String(input.rationale || '').trim().normalize('NFC')
+      if (rationale.length > 2000) throw badRequest('rationale must be 2000 characters or fewer.')
+
+      const revision = await getRevisionById(db, article.id, claim.revisionId)
+      const topicId = revision?.topicId || null
+      await requireModeratorOrQualifiedReviewer(db, ownerAddress, contributor.id, topicId)
+
+      const assessmentId = await insertClaimSourceAssessment(db, {
+        claimSourceId: source.id,
+        claimId: claim.id,
+        assessorId: contributor.id,
+        verdict,
+        rationale,
+      })
+      await recordReputationEvent(db, {
+        contributorId: contributor.id,
+        eventType: 'source_assessment',
+        topicId,
+        articleId: article.id,
+        detail: { claimId: claim.id, claimSourceId: source.id, verdict },
+      })
+      return {
+        assessment: {
+          id: assessmentId,
+          claimSourceId: source.id,
+          claimId: claim.id,
+          verdict,
+          rationale: rationale || null,
+          assessor: { username: contributor.username, name: contributor.name },
+          createdAt: iso(new Date()),
+          supersededAt: null,
+        },
+      }
+    },
+
     // Internal: apply a claim status change on behalf of the dispute
-    // workflow. Records an immutable event with source='dispute'.
-    async syncFromDispute(db2, { claimId, status, reason, actorId }) {
-      const claim = await getClaim(db2, claimId)
-      if (!claim || claim.status === status) return null
+    // workflow, inside the caller's transaction. Validates the transition
+    // map and records an immutable event with source='dispute'.
+    async syncFromDispute(db2, { claimId, status, reason, actorId, actorUsername, actorName }) {
+      const claim = await getClaimForUpdate(db2, claimId)
+      if (!claim || claim.deletedAt || claim.status === status) return null
+      assertTransition(claim.status, status)
       await setClaimStatus(db2, { id: claimId, status })
       const eventId = await insertClaimStatusEvent(db2, {
         claimId,
@@ -293,6 +494,8 @@ export function createClaimService(db) {
         toStatus: status,
         reason,
         actorId: actorId || null,
+        actorUsername: actorUsername || null,
+        actorName: actorName || null,
         source: 'dispute',
       })
       return { claimId, fromStatus: claim.status, toStatus: status, eventId }

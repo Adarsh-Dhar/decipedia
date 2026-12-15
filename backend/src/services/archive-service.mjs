@@ -1,20 +1,22 @@
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { getArticleBySlug } from '../repositories/article-repository.mjs'
 import { getRevisionById, getRevisionByNumber } from '../repositories/revision-repository.mjs'
 import { getArticlePublisherWallet } from '../repositories/ownership-repository.mjs'
 import { normalizeWalletAddress } from '../repositories/contributor-repository.mjs'
 import {
+  claimArchiveJob,
+  completeArchiveJob,
+  failArchiveJob,
   getArchiveRecordByHash,
   getArchiveRecordForRevision,
   getArchiveStats,
-  insertArchiveRecord,
   listArchiveRecordsForArticle,
-  listUnarchivedRevisions,
+  listArchiveWork,
   markArchiveVerified,
+  updateArchiveReplicas,
 } from '../repositories/archive-repository.mjs'
+import { configuredStores, LocalArchiveStore, sha256Hex } from '../storage/archive-store.mjs'
 import { badRequest, conflict, forbidden, notFound } from '../http.mjs'
 import { iso } from '../http.mjs'
 
@@ -23,26 +25,6 @@ const HASH_PATTERN = /^[0-9a-f]{64}$/i
 
 function archiveRoot() {
   return process.env.ARCHIVE_DIR || join(process.cwd(), '.archive')
-}
-
-// Durable object storage: ARCHIVE_OBJECT_STORE_URL is the base URL of an
-// S3-compatible or plain HTTP object store. Snapshots are stored at
-// <base>/snapshots/<sha256>.json so they are content-addressed and publicly
-// retrievable. ARCHIVE_MIRROR_URL accepts a comma-separated list of
-// independent replica endpoints that receive a PUT of the same payload.
-function objectStoreBase() {
-  return (process.env.ARCHIVE_OBJECT_STORE_URL || '').trim().replace(/\/+$/, '')
-}
-
-function objectStoreKey(hash) {
-  return `snapshots/${hash}.json`
-}
-
-function mirrorUrls() {
-  return (process.env.ARCHIVE_MIRROR_URL || '')
-    .split(',')
-    .map((value) => value.trim().replace(/\/+$/, ''))
-    .filter(Boolean)
 }
 
 function snapshotPayload(revision, articleSlug) {
@@ -80,9 +62,13 @@ function toRecord(row) {
     contentHash: hash,
     bytes: row.bytes ?? null,
     status: row.status,
+    retryCount: row.retryCount ?? 0,
+    nextRetryAt: row.nextRetryAt ? iso(row.nextRetryAt) : null,
     replicas: (row.replicas || []).map((replica) => ({
+      name: replica.name || replica.uri || null,
       uri: replica.uri || null,
       ok: replica.ok ?? null,
+      verified: replica.verified ?? null,
       status: replica.status ?? null,
       error: replica.error || null,
     })),
@@ -92,100 +78,133 @@ function toRecord(row) {
   }
 }
 
-function localPathFromUri(uri) {
-  if (typeof uri !== 'string' || !uri.startsWith('file://')) return null
-  try {
-    return fileURLToPath(uri)
-  } catch {
-    return null
-  }
-}
-
 export function createArchiveService(db, { fetchImpl = fetch } = {}) {
-  // Write the immutable snapshot to the configured stores: the durable object
-  // store when ARCHIVE_OBJECT_STORE_URL is set, local archive storage
-  // otherwise, plus every ARCHIVE_MIRROR_URL replica.
+  // Configured stores: authenticated primary object store when
+  // ARCHIVE_OBJECT_STORE_URL is set, otherwise the local filesystem store;
+  // plus every configured independent replica.
+  const { primary, replicas } = configuredStores({ rootDir: archiveRoot(), fetchImpl })
+  const localStore = primary instanceof LocalArchiveStore
+    ? primary
+    : new LocalArchiveStore(archiveRoot(), { name: 'local' })
+  // Write targets: primary, the local baseline copy (when it is not the
+  // primary), and every configured replica.
+  const writeTargets = [primary]
+  if (localStore !== primary) writeTargets.push(localStore)
+  for (const replica of replicas) writeTargets.push(replica)
+  // Read order for failover: primary first, then local baseline, then each
+  // replica in configuration order.
+  const readTargets = [primary]
+  if (localStore !== primary) readTargets.push(localStore)
+  for (const replica of replicas) {
+    if (!readTargets.includes(replica)) readTargets.push(replica)
+  }
+
+  function replicaPolicySatisfied(results) {
+    // ARCHIVE_REQUIRE_REPLICA=1 demands the primary plus at least one
+    // independently verified replica before a snapshot counts as permanent.
+    if (process.env.ARCHIVE_REQUIRE_REPLICA !== '1') {
+      return results[0]?.verified === true
+    }
+    return results[0]?.verified === true && results.slice(1).some((r) => r.verified === true)
+  }
+
+  // Write the immutable snapshot to every configured store and verify the
+  // stored bytes against the content hash. `permanent` is only reported when
+  // the replica policy succeeds — a 200 from an upload is not proof.
   async function storeSnapshot(revision, articleSlug) {
     const payload = snapshotPayload(revision, articleSlug)
     const body = JSON.stringify(payload, null, 2)
-    const hash = createHash('sha256').update(body).digest('hex')
-    const relative = `${articleSlug}/revision-${revision.revisionNumber}-${hash.slice(0, 12)}.json`
-    const filePath = join(archiveRoot(), relative)
-    await mkdir(join(archiveRoot(), articleSlug), { recursive: true })
-    await writeFile(filePath, body, 'utf8')
-
-    const replicas = [{ uri: 'local', ok: true }]
-    const base = objectStoreBase()
-    if (base) {
-      const url = `${base}/${objectStoreKey(hash)}`
+    const hash = sha256Hex(body)
+    const results = []
+    for (const store of writeTargets) {
+      const entry = { name: store.name, uri: null, ok: false, verified: false }
       try {
-        const response = await fetchImpl(url, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body,
-        })
-        replicas.push({ uri: base, ok: response.ok, status: response.status })
+        const stored = await store.put(hash, body)
+        entry.uri = stored.uri || null
+        const check = await store.verify(hash, hash)
+        entry.ok = true
+        entry.verified = check.ok === true
+        if (!entry.verified) entry.error = check.error || 'hash-mismatch'
       } catch (error) {
-        replicas.push({ uri: base, ok: false, error: String(error?.message || error) })
+        entry.error = String(error?.message || error)
       }
+      results.push(entry)
     }
-    for (const mirror of mirrorUrls()) {
-      try {
-        const response = await fetchImpl(`${mirror}/${encodeURIComponent(articleSlug)}/${encodeURIComponent(`revision-${revision.revisionNumber}.json`)}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body,
-        })
-        replicas.push({ uri: mirror, ok: response.ok, status: response.status })
-      } catch (error) {
-        replicas.push({ uri: mirror, ok: false, error: String(error?.message || error) })
-      }
+    return {
+      contentHash: hash,
+      bytes: Buffer.byteLength(body),
+      archiveUri: results[0]?.uri || `hash://${hash}`,
+      replicas: results,
+      permanent: replicaPolicySatisfied(results),
     }
-    return { archiveUri: `file://${filePath}`, contentHash: hash, bytes: Buffer.byteLength(body), replicas }
   }
 
-  async function archiveRevisionRow(revision, articleSlug) {
-    const existing = await getArchiveRecordForRevision(db, revision.id || revision.revisionId)
+  async function archiveRevisionRow(revision, articleSlug, { claimOwner = 'inline' } = {}) {
+    const revisionId = revision.id || revision.revisionId
+    const existing = await getArchiveRecordForRevision(db, revisionId)
     if (existing?.status === 'archived') return existing
+
+    const job = await claimArchiveJob(db, {
+      revisionId,
+      archiveUri: 'pending://claimed',
+      contentHash: revision.contentHash || 'pending',
+      claimOwner,
+    })
+    if (!job) {
+      // Already archived by a concurrent worker, or not yet due for retry.
+      return getArchiveRecordForRevision(db, revisionId)
+    }
+
     try {
       const stored = await storeSnapshot(revision, articleSlug)
-      await insertArchiveRecord(db, {
-        revisionId: revision.id || revision.revisionId,
+      if (!stored.permanent) {
+        throw new Error('Archive replica policy not satisfied: stored bytes failed verification.')
+      }
+      await completeArchiveJob(db, job.id, {
         archiveUri: stored.archiveUri,
         contentHash: stored.contentHash,
         bytes: stored.bytes,
-        status: 'archived',
         replicas: stored.replicas,
       })
     } catch (error) {
-      await insertArchiveRecord(db, {
-        revisionId: revision.id || revision.revisionId,
-        archiveUri: 'pending://unwritten',
-        contentHash: revision.contentHash || 'unknown',
-        status: 'failed',
-        replicas: [{ error: String(error?.message || error) }],
-      }).catch(() => {})
+      await failArchiveJob(db, job.id, { error: String(error?.message || error) }).catch(() => {})
       throw error
     }
-    return getArchiveRecordForRevision(db, revision.id || revision.revisionId)
+    return getArchiveRecordForRevision(db, revisionId)
   }
 
-  // Retrieve snapshot bytes from the durable object store first, then the
-  // local archive file recorded in archive_uri.
+  // Retrieve snapshot bytes with failover: try each configured store in
+  // order, hash-verifying every candidate before returning it. A mismatched
+  // or unreachable copy is never served.
   async function readSnapshotBody(record) {
     const hash = record.contentHash
-    const base = objectStoreBase()
-    if (base && HASH_PATTERN.test(hash)) {
+    const failures = []
+    for (const store of readTargets) {
       try {
-        const response = await fetchImpl(`${base}/${objectStoreKey(hash)}`)
-        if (response.ok) return await response.text()
-      } catch {
-        // fall through to local storage
+        const body = await store.get(hash)
+        if (body === null) {
+          failures.push({ name: store.name, error: 'missing' })
+          continue
+        }
+        if (sha256Hex(body) !== String(hash).toLowerCase()) {
+          failures.push({ name: store.name, error: 'hash-mismatch' })
+          continue
+        }
+        // Best-effort replica health update on successful reads.
+        const replicas = (record.replicas || []).map((replica) => ({ ...replica }))
+        const entry = replicas.find((r) => r.name === store.name || r.uri === store.baseUrl)
+        if (entry) {
+          entry.ok = true
+          entry.verified = true
+          entry.lastReadAt = new Date().toISOString()
+          await updateArchiveReplicas(db, record.id, replicas).catch(() => {})
+        }
+        return body
+      } catch (error) {
+        failures.push({ name: store.name, error: String(error?.message || error) })
       }
     }
-    const localPath = localPathFromUri(record.archiveUri)
-    if (localPath) return await readFile(localPath, 'utf8')
-    throw notFound('The archived snapshot is not retrievable from any configured store.')
+    throw notFound(`The archived snapshot is not retrievable from any configured store (${failures.map((f) => f.name).join(', ') || 'none'}).`)
   }
 
   // Hash verification on every retrieval: the stored bytes must hash to the
@@ -232,31 +251,38 @@ export function createArchiveService(db, { fetchImpl = fetch } = {}) {
       }
 
       if (input.all === true) {
-        const pending = await listUnarchivedRevisions(db, { limit: 500 })
+        const pending = await listArchiveWork(db, { limit: 500 })
         const forArticle = pending.filter((row) => row.articleSlug === article.slug)
         const results = []
+        const failures = []
         for (const row of forArticle) {
-          results.push(toRecord(await archiveRevisionRow(row, article.slug)))
+          try {
+            results.push(toRecord(await archiveRevisionRow(row, article.slug)))
+          } catch (error) {
+            failures.push({ revisionId: row.revisionId, error: String(error?.message || error) })
+          }
         }
-        return { articleSlug: article.slug, archived: results.length, items: results }
+        return { articleSlug: article.slug, archived: results.length, failed: failures.length, items: results, failures }
       }
 
       const revision = await resolveRevisionRef(article, input.revisionId || input.revisionNumber)
       if (!revision) throw notFound('The requested revision does not exist.')
       const record = await archiveRevisionRow(revision, article.slug)
-      return { articleSlug: article.slug, record: toRecord(record) }
+      return { articleSlug: article.slug, record: record ? toRecord(record) : null }
     },
 
-    // Batch entry point for the archive worker: archives every revision that
-    // lacks an archive record, up to `limit` per call.
-    async archivePending({ limit = 100 } = {}) {
+    // Batch entry point for the archive worker: claims and archives every
+    // revision that needs work — missing records, pending records, and
+    // failed records whose retry time has arrived.
+    async archivePending({ limit = 100, claimOwner = `worker-${process.pid}` } = {}) {
       const bounded = Math.min(Math.max(Number(limit) || 100, 1), 1000)
-      const pending = await listUnarchivedRevisions(db, { limit: bounded })
+      const pending = await listArchiveWork(db, { limit: bounded })
       const results = []
       const failures = []
       for (const row of pending) {
         try {
-          results.push(toRecord(await archiveRevisionRow(row, row.articleSlug)))
+          const record = await archiveRevisionRow(row, row.articleSlug, { claimOwner })
+          if (record) results.push(toRecord(record))
         } catch (error) {
           failures.push({ revisionId: row.revisionId, articleSlug: row.articleSlug, error: String(error?.message || error) })
         }
@@ -312,13 +338,14 @@ export function createArchiveService(db, { fetchImpl = fetch } = {}) {
       return {
         ...stats,
         lastArchivedAt: stats.lastArchivedAt ? iso(stats.lastArchivedAt) : null,
-        storage: objectStoreBase() ? 'object-store' : 'local',
-        mirrorConfigured: mirrorUrls().length > 0,
-        replicas: 1 + mirrorUrls().length,
+        storage: primary instanceof LocalArchiveStore ? 'local' : 'object-store',
+        mirrorConfigured: replicas.length > 0,
+        replicas: writeTargets.length,
+        replicaPolicy: process.env.ARCHIVE_REQUIRE_REPLICA === '1' ? 'primary+independent-replica' : 'primary-verified',
         policy: {
           retention: 'permanent',
           granularity: 'every published revision snapshot',
-          integrity: 'sha256 content hash verified on every retrieval; chain hashes preserved in revision records',
+          integrity: 'sha256 content hash verified on write and on every retrieval; failed jobs retry with exponential backoff',
         },
       }
     },

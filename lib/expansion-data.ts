@@ -17,6 +17,8 @@ import type {
   ApiArticleClaims,
   ApiArticleTransparency,
   ApiArticleTranslations,
+  ApiTranslationProposal,
+  ApiTranslationProposalHistory,
   ApiDigest,
   ApiEntity,
   ApiEntityDetail,
@@ -27,8 +29,12 @@ import type {
   ApiPlatformAnalytics,
   ApiPlatformTransparency,
   ApiQualifications,
+  ApiQualificationEvent,
   ApiClaimDecision,
   ApiClaimDetail,
+  ApiClaimSources,
+  ApiClaimAssessmentHistory,
+  ApiClaimAssessment,
   ApiArchiveSnapshot,
   ApiTopicQualifications,
 } from './api-schemas'
@@ -47,6 +53,8 @@ export type {
   ApiArticleClaims,
   ApiArticleTransparency,
   ApiArticleTranslations,
+  ApiTranslationProposal,
+  ApiTranslationProposalHistory,
   ApiDigest,
   ApiEntity,
   ApiEntityDetail,
@@ -57,8 +65,12 @@ export type {
   ApiPlatformAnalytics,
   ApiPlatformTransparency,
   ApiQualifications,
+  ApiQualificationEvent,
   ApiClaimDecision,
   ApiClaimDetail,
+  ApiClaimSources,
+  ApiClaimAssessmentHistory,
+  ApiClaimAssessment,
   ApiArchiveSnapshot,
   ApiTopicQualifications,
 }
@@ -91,6 +103,10 @@ export const trustApi = {
     expansionFetch(`/articles/${enc(slug)}/claims`) as Promise<ApiArticleClaims>,
   articleClaim: (slug: string, claimId: string) =>
     expansionFetch(`/articles/${enc(slug)}/claims/${enc(claimId)}`) as Promise<ApiClaimDetail>,
+  claimSources: (slug: string, claimId: string) =>
+    expansionFetch(`/articles/${enc(slug)}/claims/${enc(claimId)}/sources`) as Promise<ApiClaimSources>,
+  claimAssessmentHistory: (slug: string, claimId: string) =>
+    expansionFetch(`/articles/${enc(slug)}/claims/${enc(claimId)}/assessment-history`) as Promise<ApiClaimAssessmentHistory>,
   archiveSnapshot: (slug: string, revisionRef: string) =>
     expansionFetch(`/articles/${enc(slug)}/archive/${enc(revisionRef)}`) as Promise<ApiArchiveSnapshot>,
   archiveSnapshotByHash: (hash: string) =>
@@ -136,6 +152,12 @@ export function recordArticleView(slug: string) {
     .catch(() => null)
 }
 
+// Aggregate engagement ping — deduplicated server-side per viewer per day.
+export function recordArticleEngagement(slug: string, event: 'save' | 'completion' | 'follow' | 'discussion' | 'proposal' | 'accepted-correction' | 'revision') {
+  return expansionFetch(`/articles/${enc(slug)}/engagement`, { method: 'POST', body: json({ event }) })
+    .catch(() => null)
+}
+
 // --- Authenticated account actions -------------------------------------------
 
 export const watchApi = {
@@ -154,8 +176,9 @@ export const watchApi = {
     expansionFetch(`/me/reviewer-qualifications/topics/${enc(topicRef)}`) as Promise<ApiTopicQualifications>,
   requestQualification: (input: { topic: string; note?: string }) =>
     expansionFetch('/me/reviewer-qualifications', { method: 'POST', body: json(input) }),
-  decideQualification: (contributorRef: string, input: { topic: string; status: 'approved' | 'rejected' | 'revoked' }) =>
+  decideQualification: (contributorRef: string, input: { topic: string; status: 'approved' | 'rejected' | 'revoked'; reason?: string }) =>
     expansionFetch(`/me/reviewer-qualifications/decisions/${enc(contributorRef)}`, { method: 'POST', body: json(input) }),
+  qualificationHistory: () => expansionFetch('/me/reviewer-qualifications/history') as Promise<{ items: ApiQualificationEvent[] }>,
   revokeAllQualifications: (contributorRef: string, input: { reason?: string } = {}) =>
     expansionFetch(`/me/reviewer-qualifications/${enc(contributorRef)}/revoke-all`, { method: 'POST', body: json(input) }),
 }
@@ -167,6 +190,8 @@ export const claimApi = {
   remove: (claimId: string) => expansionFetch(`/me/claims/${enc(claimId)}`, { method: 'DELETE' }),
   decide: (claimId: string, input: { status: 'active' | 'verified' | 'disputed' | 'retracted'; reason: string; evidenceUrls?: string[] }) =>
     expansionFetch(`/me/claims/${enc(claimId)}/decide`, { method: 'POST', body: json(input) }) as Promise<ApiClaimDecision>,
+  assessSource: (claimId: string, input: { claimSourceId: string; verdict: string; rationale?: string }) =>
+    expansionFetch(`/me/claims/${enc(claimId)}/source-assessments`, { method: 'POST', body: json(input) }) as Promise<ApiClaimAssessment>,
 }
 
 export const entityAdminApi = {
@@ -194,6 +219,18 @@ export const translationApi = {
     expansionFetch(`/me/articles/${enc(slug)}/translations`, { method: 'DELETE', body: json({ translationSlug }) }),
   setLanguage: (slug: string, language: string) =>
     expansionFetch(`/me/articles/${enc(slug)}/language`, { method: 'PUT', body: json({ language }) }),
+  proposals: (slug: string) =>
+    expansionFetch(`/articles/${enc(slug)}/translation-proposals`) as Promise<ApiTranslationProposalHistory>,
+  createProposal: (slug: string, input: { targetLanguage: string; targetArticleSlug?: string; translatedContentHash?: string }) =>
+    expansionFetch(`/me/articles/${enc(slug)}/translation-proposals`, { method: 'POST', body: json(input) }),
+  myProposals: () => expansionFetch('/me/translation-proposals') as Promise<{ items: ApiTranslationProposal[] }>,
+  proposalInbox: () => expansionFetch('/me/translation-proposals/inbox') as Promise<{ items: ApiTranslationProposal[] }>,
+  submitProposal: (proposalId: string, input: { translatedContentHash?: string } = {}) =>
+    expansionFetch(`/me/translation-proposals/${enc(proposalId)}/submit`, { method: 'POST', body: json(input) }),
+  reviewProposal: (proposalId: string, input: { decision: 'approved' | 'rejected'; reason: string }) =>
+    expansionFetch(`/me/translation-proposals/${enc(proposalId)}/review`, { method: 'POST', body: json(input) }),
+  withdrawProposal: (proposalId: string) =>
+    expansionFetch(`/me/translation-proposals/${enc(proposalId)}/withdraw`, { method: 'POST', body: json({}) }),
 }
 
 export type ArchiveActionResult =

@@ -5,6 +5,7 @@ import { upsertSearchDocument } from '../repositories/search-repository.mjs'
 import { findTopicBySlugOrName, createTopic } from '../repositories/topic-repository.mjs'
 import { markPublicationIntentConfirmed } from '../repositories/publication-repository.mjs'
 import { notificationEnabled, listTopicFollowerAddresses } from '../repositories/account-repository.mjs'
+import { recordReputationEvent } from './reputation-service.mjs'
 
 // Centralized publication/indexing pipeline.
 //
@@ -318,7 +319,7 @@ export async function recordChainConfirmation(client, { revisionId, transactionH
 
   const revision = await client.query(
     `select rv.id, rv.article_id, rv.title, rv.verification_status, rv.transaction_hash, a.slug as article_slug,
-            rv.author_id, c.owner_address
+            rv.author_id, rv.topic_id, c.owner_address
        from content.article_revisions rv
        join content.articles a on a.id = rv.article_id
        left join content.contributors c on c.id = rv.author_id
@@ -372,6 +373,17 @@ export async function recordChainConfirmation(client, { revisionId, transactionH
     transactionHash: txHash,
     verificationStatus,
   })
+
+  // Credit the author for a chain-verified contribution.
+  if (verificationStatus === 'verified') {
+    await recordReputationEvent(client, {
+      contributorId: row.author_id,
+      eventType: 'verified_contribution',
+      topicId: row.topic_id || null,
+      articleId: row.article_id,
+      detail: { revisionId, transactionHash: txHash },
+    })
+  }
 
   if (verificationStatus === 'verified' && row.owner_address && eventId
       && await notificationEnabled(client, row.owner_address, 'notify_article_updates')) {

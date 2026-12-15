@@ -17,6 +17,7 @@ import { getArticleBySlug } from '../repositories/article-repository.mjs'
 import { getContributorByOwnerAddress } from '../repositories/contributor-repository.mjs'
 import { revisionExistsForArticle } from '../repositories/revision-repository.mjs'
 import { notificationEnabled } from '../repositories/account-repository.mjs'
+import { recordReputationEvent } from './reputation-service.mjs'
 import { badRequest, conflict, forbidden, notFound } from '../http.mjs'
 import { iso } from '../http.mjs'
 
@@ -150,6 +151,16 @@ export function createDiscussionService(db, { notify } = {}) {
           title,
           body: `${contributor?.username ? `@${contributor.username}` : 'A contributor'} commented on “${article.title || slug}”.`,
           targetUrl: `/articles/${article.slug}/discussion`,
+        })
+      }
+
+      // Small credit for constructive discussion participation.
+      if (contributor?.id) {
+        await recordReputationEvent(db, {
+          contributorId: contributor.id,
+          eventType: 'discussion_participation',
+          articleId: article.id,
+          detail: { discussionId: id, reply: Boolean(parentId) },
         })
       }
 

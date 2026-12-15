@@ -1,4 +1,4 @@
-import { isValidSlug, notFound, optionalParam, parseLimit } from '../http.mjs'
+import { badRequest, isValidSlug, notFound, optionalParam, parseLimit, readJsonBody } from '../http.mjs'
 
 export function match(method, segments) {
   if (segments[0] === 'transparency' && segments.length === 1 && method === 'GET') {
@@ -18,12 +18,20 @@ export function match(method, segments) {
   const action = segments[2]
   if (method === 'GET' && action === 'claims' && segments.length === 3) return { name: 'articleClaims', slug }
   if (method === 'GET' && action === 'claims' && segments.length === 4) return { name: 'articleClaim', slug, claimId: segments[3] }
+  if (method === 'GET' && action === 'claims' && segments.length === 5 && segments[4] === 'sources') {
+    return { name: 'claimSources', slug, claimId: segments[3] }
+  }
+  if (method === 'GET' && action === 'claims' && segments.length === 5 && segments[4] === 'assessment-history') {
+    return { name: 'claimAssessmentHistory', slug, claimId: segments[3] }
+  }
   if (method === 'GET' && action === 'archive' && segments.length === 3) return { name: 'articleArchive', slug }
   if (method === 'GET' && action === 'archive' && segments.length === 4) return { name: 'articleArchiveSnapshot', slug, revisionRef: segments[3] }
   if (method === 'GET' && action === 'transparency' && segments.length === 3) return { name: 'articleTransparency', slug }
   if (method === 'GET' && action === 'analytics' && segments.length === 3) return { name: 'articleAnalytics', slug }
   if (method === 'GET' && action === 'translations' && segments.length === 3) return { name: 'articleTranslations', slug }
+  if (method === 'GET' && action === 'translation-proposals' && segments.length === 3) return { name: 'articleTranslationProposals', slug }
   if (method === 'POST' && action === 'view' && segments.length === 3) return { name: 'articleView', slug }
+  if (method === 'POST' && action === 'engagement' && segments.length === 3) return { name: 'articleEngagement', slug }
   return null
 }
 
@@ -59,6 +67,12 @@ export async function handle(ctx, matched) {
   if (matched.name === 'articleClaim') {
     return { status: 200, body: await services.claims.get(slug, decodeURIComponent(matched.claimId)) }
   }
+  if (matched.name === 'claimSources') {
+    return { status: 200, body: await services.claims.listSources(slug, decodeURIComponent(matched.claimId)) }
+  }
+  if (matched.name === 'claimAssessmentHistory') {
+    return { status: 200, body: await services.claims.assessmentHistory(slug, decodeURIComponent(matched.claimId)) }
+  }
   if (matched.name === 'articleTransparency') {
     return { status: 200, body: await services.transparency.getForArticle(slug) }
   }
@@ -77,10 +91,22 @@ export async function handle(ctx, matched) {
   if (matched.name === 'articleTranslations') {
     return { status: 200, body: await services.translations.listForArticle(slug) }
   }
+  if (matched.name === 'articleTranslationProposals') {
+    return { status: 200, body: await services.translations.proposalHistory(slug) }
+  }
   if (matched.name === 'articleView') {
     return {
       status: 200,
       body: await services.analytics.recordView(slug, { request: ctx.request, ownerAddress: ctx.identity?.walletAddress }),
+    }
+  }
+  if (matched.name === 'articleEngagement') {
+    const body = await readJsonBody(ctx.request).catch(() => ({}))
+    const event = typeof body?.event === 'string' ? body.event : ''
+    if (!event) throw badRequest('event is required.')
+    return {
+      status: 200,
+      body: await services.analytics.recordEngagement(slug, { event, request: ctx.request, ownerAddress: ctx.identity?.walletAddress }),
     }
   }
   return { status: 404, body: { error: { code: 'NOT_FOUND', message: 'The requested API route does not exist.' } } }

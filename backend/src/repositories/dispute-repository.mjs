@@ -65,6 +65,11 @@ export async function getDispute(db, id) {
   return result.rows[0] || null
 }
 
+export async function getDisputeForUpdate(db, id) {
+  const result = await db.query(`${DISPUTE_SELECT} where d.id = $1::uuid for update of d`, [id])
+  return result.rows[0] || null
+}
+
 export async function listDisputesForArticle(db, articleId, { limit = 100 } = {}) {
   const result = await db.query(
     `${DISPUTE_SELECT} where d.article_id = $1::uuid order by d.created_at desc, d.id desc limit $2`,

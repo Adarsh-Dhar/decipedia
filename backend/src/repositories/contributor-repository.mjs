@@ -18,6 +18,8 @@ const SORTS = {
 // public breakdown). Raw signals are summed then decayed with a 180-day
 // half-life anchored at the contributor's last activity, so dormant accounts
 // slowly lose ranking ground without their history being rewritten.
+// Quality-based reputation events are added on top with their own per-event
+// decay already applied — they are never double-decayed here.
 const REPUTATION_SCORE_SQL = `
   coalesce(
     round((
@@ -28,6 +30,7 @@ const REPUTATION_SCORE_SQL = `
       + base.claims_mapped
       + base.discussion_contributions)
       * power(0.5, extract(epoch from (now() - base.last_activity)) / (180.0 * 86400))
+      + coalesce(base.event_points, 0)
     )::numeric, 2),
     0
   )
@@ -115,7 +118,11 @@ const CONTRIBUTOR_SELECT = `
         -- Verifiability effort: claim-to-source mappings on own revisions.
         (select count(*)::int from content.article_claims cl
            join content.article_revisions cr on cr.id = cl.revision_id
-          where cr.author_id = c.id and cl.status <> 'retracted') as claims_mapped
+          where cr.author_id = c.id and cl.status <> 'retracted') as claims_mapped,
+        -- Quality-based reputation events, each decayed individually.
+        (select coalesce(sum(e.points * power(0.5, extract(epoch from (now() - e.created_at)) / (180.0 * 86400))), 0)
+           from content.contributor_reputation_events e
+          where e.contributor_id = c.id and e.invalidated_at is null) as event_points
       from content.article_revisions ar
       where ar.author_id = c.id
     ) base

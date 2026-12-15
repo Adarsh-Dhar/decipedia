@@ -96,6 +96,9 @@ import {
   governanceProposalResponseSchema,
   governanceCloseResponseSchema,
   articleClaimsResponseSchema,
+  claimSourcesResponseSchema,
+  claimAssessmentHistoryResponseSchema,
+  claimAssessmentResponseSchema,
   articleTransparencySchema,
   platformTransparencySchema,
   archiveStatusSchema,
@@ -123,11 +126,14 @@ import {
   aiClaimsDetectSchema,
   aiAssistantSchema,
   aiCitationsSchema,
+  aiProposalListResponseSchema,
+  aiProposalResponseSchema,
   followsResponseSchema,
   followToggleResponseSchema,
   digestResponseSchema,
   qualificationsResponseSchema,
   qualificationActionResponseSchema,
+  qualificationHistoryResponseSchema,
   topicQualificationsResponseSchema,
   revokeAllQualificationsResponseSchema,
   claimListResponseSchema,
@@ -158,6 +164,7 @@ import {
   type ApiAiClaimsDetect,
   type ApiAiAssistant,
   type ApiAiCitations,
+  type ApiAiProposal,
   type ApiFollows,
   type ApiDigest,
   type ApiQualification,
@@ -238,6 +245,10 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
         get(`articles/${pathSegment(slug)}/claims${queryString({ revision: options.revision, status: options.status })}`, articleClaimsResponseSchema, options.signal),
       claim: (slug: string, claimId: string, signal?: AbortSignal): Promise<ApiClaimDetail> =>
         get(`articles/${pathSegment(slug)}/claims/${pathSegment(claimId)}`, claimDetailResponseSchema, signal),
+      claimSources: (slug: string, claimId: string, signal?: AbortSignal) =>
+        get(`articles/${pathSegment(slug)}/claims/${pathSegment(claimId)}/sources`, claimSourcesResponseSchema, signal),
+      claimAssessmentHistory: (slug: string, claimId: string, signal?: AbortSignal) =>
+        get(`articles/${pathSegment(slug)}/claims/${pathSegment(claimId)}/assessment-history`, claimAssessmentHistoryResponseSchema, signal),
       transparency: (slug: string, signal?: AbortSignal): Promise<ApiArticleTransparency> =>
         get(`articles/${pathSegment(slug)}/transparency`, articleTransparencySchema, signal),
       archive: (slug: string, signal?: AbortSignal): Promise<ApiArticleArchive> =>
@@ -575,8 +586,10 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
         post(`me/reviewer-qualifications/${pathSegment(contributorRef)}/revoke-all`, revokeAllQualificationsResponseSchema, input, signal),
       requestQualification: (input: { topic: string; note?: string }, signal?: AbortSignal) =>
         post('me/reviewer-qualifications', qualificationActionResponseSchema, input, signal),
-      decideQualification: (contributorRef: string, input: { topic: string; status: 'approved' | 'rejected' | 'revoked' }, signal?: AbortSignal) =>
+      decideQualification: (contributorRef: string, input: { topic: string; status: 'approved' | 'rejected' | 'revoked'; reason?: string }, signal?: AbortSignal) =>
         post(`me/reviewer-qualifications/decisions/${pathSegment(contributorRef)}`, qualificationActionResponseSchema, input, signal),
+      qualificationHistory: (signal?: AbortSignal) =>
+        get('me/reviewer-qualifications/history', qualificationHistoryResponseSchema, signal),
       // Claims.
       claims: (signal?: AbortSignal): Promise<{ items: ApiArticleClaim[] }> =>
         get('me/claims', claimListResponseSchema, signal),
@@ -586,6 +599,8 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
         del(`me/claims/${pathSegment(claimId)}`, claimDeleteResponseSchema, signal),
       decideClaim: (claimId: string, input: { status: 'active' | 'verified' | 'disputed' | 'retracted'; reason: string; evidenceUrls?: string[] }, signal?: AbortSignal): Promise<ApiClaimDecision> =>
         post(`me/claims/${pathSegment(claimId)}/decide`, claimDecisionResponseSchema, input, signal),
+      assessClaimSource: (claimId: string, input: { claimSourceId: string; verdict: string; rationale?: string }, signal?: AbortSignal) =>
+        post(`me/claims/${pathSegment(claimId)}/source-assessments`, claimAssessmentResponseSchema, input, signal),
       // Knowledge entities.
       myEntities: (signal?: AbortSignal): Promise<{ items: ApiEntity[] }> =>
         get('me/entities', entityListResponseSchema, signal),
@@ -616,6 +631,13 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
       // AI assists on drafts.
       draftCitationSuggestions: (draftId: string, text: string, signal?: AbortSignal): Promise<ApiAiCitations> =>
         post(`me/drafts/${pathSegment(draftId)}/citation-suggestions`, aiCitationsSchema, { text }, signal),
+      // AI proposals: model-assisted draft operations stored for human review.
+      draftAiProposal: (draftId: string, input: { kind: string; targetLanguage?: string; selection?: string; text?: string }, signal?: AbortSignal): Promise<{ proposal: ApiAiProposal; provider?: unknown }> =>
+        post(`me/drafts/${pathSegment(draftId)}/ai/${pathSegment(input.kind)}`, aiProposalResponseSchema, input, signal),
+      myAiProposals: (signal?: AbortSignal): Promise<{ items: ApiAiProposal[] }> =>
+        get('me/ai-proposals', aiProposalListResponseSchema, signal),
+      decideAiProposal: (proposalId: string, input: { decision: 'accept' | 'reject' | 'withdraw'; reason?: string }, signal?: AbortSignal) =>
+        post(`me/ai-proposals/${pathSegment(proposalId)}/decision`, aiProposalResponseSchema, input, signal),
     },
   }
 }

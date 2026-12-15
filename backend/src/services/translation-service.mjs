@@ -11,6 +11,18 @@ import {
   setArticleLanguage,
 } from '../repositories/translation-repository.mjs'
 import { getContributorByOwnerAddress, normalizeWalletAddress } from '../repositories/contributor-repository.mjs'
+import {
+  getTranslationProposal,
+  getTranslationProposalForUpdate,
+  insertTranslationProposal,
+  listPendingTranslationProposalsForReviewer,
+  listTranslationProposalsByProposer,
+  listTranslationProposalsForSource,
+  listTranslationProposalsForTarget,
+  markOutdatedTranslationProposals,
+  updateTranslationProposal,
+} from '../repositories/translation-proposal-repository.mjs'
+import { isQualifiedReviewer } from '../repositories/qualification-repository.mjs'
 import { badRequest, conflict, forbidden, notFound } from '../http.mjs'
 import { iso } from '../http.mjs'
 
@@ -44,6 +56,34 @@ function toTranslation(row, direction, { outdated = false, sourceCurrentRevision
     sourceCurrentRevisionId,
     createdBy: row.createdByUsername ? { username: row.createdByUsername, name: row.createdByName } : null,
     createdAt: iso(row.createdAt),
+  }
+}
+
+function toProposal(row) {
+  return {
+    id: row.id,
+    sourceArticleId: row.sourceArticleId,
+    sourceSlug: row.sourceSlug,
+    sourceTitle: row.sourceTitle,
+    sourceRevisionId: row.sourceRevisionId,
+    sourceRevisionNumber: row.sourceRevisionNumber ?? null,
+    targetArticleId: row.targetArticleId,
+    targetSlug: row.targetSlug || null,
+    targetTitle: row.targetTitle || null,
+    targetLanguage: row.targetLanguage,
+    translatedContentHash: row.translatedContentHash || null,
+    proposedBy: row.proposedByUsername ? { username: row.proposedByUsername, name: row.proposedByName } : null,
+    status: row.status,
+    reviewedBy: row.reviewedByUsername ? { username: row.reviewedByUsername, name: row.reviewedByName } : null,
+    decisionReason: row.decisionReason || null,
+    // Live outdated check: the recorded source revision no longer matches
+    // the source article's current revision.
+    outdated: Boolean(
+      row.sourceRevisionId && row.sourceCurrentRevisionId && row.sourceRevisionId !== row.sourceCurrentRevisionId,
+    ),
+    createdAt: iso(row.createdAt),
+    updatedAt: iso(row.updatedAt),
+    reviewedAt: iso(row.reviewedAt),
   }
 }
 
@@ -160,6 +200,207 @@ export function createTranslationService(db) {
       }
       if (!removed) throw notFound('These articles are not linked as translations.')
       return { articleSlug: article.slug, translationSlug: target.slug, linked: false }
+    },
+
+    // --- Translation proposals -------------------------------------------
+
+    // Authenticated: create a translation proposal draft against the
+    // source article's current revision. When `targetArticleSlug` names an
+    // existing article, the caller must be authorized to publish it.
+    async createProposal(ownerAddress, slug, input = {}) {
+      const article = await resolveArticle(slug)
+      const contributor = await getContributorByOwnerAddress(db, ownerAddress)
+      if (!contributor) throw badRequest('Link a contributor profile before proposing translations.')
+      const targetLanguage = cleanLanguage(input.targetLanguage || input.language)
+      let targetArticleId = null
+      if (input.targetArticleSlug) {
+        const target = await resolveTarget(input.targetArticleSlug)
+        if (target.id === article.id) throw badRequest('An article cannot translate itself.')
+        await assertCanManageArticle(ownerAddress, target)
+        targetArticleId = target.id
+      }
+      const translatedContentHash = String(input.translatedContentHash || '').trim() || null
+      if (translatedContentHash && !/^[0-9a-f]{64}$/i.test(translatedContentHash)) {
+        throw badRequest('translatedContentHash must be a sha256 hex digest.')
+      }
+      const id = await insertTranslationProposal(db, {
+        sourceArticleId: article.id,
+        sourceRevisionId: article.revisionId || null,
+        targetArticleId,
+        targetLanguage,
+        translatedContentHash,
+        proposedById: contributor.id,
+        status: 'draft',
+      })
+      const proposal = await getTranslationProposal(db, id)
+      return { proposal: toProposal(proposal) }
+    },
+
+    // Authenticated: the proposer submits a draft (or refreshes an outdated
+    // proposal) for review.
+    async submitProposal(ownerAddress, rawProposalId, input = {}) {
+      const proposal = await getTranslationProposal(db, rawProposalId)
+      if (!proposal) throw notFound('The requested translation proposal does not exist.')
+      const contributor = await getContributorByOwnerAddress(db, ownerAddress)
+      if (!contributor || contributor.id !== proposal.proposedById) {
+        throw forbidden('Only the proposer may submit this translation proposal.')
+      }
+      if (!['draft', 'outdated', 'rejected'].includes(proposal.status)) {
+        throw conflict(`This proposal cannot be submitted from status '${proposal.status}'.`)
+      }
+      const translatedContentHash = input.translatedContentHash !== undefined
+        ? String(input.translatedContentHash || '').trim() || null
+        : proposal.translatedContentHash
+      if (translatedContentHash && !/^[0-9a-f]{64}$/i.test(translatedContentHash)) {
+        throw badRequest('translatedContentHash must be a sha256 hex digest.')
+      }
+      // Resubmission re-binds to the source article's current revision and
+      // records the new content hash in one update.
+      const source = await getArticleBySlug(db, proposal.sourceSlug)
+      await db.query(
+        `update content.translation_proposals
+            set status = 'pending_review', decision_reason = null,
+                translated_content_hash = coalesce($2, translated_content_hash),
+                source_revision_id = $3::uuid, updated_at = now()
+          where id = $1::uuid`,
+        [proposal.id, translatedContentHash, source?.revisionId || null],
+      )
+      const fresh = await getTranslationProposal(db, proposal.id)
+      return { proposal: toProposal(fresh) }
+    },
+
+    // Authenticated: the proposer withdraws a live proposal.
+    async withdrawProposal(ownerAddress, rawProposalId) {
+      const proposal = await getTranslationProposal(db, rawProposalId)
+      if (!proposal) throw notFound('The requested translation proposal does not exist.')
+      const contributor = await getContributorByOwnerAddress(db, ownerAddress)
+      if (!contributor || contributor.id !== proposal.proposedById) {
+        throw forbidden('Only the proposer may withdraw this translation proposal.')
+      }
+      if (['approved', 'rejected', 'withdrawn'].includes(proposal.status)) {
+        throw conflict(`This proposal cannot be withdrawn from status '${proposal.status}'.`)
+      }
+      await updateTranslationProposal(db, proposal.id, { status: 'withdrawn', decisionReason: null })
+      const fresh = await getTranslationProposal(db, proposal.id)
+      return { proposal: toProposal(fresh) }
+    },
+
+    // Authenticated: approve or reject a pending proposal. Reviewers cannot
+    // review their own proposals; the reviewer must be able to manage the
+    // source article, be an editorial moderator, or hold a reviewer
+    // qualification for the source revision's topic.
+    async reviewProposal(ownerAddress, rawProposalId, input = {}) {
+      const decision = String(input.decision || input.status || '')
+      if (decision !== 'approved' && decision !== 'rejected') {
+        throw badRequest("decision must be 'approved' or 'rejected'.")
+      }
+      const reason = String(input.reason || '').trim().normalize('NFC')
+      if (reason.length < 3 || reason.length > 2000) {
+        throw badRequest('reason is required (3-2000 characters) for every translation decision.')
+      }
+      const proposal = await getTranslationProposal(db, rawProposalId)
+      if (!proposal) throw notFound('The requested translation proposal does not exist.')
+      const contributor = await getContributorByOwnerAddress(db, ownerAddress)
+      if (!contributor) throw badRequest('Link a contributor profile before reviewing translations.')
+      if (contributor.id === proposal.proposedById) {
+        throw forbidden('You cannot review your own translation proposal.')
+      }
+
+      const source = await getArticleBySlug(db, proposal.sourceSlug)
+      if (!source) throw notFound('The source article does not exist.')
+
+      // Authorization: source article manager (owner/editor/moderator via
+      // assertCanManageArticle semantics), editorial moderator, or a
+      // topic-qualified reviewer.
+      let authorized = false
+      try {
+        await assertCanManageArticle(ownerAddress, source)
+        authorized = true
+      } catch {
+        authorized = false
+      }
+      if (!authorized) {
+        const revision = proposal.sourceRevisionId
+          ? await getRevisionById(db, source.id, proposal.sourceRevisionId)
+          : null
+        const topicId = revision?.topicId || null
+        authorized = await isQualifiedReviewer(db, contributor.id, topicId).catch(() => false)
+      }
+      if (!authorized) {
+        throw forbidden('Only the source author, an editorial reviewer or a moderator can review translations.')
+      }
+
+      const fresh = await db.withTransaction(async (tx) => {
+        const locked = await getTranslationProposalForUpdate(tx, proposal.id)
+        if (!locked || locked.status !== 'pending_review') {
+          throw conflict('This proposal is no longer pending review.')
+        }
+        await updateTranslationProposal(tx, proposal.id, {
+          status: decision,
+          reviewedById: contributor.id,
+          decisionReason: reason,
+        })
+        // Approval records the relationship: link the target article as a
+        // translation of the source, bound to the translated source revision.
+        if (decision === 'approved' && locked.targetArticleId) {
+          await insertTranslation(tx, {
+            articleId: locked.sourceArticleId,
+            translationArticleId: locked.targetArticleId,
+            language: locked.targetLanguage,
+            createdById: contributor.id,
+            basedOnRevisionId: locked.sourceRevisionId || source.revisionId || null,
+          })
+        }
+        return locked
+      })
+
+      const updated = await getTranslationProposal(db, proposal.id)
+      return { proposal: toProposal(updated) }
+    },
+
+    async approveProposal(ownerAddress, proposalId, input = {}) {
+      return this.reviewProposal(ownerAddress, proposalId, { ...input, decision: 'approved' })
+    },
+
+    async rejectProposal(ownerAddress, proposalId, input = {}) {
+      return this.reviewProposal(ownerAddress, proposalId, { ...input, decision: 'rejected' })
+    },
+
+    // Authenticated: proposals the contributor submitted.
+    async listMyProposals(ownerAddress) {
+      const contributor = await getContributorByOwnerAddress(db, ownerAddress)
+      if (!contributor) return { items: [] }
+      const rows = await listTranslationProposalsByProposer(db, contributor.id)
+      return { items: rows.map(toProposal) }
+    },
+
+    // Authenticated: pending proposals the contributor may review (not
+    // their own).
+    async listProposalInbox(ownerAddress) {
+      const contributor = await getContributorByOwnerAddress(db, ownerAddress)
+      if (!contributor) return { items: [] }
+      const rows = await listPendingTranslationProposalsForReviewer(db, contributor.id)
+      return { items: rows.map(toProposal) }
+    },
+
+    // Public: full proposal history for an article (as source or target),
+    // with live outdated flags. Refreshes stored outdated statuses first.
+    async proposalHistory(slug) {
+      const article = await resolveArticle(slug)
+      await markOutdatedTranslationProposals(db, article.id).catch(() => 0)
+      const [asSource, asTarget] = await Promise.all([
+        listTranslationProposalsForSource(db, article.id),
+        listTranslationProposalsForTarget(db, article.id),
+      ])
+      const seen = new Set()
+      const items = []
+      for (const row of [...asSource, ...asTarget]) {
+        if (seen.has(row.id)) continue
+        seen.add(row.id)
+        items.push(toProposal(row))
+      }
+      items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+      return { articleSlug: article.slug, items }
     },
   }
 }

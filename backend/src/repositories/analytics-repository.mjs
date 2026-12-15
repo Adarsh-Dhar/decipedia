@@ -45,6 +45,66 @@ export async function listArticleViewSeries(db, articleId, { days = 30 } = {}) {
   return result.rows
 }
 
+// Engagement events are deduplicated per (article, day, event, viewer) via
+// the visitors table; only aggregate daily counters are retained.
+export async function recordEngagementEvent(db, { articleId, event, viewerHash }) {
+  const column = {
+    save: 'saves',
+    completion: 'completions',
+    follow: 'follows',
+    discussion: 'discussions',
+    proposal: 'proposals',
+    'accepted-correction': 'accepted_corrections',
+    revision: 'revision_events',
+  }[event]
+  if (!column) return false
+  const inserted = await db.query(
+    `insert into content.article_engagement_visitors (article_id, day, event, viewer_hash)
+     values ($1::uuid, current_date, $2, $3)
+     on conflict (article_id, day, event, viewer_hash) do nothing
+     returning article_id`,
+    [articleId, event, viewerHash],
+  )
+  if (!inserted.rows[0]) return false
+  await db.query(
+    `insert into content.article_engagement_daily (article_id, day, ${column})
+     values ($1::uuid, current_date, 1)
+     on conflict (article_id, day) do update set ${column} = content.article_engagement_daily.${column} + 1`,
+    [articleId],
+  )
+  return true
+}
+
+export async function getArticleEngagementStats(db, articleId, { days = 30 } = {}) {
+  const bounded = Math.min(Math.max(days, 1), 365)
+  const result = await db.query(
+    `select coalesce(sum(saves), 0)::int as saves,
+            coalesce(sum(completions), 0)::int as completions,
+            coalesce(sum(follows), 0)::int as follows,
+            coalesce(sum(discussions), 0)::int as discussions,
+            coalesce(sum(proposals), 0)::int as proposals,
+            coalesce(sum(accepted_corrections), 0)::int as "acceptedCorrections",
+            coalesce(sum(revision_events), 0)::int as "revisionEvents"
+       from content.article_engagement_daily
+      where article_id = $1::uuid and day >= current_date - ($2::int - 1)`,
+    [articleId, bounded],
+  )
+  return result.rows[0] || {}
+}
+
+export async function listArticleEngagementSeries(db, articleId, { days = 30 } = {}) {
+  const bounded = Math.min(Math.max(days, 1), 365)
+  const result = await db.query(
+    `select day::text, saves, completions, follows, discussions, proposals,
+            accepted_corrections as "acceptedCorrections", revision_events as "revisionEvents"
+       from content.article_engagement_daily
+      where article_id = $1::uuid and day >= current_date - ($2::int - 1)
+      order by day asc`,
+    [articleId, bounded],
+  )
+  return result.rows
+}
+
 export async function listPlatformViewStats(db, { days = 30, limit = 20 } = {}) {
   const bounded = Math.min(Math.max(days, 1), 365)
   const result = await db.query(

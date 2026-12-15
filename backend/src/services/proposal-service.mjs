@@ -9,6 +9,8 @@ import { getArticleBySlug, getForkOrigin } from '../repositories/article-reposit
 import { getArticlePublisherWallet } from '../repositories/ownership-repository.mjs'
 import { findTopicBySlugOrName } from '../repositories/topic-repository.mjs'
 import { isSupportedReference } from './reference-checker.mjs'
+import { isEditorialModerator, requireModeratorOrQualifiedReviewer, topicQualificationEnforced } from './reviewer-policy.mjs'
+import { recordReputationEvent } from './reputation-service.mjs'
 import {
   getProposal,
   insertProposal,
@@ -332,6 +334,22 @@ export function createProposalService(db, { notify } = {}) {
         }
       }
 
+      // Topic-expertise gate: proposal reviews are subject-matter decisions,
+      // so they follow the same reviewer policy as article reviews and claim
+      // decisions. The article owner (final publication authority) and
+      // editorial moderators are exempt; everyone else needs an approved
+      // qualification for the proposal's topic.
+      const publisherWallet = await getArticlePublisherWallet(db, proposal.articleSlug, proposal.articleId)
+      const callerWallet = normalizeWalletAddress(ownerAddress)
+      const isOwner = Boolean(callerWallet && callerWallet === normalizeWalletAddress(publisherWallet))
+      if (!isOwner && !isEditorialModerator(ownerAddress) && topicQualificationEnforced()) {
+        const revision = await db.query(
+          `select topic_id as "topicId" from content.article_revisions where id = $1::uuid limit 1`,
+          [proposal.baseRevisionId],
+        )
+        await requireModeratorOrQualifiedReviewer(db, ownerAddress, contributor.id, revision.rows[0]?.topicId || null)
+      }
+
       await upsertProposalReview(db, {
         proposalId: proposal.id,
         reviewerId: contributor.id,
@@ -343,6 +361,18 @@ export function createProposalService(db, { notify } = {}) {
       })
 
       const status = await evaluateAndStore(proposal)
+
+      // Credit the proposer when their proposal reaches approved status; the
+      // reviewer is recorded as actor so the credit is attributable.
+      if (status === 'approved' && proposal.proposerId) {
+        await recordReputationEvent(db, {
+          contributorId: proposal.proposerId,
+          eventType: 'accepted_proposal',
+          articleId: proposal.articleId || null,
+          actorContributorId: contributor.id,
+          detail: { proposalId: proposal.id },
+        })
+      }
 
       if (proposal.proposerAddress && proposal.proposerAddress !== ownerAddress) {
         await notifyIfEnabled(proposal.proposerAddress, 'notify_review_activity', {
