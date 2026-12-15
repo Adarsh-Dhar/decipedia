@@ -108,14 +108,27 @@ export async function listAccountBookmarks(db, ownerAddress, { collectionId = nu
   return result.rows.map(toBookmark)
 }
 
+// Returns { inserted } so callers can distinguish a brand-new bookmark from
+// re-saving an existing one (engagement analytics only count new saves).
 export async function addAccountBookmark(db, ownerAddress, articleSlug, { collectionId = null } = {}) {
-  await db.query(
+  const inserted = await db.query(
     `insert into content.account_bookmarks (owner_address, article_slug, collection_id) values ($1, $2, $3::uuid)
-     on conflict (owner_address, article_slug) do update set collection_id = coalesce(excluded.collection_id, content.account_bookmarks.collection_id)`,
+     on conflict (owner_address, article_slug) do nothing
+     returning article_slug`,
     [ownerAddress, articleSlug, collectionId],
   )
+  if (inserted.rows[0]) return { inserted: true }
+  await db.query(
+    `update content.account_bookmarks
+        set collection_id = coalesce($3::uuid, collection_id)
+      where owner_address = $1 and article_slug = $2`,
+    [ownerAddress, articleSlug, collectionId],
+  )
+  return { inserted: false }
 }
 
+// Returns the updated bookmark plus its pre-update progress so callers can
+// detect transitions (e.g. reading progress first reaching 100%).
 export async function updateAccountBookmark(db, ownerAddress, articleSlug, { collectionId, read, progress } = {}) {
   const sets = []
   const params = [ownerAddress, articleSlug]
@@ -129,13 +142,21 @@ export async function updateAccountBookmark(db, ownerAddress, articleSlug, { col
     params.push(progress)
     sets.push(`progress = $${params.length}`)
   }
-  if (!sets.length) return false
+  if (!sets.length) return null
   const result = await db.query(
-    `update content.account_bookmarks set ${sets.join(', ')}
-      where owner_address = $1 and article_slug = $2 returning article_slug`,
+    `with prev as (
+       select progress from content.account_bookmarks
+        where owner_address = $1 and article_slug = $2
+     ), upd as (
+       update content.account_bookmarks set ${sets.join(', ')}
+        where owner_address = $1 and article_slug = $2
+        returning article_slug
+     )
+     select upd.article_slug, prev.progress as "previousProgress"
+       from upd left join prev on true`,
     params,
   )
-  return result.rows.length > 0
+  return result.rows[0] || null
 }
 
 export async function removeAccountBookmark(db, ownerAddress, articleSlug) {

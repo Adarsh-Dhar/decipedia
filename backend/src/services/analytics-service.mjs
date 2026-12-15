@@ -10,7 +10,7 @@ import {
   recordEngagementEvent,
 } from '../repositories/analytics-repository.mjs'
 import { listRevisions } from '../repositories/revision-repository.mjs'
-import { badRequest, notFound } from '../http.mjs'
+import { notFound } from '../http.mjs'
 import { iso } from '../http.mjs'
 
 // Per-process salt used when ANALYTICS_HASH_SECRET is not configured, so no
@@ -22,16 +22,27 @@ const ENGAGEMENT_EVENTS = new Set([
   'save', 'completion', 'follow', 'discussion', 'proposal', 'accepted-correction', 'revision',
 ])
 
+// Dedup hashes must stay stable across restarts and instances, so a
+// process-local salt is only acceptable outside production. In production a
+// missing ANALYTICS_HASH_SECRET is a configuration error, not a fallback.
+function analyticsSecret() {
+  const secret = process.env.ANALYTICS_HASH_SECRET
+  if (secret) return secret
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('ANALYTICS_HASH_SECRET must be configured in production.')
+  }
+  return PROCESS_SALT
+}
+
 // Server-side engagement recording for trusted backend operations
-// (discussion posts, proposals, accepted corrections, published revisions).
-// The actor key is the contributor's owner address or contributor id; the
-// same per-day deduplication rules apply as for client-submitted events, so
-// repeated actions cannot inflate counters.
+// (saves, follows, completions, discussion posts, proposals, accepted
+// corrections, published revisions). The actor key is the contributor's owner
+// address or contributor id; the same per-day deduplication rules apply, so
+// repeated actions and retries cannot inflate counters.
 export async function recordEngagementForActor(db, { articleId, event, actorKey }) {
   if (!articleId || !ENGAGEMENT_EVENTS.has(event)) return false
-  const secret = process.env.ANALYTICS_HASH_SECRET || PROCESS_SALT
   const viewerHash = createHash('sha256')
-    .update(`${secret}|${actorKey || ''}|server|`)
+    .update(`${analyticsSecret()}|${actorKey || ''}|server|`)
     .digest('hex')
     .slice(0, 32)
   return recordEngagementEvent(db, { articleId, event, viewerHash })
@@ -45,8 +56,7 @@ function viewerHash(request, ownerAddress) {
     || request?.socket?.remoteAddress
     || 'anonymous'
   const ua = request?.headers?.['user-agent'] || ''
-  const secret = process.env.ANALYTICS_HASH_SECRET || PROCESS_SALT
-  return createHash('sha256').update(`${secret}|${ownerAddress || ''}|${ip}|${ua}`).digest('hex').slice(0, 32)
+  return createHash('sha256').update(`${analyticsSecret()}|${ownerAddress || ''}|${ip}|${ua}`).digest('hex').slice(0, 32)
 }
 
 export function createAnalyticsService(db) {
@@ -60,23 +70,6 @@ export function createAnalyticsService(db) {
         viewerHash: viewerHash(request, ownerAddress),
       })
       return { articleSlug: article.slug, counted }
-    },
-
-    // Public: record one aggregate engagement event (deduplicated per viewer
-    // per day per event type).
-    async recordEngagement(slug, { event, request, ownerAddress } = {}) {
-      const article = await getArticleBySlug(db, slug)
-      if (!article) throw notFound('The requested article does not exist.')
-      const name = String(event || '')
-      if (!ENGAGEMENT_EVENTS.has(name)) {
-        throw badRequest(`event must be one of: ${[...ENGAGEMENT_EVENTS].join(', ')}.`)
-      }
-      const counted = await recordEngagementEvent(db, {
-        articleId: article.id,
-        event: name,
-        viewerHash: viewerHash(request, ownerAddress),
-      })
-      return { articleSlug: article.slug, event: name, counted }
     },
 
     // Public aggregate stats for an article.

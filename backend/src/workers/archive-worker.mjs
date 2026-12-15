@@ -15,6 +15,13 @@ const pollMs = Number(process.env.ARCHIVE_POLL_MS) || 60_000
 
 const archive = createArchiveService(db)
 
+// Surface storage misconfiguration once at startup instead of letting every
+// archive job fail with the same policy error.
+const storageConfig = archive.storageConfig()
+if (!storageConfig.durable) {
+  console.error(`[archive-worker] archive storage is not durable: ${storageConfig.problems.join('; ')}`)
+}
+
 async function tick() {
   const result = await archive.archivePending({ limit })
   if (result.processed || result.failed) {

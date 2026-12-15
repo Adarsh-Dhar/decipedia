@@ -70,6 +70,16 @@ export async function getRevisionById(db, articleId, revisionId) {
   return result.rows[0] || null
 }
 
+export async function listRevisionAuthorIds(db, articleId) {
+  const result = await db.query(
+    `select distinct author_id as "authorId"
+       from content.article_revisions
+      where article_id = $1::uuid and author_id is not null`,
+    [articleId],
+  )
+  return result.rows.map((row) => row.authorId)
+}
+
 export async function getRevisionByNumber(db, articleId, revisionNumber) {
   const result = await db.query(
     `${REVISION_SELECT} where rv.article_id = $1::uuid and rv.revision_number = $2 limit 1`,

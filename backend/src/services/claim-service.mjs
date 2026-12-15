@@ -190,33 +190,40 @@ export function createClaimService(db) {
         ? input.evidenceUrls.slice(0, 10).map(cleanUrl)
         : []
 
-      const id = await insertClaim(db, {
-        articleId: article.id,
-        revisionId: revision.id,
-        claimText,
-        referenceIndex,
-        evidenceUrls,
-        createdById: contributor.id,
+      // Claim row, its claim_sources mappings and the read-back commit in
+      // one transaction: a failed source insert rolls back the claim too,
+      // so no claim can persist without its source relationships.
+      const row = await db.withTransaction(async (tx) => {
+        const id = await insertClaim(tx, {
+          articleId: article.id,
+          revisionId: revision.id,
+          claimText,
+          referenceIndex,
+          evidenceUrls,
+          createdById: contributor.id,
+        })
+        // Mirror the claim's references into claim_sources so reviewers can
+        // assess each source individually.
+        const sourceRows = []
+        if (referenceIndex !== null && referenceUrls[referenceIndex]) {
+          sourceRows.push({
+            claimId: id, revisionId: revision.id,
+            referenceUrl: referenceUrls[referenceIndex], sourceType: 'reference',
+            createdById: contributor.id,
+          })
+        }
+        for (const url of evidenceUrls) {
+          sourceRows.push({
+            claimId: id, revisionId: revision.id,
+            referenceUrl: url, sourceType: 'evidence',
+            createdById: contributor.id,
+          })
+        }
+        if (sourceRows.length) await insertClaimSources(tx, sourceRows)
+        const created = await getClaim(tx, id)
+        if (!created) throw badRequest('The claim could not be created.')
+        return created
       })
-      // Mirror the claim's references into claim_sources so reviewers can
-      // assess each source individually.
-      const sourceRows = []
-      if (referenceIndex !== null && referenceUrls[referenceIndex]) {
-        sourceRows.push({
-          claimId: id, revisionId: revision.id,
-          referenceUrl: referenceUrls[referenceIndex], sourceType: 'reference',
-          createdById: contributor.id,
-        })
-      }
-      for (const url of evidenceUrls) {
-        sourceRows.push({
-          claimId: id, revisionId: revision.id,
-          referenceUrl: url, sourceType: 'evidence',
-          createdById: contributor.id,
-        })
-      }
-      if (sourceRows.length) await insertClaimSources(db, sourceRows)
-      const row = await getClaim(db, id)
       return { claim: toClaim(row, referenceUrls) }
     },
 

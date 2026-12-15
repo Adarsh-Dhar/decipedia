@@ -19,6 +19,7 @@ import {
 } from '../repositories/account-repository.mjs'
 import { randomUUID } from 'node:crypto'
 import { getArticleBySlug } from '../repositories/article-repository.mjs'
+import { recordEngagementForActor } from './analytics-service.mjs'
 import { findTopicBySlugOrName } from '../repositories/topic-repository.mjs'
 import { listAccountBookmarkCollections as listCollectionsRepo } from '../repositories/account-repository.mjs'
 import { badRequest, conflict, notFound } from '../http.mjs'
@@ -246,7 +247,12 @@ export function createAccountService(db) {
       if (!article) throw notFound('The requested article does not exist.')
       const collectionId = input?.collectionId ? collectionIdParam(input.collectionId) : null
       if (collectionId) await requireOwnedCollection(db, ownerAddress, collectionId)
-      await addAccountBookmark(db, ownerAddress, slug, { collectionId })
+      const { inserted } = await addAccountBookmark(db, ownerAddress, slug, { collectionId })
+      // A save only counts the first time the article is bookmarked; re-saves
+      // and collection moves are not new engagement.
+      if (inserted) {
+        await recordEngagementForActor(db, { articleId: article.id, event: 'save', actorKey: ownerAddress })
+      }
       return { articleSlug: slug, saved: true }
     },
 
@@ -264,6 +270,13 @@ export function createAccountService(db) {
         ...(progress !== null ? { progress } : {}),
       })
       if (!updated) throw notFound('The requested bookmark does not exist.')
+      // Completion counts once: the first time reading progress reaches 100%.
+      if (progress === 100 && updated.previousProgress !== 100) {
+        const article = await getArticleBySlug(db, slug)
+        if (article) {
+          await recordEngagementForActor(db, { articleId: article.id, event: 'completion', actorKey: ownerAddress })
+        }
+      }
       return { articleSlug: slug, updated: true }
     },
 

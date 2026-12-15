@@ -282,6 +282,10 @@ export function match(method, segments) {
   if (segments[1] === 'articles' && segments[3] === 'claims' && segments.length === 4 && method === 'POST') {
     return { name: 'createClaim', slug: segments[2] }
   }
+  // Article-scoped AI proposals.
+  if (segments[1] === 'articles' && segments[3] === 'ai' && segments.length === 5 && method === 'POST') {
+    return { name: 'articleAiProposal', slug: segments[2], kind: segments[4] }
+  }
   // Knowledge entities.
   if (segments[1] === 'entities' && segments.length === 2) {
     if (method === 'GET') return { name: 'listMyEntities' }
@@ -1009,8 +1013,13 @@ export async function handle(ctx, matched) {
     const body = await readJsonBody(ctx.request, 512 * 1024).catch(() => ({}))
     return { status: 200, body: await services.ai.proposeDraftAssist(ownerAddress, matched.draftId, { kind: matched.kind, ...body }) }
   }
+  if (matched.name === 'articleAiProposal') {
+    const body = await readJsonBody(ctx.request, 512 * 1024).catch(() => ({}))
+    return { status: 200, body: await services.ai.proposeArticleAssist(ownerAddress, matched.slug, { kind: matched.kind, ...body }) }
+  }
   if (matched.name === 'listAiProposals') {
-    return { status: 200, body: await services.ai.listMyAiProposals(ownerAddress) }
+    const articleSlug = typeof searchParams.get('article') === 'string' ? searchParams.get('article').slice(0, 160) : null
+    return { status: 200, body: await services.ai.listMyAiProposals(ownerAddress, { articleSlug }) }
   }
   if (matched.name === 'decideAiProposal') {
     const body = await readJsonBody(ctx.request)

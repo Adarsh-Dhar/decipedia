@@ -38,6 +38,19 @@ export async function decideQualification(db, { contributorId, topicId, status, 
   return result.rows[0] || null
 }
 
+// Qualification rows for a set of contributors on one topic — batch lookup
+// for the transparency index's reviewer-reliability dimension.
+export async function listQualificationsForTopic(db, contributorIds, topicId) {
+  if (!contributorIds.length || !topicId) return []
+  const result = await db.query(
+    `select contributor_id as "contributorId", status
+       from content.reviewer_qualifications
+      where contributor_id = any($1::uuid[]) and topic_id = $2::uuid`,
+    [contributorIds, topicId],
+  )
+  return result.rows
+}
+
 export async function listQualificationsForContributor(db, contributorId) {
   const result = await db.query(
     `select q.contributor_id as "contributorId", q.topic_id as "topicId",

@@ -634,9 +634,11 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
       // AI proposals: model-assisted draft operations stored for human review.
       draftAiProposal: (draftId: string, input: { kind: string; targetLanguage?: string; selection?: string; text?: string }, signal?: AbortSignal): Promise<{ proposal: ApiAiProposal; provider?: unknown }> =>
         post(`me/drafts/${pathSegment(draftId)}/ai/${pathSegment(input.kind)}`, aiProposalResponseSchema, input, signal),
-      myAiProposals: (signal?: AbortSignal): Promise<{ items: ApiAiProposal[] }> =>
-        get('me/ai-proposals', aiProposalListResponseSchema, signal),
-      decideAiProposal: (proposalId: string, input: { decision: 'accept' | 'reject' | 'withdraw'; reason?: string }, signal?: AbortSignal) =>
+      myAiProposals: (options: { articleSlug?: string; limit?: number; signal?: AbortSignal } = {}): Promise<{ items: ApiAiProposal[] }> =>
+        get(`me/ai-proposals${queryString({ article: options.articleSlug, limit: options.limit })}`, aiProposalListResponseSchema, options.signal),
+      articleAiProposal: (slug: string, input: { kind: string; question?: string; targetLanguage?: string }, signal?: AbortSignal): Promise<{ proposal: ApiAiProposal; provider?: unknown }> =>
+        post(`me/articles/${pathSegment(slug)}/ai/${pathSegment(input.kind)}`, aiProposalResponseSchema, input, signal),
+      decideAiProposal: (proposalId: string, input: { decision: 'accept' | 'reject' | 'withdraw' | 'apply'; reason?: string }, signal?: AbortSignal) =>
         post(`me/ai-proposals/${pathSegment(proposalId)}/decision`, aiProposalResponseSchema, input, signal),
     },
   }

@@ -159,7 +159,11 @@ export async function countClaimsForArticle(db, articleId) {
             count(*) filter (where status = 'active')::int as active,
             count(*) filter (where status = 'verified')::int as verified,
             count(*) filter (where status = 'disputed')::int as disputed,
-            count(*) filter (where reference_index is not null)::int as sourced
+            count(*) filter (where exists (
+              select 1 from content.claim_sources cs
+               where cs.claim_id = article_claims.id
+                 and cs.reference_url is not null
+            ))::int as sourced
        from content.article_claims where article_id = $1::uuid and deleted_at is null`,
     [articleId],
   )

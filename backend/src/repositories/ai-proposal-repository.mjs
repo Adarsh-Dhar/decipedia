@@ -56,11 +56,12 @@ export async function listAiProposalsForOwner(db, ownerAddress, { limit = 100 } 
   return result.rows
 }
 
-export async function listAiProposalsForArticle(db, articleId, { limit = 100 } = {}) {
+export async function listAiProposalsForArticle(db, articleId, { ownerAddress = null, limit = 100 } = {}) {
   const result = await db.query(
     `${PROPOSAL_SELECT} where p.article_id = $1::uuid
+       ${ownerAddress ? 'and p.owner_address = $3' : ''}
      order by p.created_at desc limit $2`,
-    [articleId, limit],
+    ownerAddress ? [articleId, limit, ownerAddress] : [articleId, limit],
   )
   return result.rows
 }

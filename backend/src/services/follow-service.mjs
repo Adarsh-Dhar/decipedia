@@ -16,6 +16,7 @@ import {
 import { getArticleBySlug } from '../repositories/article-repository.mjs'
 import { getContributorById, getContributorByUsername, getContributorByOwnerAddress } from '../repositories/contributor-repository.mjs'
 import { notificationEnabled } from '../repositories/account-repository.mjs'
+import { recordEngagementForActor } from './analytics-service.mjs'
 import { badRequest, notFound } from '../http.mjs'
 import { iso } from '../http.mjs'
 
@@ -69,7 +70,13 @@ export function createFollowService(db, { notify } = {}) {
       const article = await getArticleBySlug(db, slug)
       if (!article) throw notFound('The requested article does not exist.')
       if (following) {
-        await followAccountArticle(db, ownerAddress, article.id)
+        // followAccountArticle returns a row only when the follow row was
+        // actually inserted — re-following an already-followed article is a
+        // no-op and must not count as new engagement.
+        const inserted = await followAccountArticle(db, ownerAddress, article.id)
+        if (inserted) {
+          await recordEngagementForActor(db, { articleId: article.id, event: 'follow', actorKey: ownerAddress })
+        }
         return { articleSlug: article.slug, following: true }
       }
       const removed = await unfollowAccountArticle(db, ownerAddress, article.id)

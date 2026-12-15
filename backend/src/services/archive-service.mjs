@@ -70,6 +70,9 @@ function toRecord(row) {
       // are never exposed in public archive responses.
       uri: replica.uri && !String(replica.uri).startsWith('file://') ? replica.uri : null,
       kind: replica.kind || null,
+      provider: replica.provider || null,
+      failureDomain: replica.failureDomain || null,
+      authenticated: replica.authenticated ?? null,
       independent: replica.independent ?? null,
       ok: replica.ok ?? null,
       verified: replica.verified ?? null,
@@ -103,14 +106,62 @@ export function createArchiveService(db, { fetchImpl = fetch } = {}) {
     if (!readTargets.includes(replica)) readTargets.push(replica)
   }
 
+  const production = process.env.NODE_ENV === 'production'
+  // ARCHIVE_REQUIRE_REPLICA=1 demands the strict policy outside production;
+  // production always uses it. The strict policy requires the primary plus
+  // at least one verified remote replica whose declared failure domain is
+  // distinct from the primary's. The local filesystem baseline is a
+  // failover copy, never an independent replica — it shares the host's
+  // failure domain.
+  const strictReplicaPolicy = production || process.env.ARCHIVE_REQUIRE_REPLICA === '1'
+
+  function isRemoteStore(store) {
+    return Boolean(store) && store.kind !== 'local'
+  }
+
+  // A replica counts toward durability only when it is remote, declares a
+  // failure domain different from the primary's, and — in production — is
+  // authenticated.
+  function storeIndependent(store) {
+    return isRemoteStore(store)
+      && Boolean(store.failureDomain)
+      && store.failureDomain !== primary.failureDomain
+  }
+
+  // Configuration problems that make permanent archival impossible. In
+  // production these are hard requirements; elsewhere they are advisory.
+  function configProblems() {
+    const problems = []
+    if (production) {
+      if (!isRemoteStore(primary)) {
+        problems.push('production archival requires a remote primary object store (ARCHIVE_OBJECT_STORE_URL); local storage cannot be the permanent archive')
+      } else if (!primary.authenticated) {
+        problems.push('the primary object store requires authentication (ARCHIVE_OBJECT_STORE_TOKEN)')
+      }
+      const remoteReplicas = replicas.filter(isRemoteStore)
+      if (remoteReplicas.length === 0) {
+        problems.push('production archival requires at least one remote replica (ARCHIVE_REPLICA_STORES or ARCHIVE_MIRROR_URL)')
+      } else {
+        for (const replica of remoteReplicas) {
+          if (!replica.authenticated) {
+            problems.push(`replica '${replica.name}' requires authentication`)
+          }
+          if (!storeIndependent(replica)) {
+            problems.push(`replica '${replica.name}' must declare a failureDomain distinct from the primary's`)
+          }
+        }
+      }
+    }
+    return problems
+  }
+  const problems = configProblems()
+
   function replicaPolicySatisfied(results) {
-    // ARCHIVE_REQUIRE_REPLICA=1 demands the primary plus at least one
-    // genuinely independent remote replica before a snapshot counts as
-    // permanent. The local filesystem baseline is a failover copy, never an
-    // independent replica — it shares the host's failure domain.
-    if (process.env.ARCHIVE_REQUIRE_REPLICA !== '1') {
+    if (!strictReplicaPolicy) {
       return results[0]?.verified === true
     }
+    // `independent` is only set for remote stores whose declared failure
+    // domain differs from the primary's — see storeSnapshot.
     return results[0]?.verified === true
       && results.slice(1).some((r) => r.verified === true && r.independent === true)
   }
@@ -119,17 +170,25 @@ export function createArchiveService(db, { fetchImpl = fetch } = {}) {
   // stored bytes against the content hash. `permanent` is only reported when
   // the replica policy succeeds — a 200 from an upload is not proof.
   async function storeSnapshot(revision, articleSlug) {
+    if (problems.length) {
+      throw new Error(`Archive storage is not durable: ${problems.join('; ')}.`)
+    }
     const payload = snapshotPayload(revision, articleSlug)
     const body = JSON.stringify(payload, null, 2)
     const hash = sha256Hex(body)
     const results = []
     for (const store of writeTargets) {
+      const independent = store !== primary && storeIndependent(store)
       const entry = {
         name: store.name,
         kind: store.kind || 'remote',
-        // Only remote stores count as independent replicas; the local
-        // filesystem baseline is a same-host failover copy.
-        independent: store.kind !== 'local',
+        provider: store.provider || null,
+        failureDomain: store.failureDomain || null,
+        authenticated: store.authenticated ?? null,
+        // Independence comes from declared failure-domain metadata, never
+        // from the transport alone — an HTTP endpoint on the same provider
+        // or failure domain is not an independent replica.
+        independent,
         uri: null,
         ok: false,
         verified: false,
@@ -253,6 +312,28 @@ export function createArchiveService(db, { fetchImpl = fetch } = {}) {
     return moderators.has(wallet)
   }
 
+  // Storage configuration diagnostics: distinguishes the local baseline
+  // copy, remote replicas and verified-independent durability targets.
+  function storageConfig() {
+    const describe = (store) => ({
+      name: store.name,
+      kind: store.kind || 'remote',
+      provider: store.provider || null,
+      failureDomain: store.failureDomain || null,
+      authenticated: store.authenticated ?? null,
+      independent: store !== primary && storeIndependent(store),
+    })
+    return {
+      production,
+      durable: problems.length === 0,
+      problems,
+      strictReplicaPolicy,
+      primary: describe(primary),
+      localBaseline: localStore !== primary ? describe(localStore) : null,
+      replicas: replicas.map(describe),
+    }
+  }
+
   return {
     // Authenticated: archive the article's current or a given revision, or
     // all unarchived revisions when `all: true`. Restricted to the article
@@ -349,18 +430,23 @@ export function createArchiveService(db, { fetchImpl = fetch } = {}) {
       }
     },
 
+    storageConfig,
+
     async status() {
       const stats = await getArchiveStats(db)
+      const config = storageConfig()
       return {
         ...stats,
         lastArchivedAt: stats.lastArchivedAt ? iso(stats.lastArchivedAt) : null,
         storage: primary instanceof LocalArchiveStore ? 'local' : 'object-store',
-        mirrorConfigured: replicas.length > 0,
+        durable: config.durable,
+        problems,
+        storageConfig: config,
         // Independent remote replicas only — the local baseline copy is a
         // failover convenience, not a durability replica.
         replicas: replicas.length,
         localBaseline: localStore !== primary,
-        replicaPolicy: process.env.ARCHIVE_REQUIRE_REPLICA === '1' ? 'primary+independent-replica' : 'primary-verified',
+        replicaPolicy: strictReplicaPolicy ? 'primary+independent-replica' : 'primary-verified',
         policy: {
           retention: 'permanent',
           granularity: 'every published revision snapshot',

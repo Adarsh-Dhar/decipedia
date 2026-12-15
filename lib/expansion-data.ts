@@ -5,6 +5,7 @@
 
 import type {
   ApiAiAssistant,
+  ApiAiProposal,
   ApiAiCitations,
   ApiAiClaimsDetect,
   ApiAiDuplicates,
@@ -41,6 +42,7 @@ import type {
 
 export type {
   ApiAiAssistant,
+  ApiAiProposal,
   ApiAiCitations,
   ApiAiClaimsDetect,
   ApiAiDuplicates,
@@ -152,11 +154,21 @@ export function recordArticleView(slug: string) {
     .catch(() => null)
 }
 
-// Aggregate engagement ping — deduplicated server-side per viewer per day.
-export function recordArticleEngagement(slug: string, event: 'save' | 'completion' | 'follow' | 'discussion' | 'proposal' | 'accepted-correction' | 'revision') {
-  return expansionFetch(`/articles/${enc(slug)}/engagement`, { method: 'POST', body: json({ event }) })
-    .catch(() => null)
+// Authenticated, reviewable AI proposals against a published article's
+// current revision. Generated output is stored as a proposal — it is never
+// applied to the article directly.
+export const aiProposalApi = {
+  articleProposals: (slug: string) =>
+    expansionFetch(`/me/ai-proposals?article=${enc(slug)}`) as Promise<{ items: ApiAiProposal[] }>,
+  createArticleProposal: (slug: string, input: { kind: string; question?: string; targetLanguage?: string }) =>
+    expansionFetch(`/me/articles/${enc(slug)}/ai/${enc(input.kind)}`, { method: 'POST', body: json(input) }) as Promise<{ proposal: ApiAiProposal; provider?: { enabled?: boolean; provider?: string | null; model?: string | null } }>,
+  decide: (proposalId: string, input: { decision: 'accept' | 'reject' | 'withdraw' | 'apply'; reason?: string }) =>
+    expansionFetch(`/me/ai-proposals/${enc(proposalId)}/decision`, { method: 'POST', body: json(input) }) as Promise<{ proposal: ApiAiProposal; applied?: boolean; content?: string }>,
 }
+
+// Engagement events (saves, follows, completions, ...) are recorded
+// server-side by the authenticated action that caused them; there is no
+// public engagement endpoint.
 
 // --- Authenticated account actions -------------------------------------------
 

@@ -1,4 +1,4 @@
-import { badRequest, isValidSlug, notFound, optionalParam, parseLimit, readJsonBody } from '../http.mjs'
+import { isValidSlug, notFound, optionalParam, parseLimit } from '../http.mjs'
 
 export function match(method, segments) {
   if (segments[0] === 'transparency' && segments.length === 1 && method === 'GET') {
@@ -31,7 +31,6 @@ export function match(method, segments) {
   if (method === 'GET' && action === 'translations' && segments.length === 3) return { name: 'articleTranslations', slug }
   if (method === 'GET' && action === 'translation-proposals' && segments.length === 3) return { name: 'articleTranslationProposals', slug }
   if (method === 'POST' && action === 'view' && segments.length === 3) return { name: 'articleView', slug }
-  if (method === 'POST' && action === 'engagement' && segments.length === 3) return { name: 'articleEngagement', slug }
   return null
 }
 
@@ -98,15 +97,6 @@ export async function handle(ctx, matched) {
     return {
       status: 200,
       body: await services.analytics.recordView(slug, { request: ctx.request, ownerAddress: ctx.identity?.walletAddress }),
-    }
-  }
-  if (matched.name === 'articleEngagement') {
-    const body = await readJsonBody(ctx.request).catch(() => ({}))
-    const event = typeof body?.event === 'string' ? body.event : ''
-    if (!event) throw badRequest('event is required.')
-    return {
-      status: 200,
-      body: await services.analytics.recordEngagement(slug, { event, request: ctx.request, ownerAddress: ctx.identity?.walletAddress }),
     }
   }
   return { status: 404, body: { error: { code: 'NOT_FOUND', message: 'The requested API route does not exist.' } } }

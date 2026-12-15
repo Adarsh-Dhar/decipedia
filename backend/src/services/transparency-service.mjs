@@ -1,17 +1,53 @@
 import { getArticleBySlug } from '../repositories/article-repository.mjs'
-import { getRevisionById } from '../repositories/revision-repository.mjs'
-import { countClaimsForArticle } from '../repositories/claim-repository.mjs'
+import { getRevisionById, listRevisionAuthorIds } from '../repositories/revision-repository.mjs'
+import { countClaimsForArticle, listClaimsForArticle } from '../repositories/claim-repository.mjs'
 import { listChecksForArticle } from '../repositories/reference-repository.mjs'
-import { listReviewRequestsForArticle, listReviewsForRequests } from '../repositories/review-repository.mjs'
+import { listReviewRequestsForArticle, listReviewsForRequests, reviewStatsForContributors } from '../repositories/review-repository.mjs'
 import { listDisputesForArticle } from '../repositories/dispute-repository.mjs'
 import { listEntitiesForArticle } from '../repositories/entity-repository.mjs'
 import { listTranslationsForArticle, listTranslationsPointingTo, getArticleLanguage } from '../repositories/translation-repository.mjs'
 import { getArchiveRecordForRevision } from '../repositories/archive-repository.mjs'
 import { assessmentStatsForArticle } from '../repositories/claim-source-repository.mjs'
+import { outcomeStatsForContributors } from '../repositories/reputation-repository.mjs'
+import { listQualificationsForTopic } from '../repositories/qualification-repository.mjs'
 import { notFound } from '../http.mjs'
 import { iso } from '../http.mjs'
 
 const SOURCE_OK = new Set(['reachable', 'redirected'])
+
+// Minimum formal assessments before claim-support scores are reported —
+// below this the estimate is treated as pending evidence, not a verdict.
+const MIN_ASSESSMENTS = 3
+
+// v3 dimension weights. Dimensions with no evidence (score null) are
+// excluded and the remaining weights are renormalized, so missing data
+// never contributes an arbitrary midpoint to the overall score.
+const DIMENSION_WEIGHTS = {
+  sources: 0.13,
+  claimSupport: 0.13,
+  sourceReliability: 0.09,
+  sourceHealth: 0.09,
+  review: 0.11,
+  reviewerReliability: 0.07,
+  contributorReliability: 0.07,
+  disputes: 0.07,
+  freshness: 0.04,
+  provenance: 0.12,
+  archive: 0.04,
+  translations: 0.03,
+  breadth: 0.01,
+}
+
+// Verdict weights for the source-reliability dimension: full support is a
+// sound source, partial support mostly sound, an irrelevant source is
+// neutral-ish, contradictions and quality concerns are serious negatives.
+const RELIABILITY_VERDICT_WEIGHTS = {
+  supports: 1.0,
+  partially_supports: 0.6,
+  not_relevant: 0.5,
+  contradicts: 0.2,
+  quality_concern: 0.1,
+}
 
 function clampScore(value) {
   return Math.max(0, Math.min(100, Math.round(value)))
@@ -25,16 +61,18 @@ function daysSince(value) {
 
 // Explainable per-article transparency index. Every dimension contributes a
 // 0-100 subscore with a human-readable rationale; the overall score is the
-// weighted mean. Nothing here is a black box: each component lists the
-// signals that produced it.
+// weighted mean over dimensions that have evidence — pending dimensions are
+// excluded and weights renormalized. Nothing here is a black box: each
+// component lists the signals that produced it.
 export function createTransparencyService(db) {
   async function signalsFor(slug) {
     const article = await getArticleBySlug(db, slug)
     if (!article) throw notFound('The requested article does not exist.')
     const revision = await getRevisionById(db, article.id, article.revisionId)
 
-    const [claims, checks, requests, disputes, entities, translations, inbound, archive, language, assessments] = await Promise.all([
+    const [claims, claimRows, checks, requests, disputes, entities, translations, inbound, archive, language, assessments, authorIds] = await Promise.all([
       countClaimsForArticle(db, article.id),
+      listClaimsForArticle(db, article.id, { limit: 500 }),
       listChecksForArticle(db, article.id, { revisionId: article.revisionId }),
       listReviewRequestsForArticle(db, article.id),
       listDisputesForArticle(db, article.id),
@@ -44,8 +82,28 @@ export function createTransparencyService(db) {
       getArchiveRecordForRevision(db, article.revisionId),
       getArticleLanguage(db, article.id),
       assessmentStatsForArticle(db, article.id),
+      listRevisionAuthorIds(db, article.id),
     ])
     const reviews = await listReviewsForRequests(db, requests.map((row) => row.id))
+
+    // People signals feed the reviewer- and contributor-reliability
+    // dimensions: reviewers are the contributors who cast verdicts on this
+    // article's requests; contributors are the revision authors and claim
+    // recorders associated with the article.
+    const reviewerIds = [...new Set(reviews.map((review) => review.reviewerContributorId).filter(Boolean))]
+    const contributorIds = [...new Set([
+      ...authorIds,
+      revision?.authorId,
+      ...claimRows.map((row) => row.createdById),
+    ].filter(Boolean))]
+    const [reviewStats, outcomeStats, topicQualifications] = await Promise.all([
+      reviewStatsForContributors(db, reviewerIds),
+      outcomeStatsForContributors(db, contributorIds),
+      listQualificationsForTopic(db, reviewerIds, revision?.topicId || null),
+    ])
+    const reviewStatsById = new Map(reviewStats.map((row) => [row.contributorId, row]))
+    const outcomeById = new Map(outcomeStats.map((row) => [row.contributorId, row]))
+    const qualificationById = new Map(topicQualifications.map((row) => [row.contributorId, row.status]))
 
     const referenceCount = (revision?.referenceUrls || article.referenceUrls || []).length
     const contentChars = String(revision?.content || article.content || '').length
@@ -59,46 +117,102 @@ export function createTransparencyService(db) {
     const ageDays = daysSince(revision?.revisionCreatedAt || article.updatedAt)
 
     // --- Dimension scores -------------------------------------------------
+    // score === null means insufficient evidence: the dimension is excluded
+    // from the weighted mean rather than scored at an arbitrary midpoint.
     const dimensions = []
+    const push = (key, label, score, explanation, extra = {}) => {
+      dimensions.push({
+        key,
+        label,
+        score,
+        weight: DIMENSION_WEIGHTS[key] ?? 0,
+        explanation,
+        pending: score === null,
+        ...extra,
+      })
+    }
 
-    // Source coverage: explicit claim mappings first, then reference density.
+    // Source coverage: explicit claim_sources relationships first (a claim
+    // backed only by evidence_urls still counts as sourced), then reference
+    // density as an estimate when no claims exist yet.
     let sourceScore
     let sourceExplanation
+    let sourceEstimated = false
     if (claims.total > 0) {
       const ratio = claims.sourced / claims.total
       sourceScore = clampScore(ratio * 100)
-      sourceExplanation = `${claims.sourced} of ${claims.total} recorded claims cite a reference${claims.verified ? `; ${claims.verified} verified` : ''}${claims.disputed ? `; ${claims.disputed} disputed` : ''}.`
+      sourceExplanation = `${claims.sourced} of ${claims.total} recorded claims cite at least one source${claims.verified ? `; ${claims.verified} verified` : ''}${claims.disputed ? `; ${claims.disputed} disputed` : ''}.`
     } else {
+      sourceEstimated = true
       const density = contentChars > 0 ? referenceCount / Math.max(1, contentChars / 4000) : 0
       sourceScore = clampScore(Math.min(1, density) * 100)
       sourceExplanation = referenceCount
         ? `${referenceCount} reference${referenceCount === 1 ? '' : 's'} listed; no claim-level mappings recorded yet.`
         : 'No references listed and no claim mappings recorded.'
     }
-    dimensions.push({ key: 'sources', label: 'Source coverage', score: sourceScore, explanation: sourceExplanation })
+    push('sources', 'Source coverage', sourceScore, sourceExplanation, {
+      sampleSize: claims.total,
+      estimated: sourceEstimated,
+    })
 
-    // Claim support: share of assessed claim sources whose latest verdict
-    // supports the claim. A reachable URL alone never counts as support.
-    // With only a handful of assessed sources the estimate is treated as
-    // pending — insufficient evidence is reported, not scored as fact.
+    // Claim support: full support counts 1.0, partial support 0.5 —
+    // 'supports' and 'partially_supports' are deliberately not equivalent.
+    // not_relevant and quality_concern are reported separately and count as
+    // non-support. Too few assessments means pending, not a low score.
     const assessedSources = assessments.assessedSources || 0
-    const insufficientEvidence = assessedSources > 0 && assessedSources < 3
+    const supports = assessments.supports || 0
+    const partialSupports = assessments.partialSupports || 0
+    const contradicting = assessments.contradicting || 0
+    const notRelevant = assessments.notRelevant || 0
+    const qualityConcerns = assessments.qualityConcerns || 0
     let claimSupportScore = null
     let claimSupportExplanation = 'No formal source-support assessments recorded yet.'
     if (assessedSources > 0) {
-      const supportRatio = (assessments.supporting || 0) / assessedSources
-      claimSupportScore = insufficientEvidence ? null : clampScore(supportRatio * 100)
-      claimSupportExplanation = `${assessments.supporting || 0} of ${assessedSources} assessed source${assessedSources === 1 ? '' : 's'} support their claims${assessments.contradicting ? `; ${assessments.contradicting} contradict` : ''}${assessments.qualityConcerns ? `; ${assessments.qualityConcerns} flagged for quality` : ''} across ${assessments.assessedClaims} claim${assessments.assessedClaims === 1 ? '' : 's'}.`
-      if (insufficientEvidence) {
-        claimSupportExplanation += ' Limited evidence — too few sources assessed for a reliable score.'
+      const supportUnits = supports + partialSupports * 0.5
+      claimSupportScore = assessedSources >= MIN_ASSESSMENTS
+        ? clampScore((supportUnits / assessedSources) * 100)
+        : null
+      claimSupportExplanation = `${supports} source${supports === 1 ? '' : 's'} fully support${supports === 1 ? 's' : ''} their claims, ${partialSupports} partially support${partialSupports === 1 ? 's' : ''}, across ${assessedSources} assessed source${assessedSources === 1 ? '' : 's'} on ${assessments.assessedClaims} claim${assessments.assessedClaims === 1 ? '' : 's'}`
+        + (contradicting ? `; ${contradicting} contradict` : '')
+        + (notRelevant ? `; ${notRelevant} not relevant` : '')
+        + (qualityConcerns ? `; ${qualityConcerns} flagged for quality` : '')
+        + '.'
+      if (claimSupportScore === null) {
+        claimSupportExplanation += ` Limited evidence — ${assessedSources} of ${MIN_ASSESSMENTS}+ assessments needed for a reliable score.`
       }
     }
-    dimensions.push({ key: 'claimSupport', label: 'Claim support', score: claimSupportScore ?? 40, explanation: claimSupportExplanation, pending: claimSupportScore === null })
+    push('claimSupport', 'Claim support', claimSupportScore, claimSupportExplanation, {
+      sampleSize: assessedSources,
+    })
+
+    // Source reliability: verdict-weighted soundness of the assessed
+    // sources themselves — separate from whether they support the claim.
+    let sourceReliabilityScore = null
+    let sourceReliabilityExplanation = 'No formal source assessments recorded yet.'
+    if (assessedSources > 0) {
+      const reliabilityUnits =
+        supports * RELIABILITY_VERDICT_WEIGHTS.supports
+        + partialSupports * RELIABILITY_VERDICT_WEIGHTS.partially_supports
+        + notRelevant * RELIABILITY_VERDICT_WEIGHTS.not_relevant
+        + contradicting * RELIABILITY_VERDICT_WEIGHTS.contradicts
+        + qualityConcerns * RELIABILITY_VERDICT_WEIGHTS.quality_concern
+      sourceReliabilityScore = assessedSources >= MIN_ASSESSMENTS
+        ? clampScore((reliabilityUnits / assessedSources) * 100)
+        : null
+      sourceReliabilityExplanation = `Weighted verdicts across ${assessedSources} assessed sources: full support strongest, contradictions and quality concerns weakest.`
+      if (sourceReliabilityScore === null) {
+        sourceReliabilityExplanation += ` Limited evidence — ${assessedSources} of ${MIN_ASSESSMENTS}+ assessments needed.`
+      }
+    }
+    push('sourceReliability', 'Source reliability', sourceReliabilityScore, sourceReliabilityExplanation, {
+      sampleSize: assessedSources,
+    })
 
     // Reference health: share of checked sources that resolve. Reliability
     // is reported by failure kind — unreachable links, access-restricted
     // sources (paywall/forbidden/rate-limit) and other errors are distinct
-    // signals, not one undifferentiated "broken" bucket.
+    // signals, not one undifferentiated "broken" bucket. Unchecked sources
+    // are pending, not assumed healthy.
     let healthScore = null
     let healthExplanation = 'Source URLs have not been checked yet.'
     if (checks.length > 0) {
@@ -113,37 +227,97 @@ export function createTransparencyService(db) {
         + (other ? `; ${other} other failure${other === 1 ? '' : 's'}` : '')
         + (!failing.length ? '.' : '.')
     }
-    dimensions.push({ key: 'sourceHealth', label: 'Source health', score: healthScore ?? 50, explanation: healthExplanation, pending: healthScore === null })
-
-    // Review quality: approved reviews vs open requests vs disputes.
-    const reviewScore = clampScore(
-      (approved > 0 ? 60 : 0)
-      + Math.min(approved, 3) * 10
-      + (openRequests === 0 ? 10 : 0)
-      - Math.min(openDisputes * 15, 30),
-    )
-    dimensions.push({
-      key: 'review', label: 'Review quality', score: reviewScore,
-      explanation: `${approved} approved review${approved === 1 ? '' : 's'}${reviews.length ? ` across ${reviews.length} verdict${reviews.length === 1 ? '' : 's'}` : ''}; ${openRequests} open request${openRequests === 1 ? '' : 's'}; ${openDisputes} open dispute${openDisputes === 1 ? '' : 's'}.`,
+    push('sourceHealth', 'Source health', healthScore, healthExplanation, {
+      sampleSize: checks.length,
     })
 
-    // Freshness: full marks under 90 days, decays to 0 at ~3 years.
-    const freshnessScore = ageDays === null ? 50 : clampScore(Math.max(0, 100 - (ageDays / 1095) * 100))
-    dimensions.push({
-      key: 'freshness', label: 'Freshness', score: freshnessScore,
-      explanation: ageDays === null ? 'Revision date unavailable.' : ageDays === 0 ? 'Updated today.' : `Last revised ${ageDays} day${ageDays === 1 ? '' : 's'} ago.`,
+    // Review quality: approved reviews vs open requests vs disputes. With
+    // no review verdicts on record there is no evidence — pending, excluded.
+    let reviewScore = null
+    let reviewExplanation = 'No review verdicts recorded yet.'
+    if (reviews.length > 0) {
+      reviewScore = clampScore(
+        (approved > 0 ? 60 : 0)
+        + Math.min(approved, 3) * 10
+        + (openRequests === 0 ? 10 : 0)
+        - Math.min(openDisputes * 15, 30),
+      )
+      reviewExplanation = `${approved} approved review${approved === 1 ? '' : 's'} across ${reviews.length} verdict${reviews.length === 1 ? '' : 's'}; ${openRequests} open request${openRequests === 1 ? '' : 's'}; ${openDisputes} open dispute${openDisputes === 1 ? '' : 's'}.`
+    }
+    push('review', 'Review quality', reviewScore, reviewExplanation, {
+      sampleSize: reviews.length,
+    })
+
+    // Reviewer reliability: qualification status for the revision's topic,
+    // platform-wide review history and recorded review outcomes (invalidated
+    // reputation events count against the reviewer).
+    let reviewerScore = null
+    let reviewerExplanation = 'No review verdicts recorded yet.'
+    if (reviewerIds.length > 0) {
+      const qualified = reviewerIds.filter((id) => qualificationById.get(id) === 'approved').length
+      const reviewerScores = reviewerIds.map((id) => {
+        const stats = reviewStatsById.get(id)
+        const totalReviews = stats?.totalReviews || 0
+        const outcomes = outcomeById.get(id)
+        const invalidated = outcomes?.invalidatedEvents || 0
+        let score = 40
+        if (qualificationById.get(id) === 'approved') score += 30
+        else if (qualificationById.get(id)) score += 5
+        if (totalReviews >= 10) score += 20
+        else if (totalReviews >= 3) score += 12
+        else score += 5
+        score -= Math.min(invalidated * 10, 20)
+        return clampScore(score)
+      })
+      reviewerScore = clampScore(reviewerScores.reduce((sum, value) => sum + value, 0) / reviewerScores.length)
+      const totalReviewHistory = reviewStats.reduce((sum, row) => sum + (row.totalReviews || 0), 0)
+      const invalidatedOutcomes = reviewerIds.reduce((sum, id) => sum + (outcomeById.get(id)?.invalidatedEvents || 0), 0)
+      reviewerExplanation = `${reviewerIds.length} reviewer${reviewerIds.length === 1 ? '' : 's'}; ${qualified} hold${qualified === 1 ? 's' : ''} an approved qualification for this topic; ${totalReviewHistory} review verdict${totalReviewHistory === 1 ? '' : 's'} on record; ${invalidatedOutcomes} invalidated reputation event${invalidatedOutcomes === 1 ? '' : 's'}.`
+    }
+    push('reviewerReliability', 'Reviewer reliability', reviewerScore, reviewerExplanation, {
+      sampleSize: reviewerIds.length,
+    })
+
+    // Contributor reliability: validated contribution outcomes (accepted
+    // corrections, verified contributions, accepted proposals,
+    // peer-reviewed improvements) minus invalidated events — never raw
+    // edit counts. Contributors with no recorded outcomes are excluded.
+    let contributorScore = null
+    let contributorExplanation = 'No contributor outcome records for this article.'
+    const contributorsWithEvidence = contributorIds
+      .map((id) => outcomeById.get(id))
+      .filter((row) => row && (row.validEvents + row.invalidatedEvents) > 0)
+    if (contributorsWithEvidence.length > 0) {
+      const scores = contributorsWithEvidence.map((row) => clampScore(
+        40
+        + Math.min(row.validEvents, 10) * 4
+        + Math.min(row.validatedOutcomes, 5) * 4
+        - Math.min(row.invalidatedEvents * 12, 40),
+      ))
+      contributorScore = clampScore(scores.reduce((sum, value) => sum + value, 0) / scores.length)
+      const totalValidated = contributorsWithEvidence.reduce((sum, row) => sum + row.validatedOutcomes, 0)
+      const totalInvalidated = contributorsWithEvidence.reduce((sum, row) => sum + row.invalidatedEvents, 0)
+      contributorExplanation = `${contributorsWithEvidence.length} of ${contributorIds.length} associated contributor${contributorIds.length === 1 ? '' : 's'} have outcome records; ${totalValidated} validated contribution outcome${totalValidated === 1 ? '' : 's'}; ${totalInvalidated} invalidated event${totalInvalidated === 1 ? '' : 's'}.`
+    }
+    push('contributorReliability', 'Contributor reliability', contributorScore, contributorExplanation, {
+      sampleSize: contributorsWithEvidence.length,
     })
 
     // Dispute resolution: resolved disputes are healthy; open ones weigh down.
-    const disputeScore = clampScore(100 - Math.min(openDisputes * 25, 75) - (resolvedDisputes > 0 ? 0 : 0))
-    dimensions.push({
-      key: 'disputes', label: 'Dispute health', score: disputeScore,
-      explanation: openDisputes
+    const disputeScore = clampScore(100 - Math.min(openDisputes * 25, 75))
+    push('disputes', 'Dispute health', disputeScore,
+      openDisputes
         ? `${openDisputes} open dispute${openDisputes === 1 ? '' : 's'} under review.`
         : resolvedDisputes
           ? `${resolvedDisputes} dispute${resolvedDisputes === 1 ? '' : 's'} resolved; none open.`
           : 'No disputes recorded.',
-    })
+      { sampleSize: disputes.length })
+
+    // Freshness: full marks under ~3 years, decays to 0. Unknown revision
+    // date is pending — not assumed fresh or stale.
+    const freshnessScore = ageDays === null ? null : clampScore(Math.max(0, 100 - (ageDays / 1095) * 100))
+    push('freshness', 'Freshness', freshnessScore,
+      ageDays === null ? 'Revision date unavailable.' : ageDays === 0 ? 'Updated today.' : `Last revised ${ageDays} day${ageDays === 1 ? '' : 's'} ago.`)
 
     // Provenance & preservation: hash chain, verification, archive.
     const provenanceBits = []
@@ -151,54 +325,51 @@ export function createTransparencyService(db) {
     if (revision?.contentHash || article.contentHash) { provenanceScore += 40; provenanceBits.push('content hash recorded') }
     if (revision?.verificationStatus === 'verified' || article.verificationStatus === 'verified') { provenanceScore += 30; provenanceBits.push('chain-verified') }
     if (archive?.status === 'archived') { provenanceScore += 30; provenanceBits.push('archived') }
-    dimensions.push({
-      key: 'provenance', label: 'Provenance & preservation', score: provenanceScore,
-      explanation: provenanceBits.length ? provenanceBits.join(', ') + '.' : 'No hash, verification or archive record yet.',
-    })
+    push('provenance', 'Provenance & preservation', provenanceScore,
+      provenanceBits.length ? provenanceBits.join(', ') + '.' : 'No hash, verification or archive record yet.')
 
     // Archive availability: whether the current revision has a verified
     // snapshot record in the permanent archive.
     const archiveScore = archive?.status === 'archived' ? 100 : archive ? 40 : 0
-    dimensions.push({
-      key: 'archive', label: 'Archive availability', score: archiveScore,
-      explanation: archive?.status === 'archived'
+    push('archive', 'Archive availability', archiveScore,
+      archive?.status === 'archived'
         ? 'Current revision has an archived snapshot.'
         : archive
           ? `Archive record exists with status '${archive.status}'.`
-          : 'Current revision is not archived yet.',
-    })
+          : 'Current revision is not archived yet.')
 
     // Translation coverage: linked translations in either direction.
     const translationCount = translations.length + inbound.length
     const translationScore = clampScore(Math.min(translationCount, 3) * 34)
-    dimensions.push({
-      key: 'translations', label: 'Translation coverage', score: translationScore,
-      explanation: translationCount
+    push('translations', 'Translation coverage', translationScore,
+      translationCount
         ? `${translationCount} linked translation${translationCount === 1 ? '' : 's'}${language && language !== 'en' ? ` (article language: ${language})` : ''}.`
         : 'No translations linked yet.',
-    })
+      { sampleSize: translationCount })
 
     // Breadth: linked entities enrich the graph.
     const breadthScore = clampScore(Math.min(entities.length, 5) * 20)
-    dimensions.push({
-      key: 'breadth', label: 'Knowledge connections', score: breadthScore,
-      explanation: `${entities.length} linked entit${entities.length === 1 ? 'y' : 'ies'}.`,
-    })
+    push('breadth', 'Knowledge connections', breadthScore,
+      `${entities.length} linked entit${entities.length === 1 ? 'y' : 'ies'}.`,
+      { sampleSize: entities.length })
 
-    const weights = { sources: 0.2, claimSupport: 0.15, sourceHealth: 0.1, review: 0.15, disputes: 0.1, freshness: 0.05, provenance: 0.15, archive: 0.05, translations: 0.03, breadth: 0.02 }
+    // Weighted mean over scored dimensions only; pending dimensions are
+    // excluded and their weights renormalized across what remains.
     let totalWeight = 0
     let weighted = 0
     for (const dim of dimensions) {
-      const weight = weights[dim.key] ?? 0
-      weighted += dim.score * weight
-      totalWeight += weight
+      if (dim.score === null) continue
+      weighted += dim.score * dim.weight
+      totalWeight += dim.weight
     }
-    const score = clampScore(weighted / totalWeight)
+    const score = totalWeight > 0 ? clampScore(weighted / totalWeight) : 0
     const grade = score >= 85 ? 'A' : score >= 70 ? 'B' : score >= 55 ? 'C' : score >= 40 ? 'D' : 'F'
+    const pendingDimensions = dimensions.filter((dim) => dim.score === null).map((dim) => dim.key)
 
     // Confidence reflects how much evidence fed the index: few claims,
-    // reviews and checks means a low-sample estimate, not a verdict.
+    // reviews, checks and assessments means a low-sample estimate.
     const sampleSize = (claims.total || 0) + reviews.length + checks.length + (assessments.assessedSources || 0)
+      + reviewerIds.length + contributorsWithEvidence.length
     const confidenceLevel = sampleSize >= 20 ? 'high' : sampleSize >= 8 ? 'moderate' : 'limited'
     const calculatedAt = new Date().toISOString()
 
@@ -206,9 +377,11 @@ export function createTransparencyService(db) {
       articleSlug: article.slug,
       score,
       grade,
-      scoreVersion: 2,
+      scoreVersion: 3,
       confidenceLevel,
       sampleSize,
+      pendingDimensions,
+      insufficientEvidence: pendingDimensions.length > 0,
       calculatedAt,
       generatedAt: calculatedAt,
       scoreBreakdown: dimensions,
@@ -220,7 +393,12 @@ export function createTransparencyService(db) {
         disputedClaims: claims.disputed,
         assessedSources: assessments.assessedSources || 0,
         supportingAssessments: assessments.supporting || 0,
+        partialSupportAssessments: partialSupports,
         contradictingAssessments: assessments.contradicting || 0,
+        notRelevantAssessments: notRelevant,
+        qualityConcernAssessments: qualityConcerns,
+        reviewers: reviewerIds.length,
+        contributorsWithOutcomes: contributorsWithEvidence.length,
         references: referenceCount,
         checksRun: checks.length,
         checksOk,

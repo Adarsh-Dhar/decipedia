@@ -137,7 +137,9 @@ export async function assessmentStatsForArticle(db, articleId) {
      )
      select count(*)::int as "assessedSources",
             count(distinct claim_id)::int as "assessedClaims",
-            count(*) filter (where verdict in ('supports', 'partially_supports'))::int as supporting,
+            count(*) filter (where verdict = 'supports')::int as supports,
+            count(*) filter (where verdict = 'partially_supports')::int as "partialSupports",
+            count(*) filter (where verdict = 'supports' or verdict = 'partially_supports')::int as supporting,
             count(*) filter (where verdict = 'contradicts')::int as contradicting,
             count(*) filter (where verdict = 'not_relevant')::int as "notRelevant",
             count(*) filter (where verdict = 'quality_concern')::int as "qualityConcerns"

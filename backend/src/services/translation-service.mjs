@@ -16,7 +16,9 @@ import {
   getTranslationProposal,
   getTranslationProposalForUpdate,
   insertTranslationProposal,
+  insertTranslationProposalEvent,
   listPendingTranslationProposalsForReviewer,
+  listTranslationProposalEvents,
   listTranslationProposalsByProposer,
   listTranslationProposalsForSource,
   listTranslationProposalsForTarget,
@@ -57,6 +59,22 @@ function toTranslation(row, direction, { outdated = false, sourceCurrentRevision
     outdated,
     sourceCurrentRevisionId,
     createdBy: row.createdByUsername ? { username: row.createdByUsername, name: row.createdByName } : null,
+    createdAt: iso(row.createdAt),
+  }
+}
+
+function toProposalEvent(row) {
+  return {
+    id: row.id,
+    proposalId: row.proposalId,
+    fromStatus: row.fromStatus || null,
+    toStatus: row.toStatus,
+    action: row.action,
+    actor: row.actorUsername ? { username: row.actorUsername, name: row.actorName } : null,
+    reason: row.reason || null,
+    sourceRevisionId: row.sourceRevisionId || null,
+    targetArticleId: row.targetArticleId || null,
+    translatedContentHash: row.translatedContentHash || null,
     createdAt: iso(row.createdAt),
   }
 }
@@ -225,14 +243,28 @@ export function createTranslationService(db) {
       if (translatedContentHash && !/^[0-9a-f]{64}$/i.test(translatedContentHash)) {
         throw badRequest('translatedContentHash must be a sha256 hex digest.')
       }
-      const id = await insertTranslationProposal(db, {
-        sourceArticleId: article.id,
-        sourceRevisionId: article.revisionId || null,
-        targetArticleId,
-        targetLanguage,
-        translatedContentHash,
-        proposedById: contributor.id,
-        status: 'draft',
+      // Proposal row and its 'created' audit event commit together.
+      const id = await db.withTransaction(async (tx) => {
+        const proposalId = await insertTranslationProposal(tx, {
+          sourceArticleId: article.id,
+          sourceRevisionId: article.revisionId || null,
+          targetArticleId,
+          targetLanguage,
+          translatedContentHash,
+          proposedById: contributor.id,
+          status: 'draft',
+        })
+        await insertTranslationProposalEvent(tx, {
+          proposalId,
+          fromStatus: null,
+          toStatus: 'draft',
+          actorId: contributor.id,
+          action: 'created',
+          sourceRevisionId: article.revisionId || null,
+          targetArticleId,
+          translatedContentHash,
+        })
+        return proposalId
       })
       const proposal = await getTranslationProposal(db, id)
       return { proposal: toProposal(proposal) }
@@ -276,17 +308,34 @@ export function createTranslationService(db) {
         throw badRequest('A translatedContentHash of the target article\'s content is required before review.')
       }
       // Resubmission re-binds to the source article's current revision and
-      // records the new content hash in one update.
+      // records the new content hash in one update; the audit event commits
+      // in the same transaction so history can never diverge from state.
       const source = await getArticleBySlug(db, proposal.sourceSlug)
-      await db.query(
-        `update content.translation_proposals
-            set status = 'pending_review', decision_reason = null,
-                target_article_id = $2::uuid,
-                translated_content_hash = coalesce($3, translated_content_hash),
-                source_revision_id = $4::uuid, updated_at = now()
-          where id = $1::uuid`,
-        [proposal.id, targetArticleId, translatedContentHash, source?.revisionId || null],
-      )
+      await db.withTransaction(async (tx) => {
+        const locked = await getTranslationProposalForUpdate(tx, proposal.id)
+        if (!locked || !['draft', 'outdated', 'rejected'].includes(locked.status)) {
+          throw conflict(`This proposal cannot be submitted from status '${locked?.status}'.`)
+        }
+        await tx.query(
+          `update content.translation_proposals
+              set status = 'pending_review', decision_reason = null,
+                  target_article_id = $2::uuid,
+                  translated_content_hash = coalesce($3, translated_content_hash),
+                  source_revision_id = $4::uuid, updated_at = now()
+            where id = $1::uuid`,
+          [proposal.id, targetArticleId, translatedContentHash, source?.revisionId || null],
+        )
+        await insertTranslationProposalEvent(tx, {
+          proposalId: proposal.id,
+          fromStatus: locked.status,
+          toStatus: 'pending_review',
+          actorId: contributor.id,
+          action: locked.status === 'draft' ? 'submitted' : 'resubmitted',
+          sourceRevisionId: source?.revisionId || null,
+          targetArticleId,
+          translatedContentHash,
+        })
+      })
       const fresh = await getTranslationProposal(db, proposal.id)
       return { proposal: toProposal(fresh) }
     },
@@ -302,7 +351,23 @@ export function createTranslationService(db) {
       if (['approved', 'rejected', 'withdrawn'].includes(proposal.status)) {
         throw conflict(`This proposal cannot be withdrawn from status '${proposal.status}'.`)
       }
-      await updateTranslationProposal(db, proposal.id, { status: 'withdrawn', decisionReason: null })
+      await db.withTransaction(async (tx) => {
+        const locked = await getTranslationProposalForUpdate(tx, proposal.id)
+        if (!locked || ['approved', 'rejected', 'withdrawn'].includes(locked.status)) {
+          throw conflict(`This proposal cannot be withdrawn from status '${locked?.status}'.`)
+        }
+        await updateTranslationProposal(tx, proposal.id, { status: 'withdrawn', decisionReason: null })
+        await insertTranslationProposalEvent(tx, {
+          proposalId: proposal.id,
+          fromStatus: locked.status,
+          toStatus: 'withdrawn',
+          actorId: contributor.id,
+          action: 'withdrawn',
+          sourceRevisionId: locked.sourceRevisionId,
+          targetArticleId: locked.targetArticleId,
+          translatedContentHash: locked.translatedContentHash,
+        })
+      })
       const fresh = await getTranslationProposal(db, proposal.id)
       return { proposal: toProposal(fresh) }
     },
@@ -429,6 +494,17 @@ export function createTranslationService(db) {
           reviewedById: contributor.id,
           decisionReason: reason,
         })
+        await insertTranslationProposalEvent(tx, {
+          proposalId: proposal.id,
+          fromStatus: locked.status,
+          toStatus: decision,
+          actorId: contributor.id,
+          action: decision,
+          reason,
+          sourceRevisionId: locked.sourceRevisionId,
+          targetArticleId: locked.targetArticleId,
+          translatedContentHash: locked.translatedContentHash,
+        })
         // Approval records the relationship: link the target article as a
         // translation of the source, bound to the translated source revision,
         // and stamp the target's language when it was never set.
@@ -510,13 +586,22 @@ export function createTranslationService(db) {
         listTranslationProposalsForTarget(db, article.id),
       ])
       const seen = new Set()
-      const items = []
+      const rows = []
       for (const row of [...asSource, ...asTarget]) {
         if (seen.has(row.id)) continue
         seen.add(row.id)
-        items.push(toProposal(row))
+        rows.push(row)
       }
-      items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+      const events = await listTranslationProposalEvents(db, rows.map((row) => row.id))
+      const eventsByProposal = new Map()
+      for (const event of events) {
+        const list = eventsByProposal.get(event.proposalId) || []
+        list.push(toProposalEvent(event))
+        eventsByProposal.set(event.proposalId, list)
+      }
+      const items = rows
+        .map((row) => ({ ...toProposal(row), events: eventsByProposal.get(row.id) || [] }))
+        .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
       return { articleSlug: article.slug, items }
     },
   }

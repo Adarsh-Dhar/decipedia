@@ -138,6 +138,27 @@ export async function countRecentReviewsByContributor(db, contributorId, { hours
   return result.rows[0]?.count || 0
 }
 
+// Review history per reviewer across the whole platform — used by the
+// transparency index to weigh reviewer reliability by qualification status,
+// review volume and recorded outcomes rather than raw counts alone.
+export async function reviewStatsForContributors(db, contributorIds) {
+  if (!contributorIds.length) return []
+  const result = await db.query(
+    `select reviewer_contributor_id as "contributorId",
+            count(*)::int as "totalReviews",
+            count(*) filter (where verdict = 'approved')::int as approved,
+            count(*) filter (where verdict = 'changes_requested')::int as "changesRequested",
+            count(*) filter (where verdict = 'rejected')::int as rejected,
+            min(created_at) as "firstReviewAt",
+            max(created_at) as "lastReviewAt"
+       from content.article_reviews
+      where reviewer_contributor_id = any($1::uuid[])
+      group by reviewer_contributor_id`,
+    [contributorIds],
+  )
+  return result.rows
+}
+
 export async function insertReview(db, { requestId, reviewerContributorId, verdict, summary }) {
   const result = await db.query(
     `insert into content.article_reviews (request_id, reviewer_contributor_id, verdict, summary)

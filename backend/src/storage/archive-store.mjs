@@ -3,12 +3,18 @@
 // bytes match the recorded hash before marking a snapshot permanent.
 //
 // Stores:
-//   - LocalArchiveStore: filesystem, for development and the built-in
-//     primary when no object store is configured.
+//   - LocalArchiveStore: filesystem, for development and the optional local
+//     cache/baseline copy. It is never an independent replica — it shares
+//     the host's failure domain.
 //   - HttpArchiveStore: authenticated object storage (S3-compatible or any
-//     HTTP store that accepts PUT/GET). The bearer token is required for
-//     production; unauthenticated stores are only suitable for replicas in
-//     development because reads are still hash-verified.
+//     HTTP store that accepts PUT/GET). Every remote store declares a
+//     `provider` and a `failureDomain`; production requires an authenticated
+//     primary plus at least one remote replica in a distinct failure domain.
+//
+// A failure domain is an operator assertion about the underlying provider's
+// failure isolation (e.g. 'aws-us-east-1', 'backblaze', 'hetzner-fsn1'). It
+// is not proof of physical separation — the configuration must accurately
+// represent the providers it names.
 
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
@@ -20,10 +26,13 @@ export function sha256Hex(body) {
 }
 
 export class LocalArchiveStore {
-  constructor(rootDir, { name = 'local' } = {}) {
+  constructor(rootDir, { name = 'local', failureDomain = 'local-host' } = {}) {
     this.rootDir = rootDir
     this.name = name
     this.kind = 'local'
+    this.provider = 'local-filesystem'
+    this.failureDomain = failureDomain
+    this.authenticated = false
   }
 
   pathFor(hash) {
@@ -69,7 +78,7 @@ export class LocalArchiveStore {
 }
 
 export class HttpArchiveStore {
-  constructor({ name, baseUrl, token = null, keyPrefix = '', fetchImpl = fetch, timeoutMs = 30000 }) {
+  constructor({ name, baseUrl, token = null, keyPrefix = '', provider = null, failureDomain = null, fetchImpl = fetch, timeoutMs = 30000 }) {
     if (!baseUrl) throw new Error('HttpArchiveStore requires a baseUrl.')
     this.name = name || baseUrl
     this.baseUrl = String(baseUrl).trim().replace(/\/+$/, '')
@@ -78,6 +87,9 @@ export class HttpArchiveStore {
     this.fetchImpl = fetchImpl
     this.timeoutMs = timeoutMs
     this.kind = 'http'
+    this.provider = provider || this.baseUrl
+    this.failureDomain = failureDomain || this.provider
+    this.authenticated = Boolean(this.token)
   }
 
   urlFor(hash) {
@@ -142,18 +154,25 @@ export class HttpArchiveStore {
 // Build the configured store set from the environment:
 //   ARCHIVE_OBJECT_STORE_URL / ARCHIVE_OBJECT_STORE_TOKEN — authenticated
 //     primary object store (production contract).
-//   ARCHIVE_REPLICA_STORES — JSON array of { name, url, token? } independent
-//     replicas. ARCHIVE_MIRROR_URL remains as a comma-separated list of
-//     replica base URLs (token via ARCHIVE_MIRROR_TOKEN, single shared
-//     token, or per-entry `url|token`).
+//   ARCHIVE_OBJECT_STORE_PROVIDER — provider label for the primary
+//     (default: the store host). ARCHIVE_OBJECT_STORE_FAILURE_DOMAIN —
+//     declared failure domain (default: the provider).
+//   ARCHIVE_REPLICA_STORES — JSON array of { name, url, token?, provider?,
+//     failureDomain? } independent replicas. ARCHIVE_MIRROR_URL remains as a
+//     comma-separated list of replica base URLs (token via
+//     ARCHIVE_MIRROR_TOKEN, single shared token, or per-entry `url|token`;
+//     failure domain via ARCHIVE_MIRROR_FAILURE_DOMAIN, default the host).
 export function configuredStores({ rootDir, fetchImpl = fetch } = {}) {
   const stores = []
   const objectUrl = (process.env.ARCHIVE_OBJECT_STORE_URL || '').trim()
   if (objectUrl) {
+    const provider = (process.env.ARCHIVE_OBJECT_STORE_PROVIDER || '').trim() || objectUrl
     stores.push(new HttpArchiveStore({
       name: 'object-store',
       baseUrl: objectUrl,
       token: process.env.ARCHIVE_OBJECT_STORE_TOKEN || null,
+      provider,
+      failureDomain: (process.env.ARCHIVE_OBJECT_STORE_FAILURE_DOMAIN || '').trim() || provider,
       fetchImpl,
     }))
   }
@@ -172,15 +191,18 @@ export function configuredStores({ rootDir, fetchImpl = fetch } = {}) {
     .map((value) => value.trim())
     .filter(Boolean)
   const sharedToken = (process.env.ARCHIVE_MIRROR_TOKEN || '').trim() || null
+  const mirrorDomain = (process.env.ARCHIVE_MIRROR_FAILURE_DOMAIN || '').trim() || null
   for (const entry of mirrorUrls) {
     const [url, token] = entry.split('|').map((part) => part.trim())
-    replicas.push({ name: url, url, token: token || sharedToken || null })
+    replicas.push({ name: url, url, token: token || sharedToken || null, failureDomain: mirrorDomain || undefined })
   }
   for (const replica of replicas) {
     stores.push(new HttpArchiveStore({
       name: replica.name || replica.url,
       baseUrl: replica.url,
       token: replica.token || null,
+      provider: replica.provider || undefined,
+      failureDomain: replica.failureDomain || undefined,
       fetchImpl,
     }))
   }

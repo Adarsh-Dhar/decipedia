@@ -100,6 +100,29 @@ export async function getReputationEventScore(db, contributorId) {
   return result.rows[0] || { score: 0, events: 0 }
 }
 
+// Validated contribution outcomes per contributor: counts of reputation
+// events that remain valid versus invalidated, plus the subset that
+// represents reviewed, validated work (accepted corrections, verified
+// contributions, accepted proposals, peer-reviewed improvements).
+export async function outcomeStatsForContributors(db, contributorIds) {
+  if (!contributorIds.length) return []
+  const result = await db.query(
+    `select contributor_id as "contributorId",
+            count(*) filter (where invalidated_at is null)::int as "validEvents",
+            count(*) filter (where invalidated_at is not null)::int as "invalidatedEvents",
+            count(*) filter (
+              where invalidated_at is null
+                and event_type in ('accepted_correction', 'verified_contribution', 'accepted_proposal', 'peer_reviewed_improvement')
+            )::int as "validatedOutcomes",
+            coalesce(sum(points) filter (where invalidated_at is null), 0)::int as points
+       from content.contributor_reputation_events
+      where contributor_id = any($1::uuid[])
+      group by contributor_id`,
+    [contributorIds],
+  )
+  return result.rows
+}
+
 export async function getReputationBreakdown(db, contributorId) {
   const [byType, byTopic, score] = await Promise.all([
     db.query(

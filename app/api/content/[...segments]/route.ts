@@ -205,6 +205,8 @@ export async function GET(request: NextRequest, context: { params: Promise<{ seg
       result = { contributor: await auth.me.profile(signal) }
     } else if (segments[0] === 'me' && segments[1] === 'drafts' && segments.length === 2) {
       result = await auth.me.drafts(signal)
+    } else if (segments[0] === 'me' && segments[1] === 'ai-proposals' && segments.length === 2) {
+      result = await auth.me.myAiProposals({ articleSlug: query.article, limit: query.limit, signal })
     } else if (segments[0] === 'me' && segments[1] === 'bookmarks' && segments.length === 2) {
       result = await auth.me.bookmarks(signal)
     } else if (segments[0] === 'me' && segments[1] === 'bookmarks' && segments[2] === 'export' && segments.length === 3) {
@@ -560,6 +562,19 @@ const qualificationRevokeAllSchema = z.object({
 const digestSendSchema = z.object({ send: z.boolean().optional() }).strict()
 const draftCitationSchema = z.object({
   text: z.string().max(200_000),
+}).strict()
+const aiProposalRequestSchema = z.object({
+  kind: z.string().trim().min(1).max(30).optional(),
+  type: z.string().trim().min(1).max(30).optional(),
+  question: z.string().trim().max(500).optional(),
+  q: z.string().trim().max(500).optional(),
+  targetLanguage: z.string().trim().max(20).optional(),
+  text: z.string().max(200_000).optional(),
+  selection: z.string().max(200_000).optional(),
+}).passthrough()
+const aiProposalDecisionSchema = z.object({
+  decision: z.enum(['accept', 'reject', 'withdraw', 'apply']),
+  reason: z.string().trim().max(2000).optional(),
 }).strict()
 
 export async function PATCH(request: NextRequest, context: { params: Promise<{ segments: string[] }> }) {
@@ -957,6 +972,24 @@ export async function POST(request: NextRequest, context: { params: Promise<{ se
       const parsed = draftCitationSchema.safeParse(await requestJson(request))
       if (!parsed.success) return apiError(new ApiClientError('The citation request is invalid.', 400))
       const result = await auth.me.draftCitationSuggestions(segments[2], parsed.data.text, request.signal)
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'drafts' && segments[3] === 'ai' && segments.length === 5) {
+      const parsed = aiProposalRequestSchema.safeParse(await requestJson(request).catch(() => ({})))
+      if (!parsed.success) return apiError(new ApiClientError('The AI proposal request is invalid.', 400))
+      const result = await auth.me.draftAiProposal(segments[2], { kind: segments[4], ...parsed.data }, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'articles' && segments[3] === 'ai' && segments.length === 5) {
+      const parsed = aiProposalRequestSchema.safeParse(await requestJson(request).catch(() => ({})))
+      if (!parsed.success) return apiError(new ApiClientError('The AI proposal request is invalid.', 400))
+      const result = await auth.me.articleAiProposal(segments[2], { kind: segments[4], ...parsed.data }, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'ai-proposals' && segments[3] === 'decision' && segments.length === 4) {
+      const parsed = aiProposalDecisionSchema.safeParse(await requestJson(request))
+      if (!parsed.success) return apiError(new ApiClientError('The AI proposal decision is invalid.', 400))
+      const result = await auth.me.decideAiProposal(segments[2], parsed.data, request.signal)
       return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
     }
     if (segments[0] !== 'me' || segments[1] !== 'notifications' || segments[2] !== 'read-all' || segments.length !== 3) return apiError(new ApiClientError('The requested content resource does not exist.', 404))

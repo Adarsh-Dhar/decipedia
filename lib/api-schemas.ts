@@ -1054,8 +1054,11 @@ export const claimAssessmentResponseSchema = z.object({
 export type ApiClaimAssessment = z.infer<typeof claimAssessmentResponseSchema>
 
 export const transparencyDimensionSchema = z.object({
-  key: z.string(), label: z.string(), score: z.number(),
+  key: z.string(), label: z.string(), score: z.number().nullable(),
+  weight: z.number().optional(),
   explanation: z.string(), pending: z.boolean().optional(),
+  sampleSize: z.number().int().optional(),
+  estimated: z.boolean().optional(),
 }).strict()
 
 export const articleTransparencySchema = z.object({
@@ -1065,6 +1068,8 @@ export const articleTransparencySchema = z.object({
   scoreVersion: z.number().int().optional(),
   confidenceLevel: z.string().optional(),
   sampleSize: z.number().int().optional(),
+  pendingDimensions: z.array(z.string()).optional(),
+  insufficientEvidence: z.boolean().optional(),
   calculatedAt: z.string().optional(),
   scoreBreakdown: z.array(transparencyDimensionSchema).optional(),
   generatedAt: z.string(),
@@ -1086,6 +1091,9 @@ export const archiveReplicaSchema = z.object({
   name: z.string().nullable().optional(),
   uri: z.string().nullable().optional(),
   kind: z.string().nullable().optional(),
+  provider: z.string().nullable().optional(),
+  failureDomain: z.string().nullable().optional(),
+  authenticated: z.boolean().nullable().optional(),
   independent: z.boolean().nullable().optional(),
   ok: z.boolean().nullable().optional(),
   verified: z.boolean().nullable().optional(),
@@ -1115,10 +1123,30 @@ export const articleArchiveResponseSchema = z.object({
 export type ApiArchiveRecord = z.infer<typeof archiveRecordSchema>
 export type ApiArticleArchive = z.infer<typeof articleArchiveResponseSchema>
 
+const archiveStoreConfigSchema = z.object({
+  name: z.string(),
+  kind: z.string(),
+  provider: z.string().nullable(),
+  failureDomain: z.string().nullable(),
+  authenticated: z.boolean().nullable(),
+  independent: z.boolean(),
+}).strict()
+
 export const archiveStatusSchema = z.object({
   total: z.number().int(), archived: z.number().int(), failed: z.number().int(),
   bytes: z.number(), lastArchivedAt: z.string().nullable(),
-  storage: z.string(), mirrorConfigured: z.boolean(),
+  storage: z.string(),
+  durable: z.boolean().optional(),
+  problems: z.array(z.string()).optional(),
+  storageConfig: z.object({
+    production: z.boolean(),
+    durable: z.boolean(),
+    problems: z.array(z.string()),
+    strictReplicaPolicy: z.boolean(),
+    primary: archiveStoreConfigSchema,
+    localBaseline: archiveStoreConfigSchema.nullable(),
+    replicas: z.array(archiveStoreConfigSchema),
+  }).strict().optional(),
   replicas: z.number().int().optional(),
   localBaseline: z.boolean().optional(),
   replicaPolicy: z.string().optional(),
@@ -1178,6 +1206,21 @@ export const articleTranslationsResponseSchema = z.object({
 }).strict()
 export type ApiArticleTranslations = z.infer<typeof articleTranslationsResponseSchema>
 
+export const translationProposalEventSchema = z.object({
+  id: z.string(),
+  proposalId: z.string(),
+  fromStatus: z.string().nullable().optional(),
+  toStatus: z.string(),
+  action: z.string(),
+  actor: contributorRefSchema.optional(),
+  reason: z.string().nullable().optional(),
+  sourceRevisionId: z.string().nullable().optional(),
+  targetArticleId: z.string().nullable().optional(),
+  translatedContentHash: z.string().nullable().optional(),
+  createdAt: z.string().nullable().optional(),
+}).strict()
+export type ApiTranslationProposalEvent = z.infer<typeof translationProposalEventSchema>
+
 export const translationProposalSchema = z.object({
   id: z.string(),
   sourceArticleId: z.string(),
@@ -1198,6 +1241,7 @@ export const translationProposalSchema = z.object({
   createdAt: z.string().nullable().optional(),
   updatedAt: z.string().nullable().optional(),
   reviewedAt: z.string().nullable().optional(),
+  events: z.array(translationProposalEventSchema).optional(),
 }).strict()
 export type ApiTranslationProposal = z.infer<typeof translationProposalSchema>
 
@@ -1353,6 +1397,11 @@ export const aiProposalResponseSchema = z.object({
     enabled: z.boolean(), provider: z.string().nullable(), model: z.string().nullable(),
     baseUrl: z.string().optional(),
   }).strict().optional(),
+  // Present when a draft proposal was explicitly applied to its draft.
+  applied: z.boolean().optional(),
+  draftId: z.string().nullable().optional(),
+  content: z.string().optional(),
+  draft: z.unknown().optional(),
 }).strict()
 
 export const followedArticleSchema = z.object({

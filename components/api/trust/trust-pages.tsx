@@ -8,11 +8,11 @@ import { ArrowRight, BookOpen, ShieldCheck } from 'lucide-react'
 import { SaveOfflineButton } from '@/components/offline/SaveOfflineButton'
 import {
   aiApi,
+  aiProposalApi,
   archiveApi,
   claimApi,
   entityAdminApi,
   entityApi,
-  recordArticleEngagement,
   recordArticleView,
   translationApi,
   trustApi,
@@ -26,6 +26,7 @@ import {
   type ApiKnowledgeGaps,
   type ApiPlatformTransparency,
   type ApiQualifications,
+  type ApiAiProposal,
 } from '@/lib/expansion-data'
 import { getCurrentUser } from '@/lib/account'
 import { getSavedBookmarks, saveUserDraft, toggleSavedArticle, updateSavedBookmark, type SavedBookmark } from '@/lib/account-data'
@@ -117,15 +118,15 @@ export function ArticleTransparencyPage({ slug }: { slug: string }) {
       Score version {data.scoreVersion ?? 1}
       {data.confidenceLevel ? ` · ${data.confidenceLevel} confidence` : ''}
       {data.sampleSize !== undefined ? ` · based on ${data.sampleSize} signal${data.sampleSize === 1 ? '' : 's'}` : ''}
-      {data.confidenceLevel === 'limited' ? ' — limited evidence, interpret cautiously.' : ''}
+      {data.insufficientEvidence ? ' — some dimensions lack evidence and are excluded from the score.' : ''}
     </p>
     <div className="review-summary" role="status">
-      {data.dimensions.map((dimension) => <span key={dimension.key}><b>{dimension.score}</b> {dimension.label}{dimension.pending ? ' (pending)' : ''}</span>)}
+      {data.dimensions.map((dimension) => <span key={dimension.key}><b>{dimension.score ?? '—'}</b> {dimension.label}{dimension.pending ? ' (insufficient evidence)' : ''}</span>)}
     </div>
     <section className="sources-panel" aria-label="Transparency dimensions">
       <h2>How this score is computed</h2>
       <ul className="relation-list">{data.dimensions.map((dimension) => <li key={dimension.key} className="relation-item">
-        <span className="row-main"><b>{dimension.label} — {dimension.score}/100</b><span>{dimension.explanation}</span></span>
+        <span className="row-main"><b>{dimension.label}{dimension.score === null ? ' — insufficient evidence' : ` — ${dimension.score}/100`}</b><span>{dimension.explanation}{dimension.sampleSize !== undefined ? ` (n=${dimension.sampleSize})` : ''}{dimension.estimated ? ' Estimated from reference density.' : ''}</span></span>
       </li>)}</ul>
       <h3>Underlying signals</h3>
       <dl className="article-facts">{Object.entries(data.signals).map(([key, value]) => <div key={key}><dt>{key.replaceAll(/([A-Z])/g, ' $1').toLowerCase()}</dt><dd>{String(value)}</dd></div>)}</dl>
@@ -615,6 +616,15 @@ export function ArticleTranslationsPage({ slug }: { slug: string }) {
             <span className="row-topic">{item.status}{item.outdated ? ' · outdated' : ''}{item.sourceRevisionNumber ? ` · source rev ${item.sourceRevisionNumber}` : ''}{item.translatedContentHash ? ` · hash ${item.translatedContentHash.slice(0, 12)}…` : ''}</span>
           </span>
           {item.decisionReason && <p className="article-deck">Decision: {item.decisionReason}</p>}
+          {item.events && item.events.length > 0 &&
+            <ul className="relation-list" aria-label="Proposal history">{item.events.map((event) => <li key={event.id} className="relation-item">
+              <span className="row-main"><b>{event.action}</b><span>
+                {event.fromStatus ? `${event.fromStatus} → ` : ''}{event.toStatus}
+                {event.actor ? ` · by ${event.actor.name}` : ''}
+                {event.reason ? ` — ${event.reason}` : ''}
+              </span></span>
+              <span className="row-topic">{dateLabel(event.createdAt)}</span>
+            </li>)}</ul>}
           {currentUser.data && isProposer && ['draft', 'outdated', 'rejected'].includes(item.status) &&
             <label className="select-wrap filter-field"><span className="sr-only">Translated article slug</span><input value={targetDrafts[item.id] ?? item.targetSlug ?? ''} onChange={(event) => setTargetDrafts((current) => ({ ...current, [item.id]: event.target.value }))} placeholder="Translated article slug" maxLength={160}/></label>}
           <span style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -994,7 +1004,6 @@ export function ArticleReadingPage({ slug }: { slug: string }) {
         ensuredRef.current = true
         if (!bookmark) {
           await toggleSavedArticle(slug, false)
-          void recordArticleEngagement(slug, 'save')
         }
       }
       const read = value >= 95
@@ -1002,7 +1011,6 @@ export function ArticleReadingPage({ slug }: { slug: string }) {
       await updateSavedBookmark(slug, read && !wasRead ? { progress: value, read: true } : { progress: value })
       if (read && !wasRead) {
         markedReadRef.current = true
-        void recordArticleEngagement(slug, 'completion')
       }
       await bookmarks.mutate()
     } catch {
@@ -1125,7 +1133,6 @@ export function ArticleFollowButton({ slug }: { slug: string }) {
     setBusy(true); setError('')
     try {
       await watchApi.followArticle(slug, !following)
-      if (!following) void recordArticleEngagement(slug, 'follow')
       await follows.mutate()
     }
     catch (err) { setError(err instanceof Error ? err.message : 'The follow could not be updated.') }
@@ -1141,10 +1148,83 @@ export function ArticleFollowButton({ slug }: { slug: string }) {
 
 // --- AI assists ---------------------------------------------------------------
 
+// Proposal kinds an authenticated contributor can request against the
+// published revision. Output is always a stored, reviewable proposal.
+const ARTICLE_PROPOSAL_KINDS: Array<{ kind: string; label: string; needsInput?: 'language' | 'question' }> = [
+  { kind: 'summary', label: 'Summary & takeaways' },
+  { kind: 'quality', label: 'Editorial quality' },
+  { kind: 'claims', label: 'Claim candidates' },
+  { kind: 'citations', label: 'Citation suggestions' },
+  { kind: 'translate', label: 'Translate', needsInput: 'language' },
+  { kind: 'qa', label: 'Ask a question', needsInput: 'question' },
+]
+
+function proposalOutputView(proposal: ApiAiProposal) {
+  const output = (proposal.output || {}) as Record<string, unknown>
+  const list = (value: unknown) => (Array.isArray(value) ? value : [])
+  const str = (value: unknown) => (typeof value === 'string' ? value : '')
+  if (str(output.answer)) {
+    return <div>
+      <p>{str(output.answer)}</p>
+      {list(output.passages).length > 0 && <ul className="relation-list">{list(output.passages).map((passage, index) => {
+        const p = passage as Record<string, unknown>
+        return <li key={index} className="relation-item"><span className="row-main"><span>{str(p.text)}</span><span>{str(p.heading) || 'Article'}</span></span></li>
+      })}</ul>}
+      <p className="article-deck">Grounded answer — review the cited passages before relying on it.</p>
+    </div>
+  }
+  if (str(output.translation)) {
+    return <div>
+      <pre className="ai-assist-preview-text">{str(output.translation).slice(0, 8000)}</pre>
+      {list(output.notes).map((note, index) => <p key={index} className="article-deck">{str(note)}</p>)}
+    </div>
+  }
+  if (str(output.summary)) {
+    return <div>
+      <p>{str(output.summary)}</p>
+      {list(output.takeaways).length > 0 && <ul className="relation-list">{list(output.takeaways).map((item, index) => <li key={index} className="relation-item"><span className="row-main"><span>{str(item)}</span></span></li>)}</ul>}
+    </div>
+  }
+  if (typeof output.score === 'number' || list(output.issues).length > 0) {
+    return <div>
+      {typeof output.score === 'number' && <p className="article-deck">Score: <b>{output.score}</b></p>}
+      {list(output.issues).map((issue, index) => {
+        const i = issue as Record<string, unknown>
+        return <p key={index} className="article-deck">[{str(i.severity) || 'info'}] {str(i.message) || str(issue)}</p>
+      })}
+      {list(output.suggestions).map((suggestion, index) => <p key={`s${index}`} className="article-deck">{str(suggestion)}</p>)}
+    </div>
+  }
+  if (list(output.claims).length > 0) {
+    return <ul className="relation-list">{list(output.claims).map((claim, index) => {
+      const c = claim as Record<string, unknown>
+      return <li key={index} className="relation-item"><span className="row-main"><span>{str(c.text) || str(c.claimText)}</span><span>{c.needsSource ? 'Needs a source — never auto-verified' : ''}</span></span></li>
+    })}</ul>
+  }
+  if (list(output.suggestedSources).length > 0) {
+    return <ul className="relation-list">{list(output.suggestedSources).map((source, index) => {
+      const s = source as Record<string, unknown>
+      const url = str(s.url)
+      return <li key={index} className="relation-item">
+        <span className="row-main"><b>{url ? <a href={url} rel="noreferrer">{str(s.title) || url}</a> : str(s.title) || 'Source'}</b><span>{[str(s.publisher), s.verified === true ? 'URL verified' : s.verified === false ? 'URL unverified' : ''].filter(Boolean).join(' · ')}</span></span>
+      </li>
+    })}</ul>
+  }
+  return <details><summary>Full structured output</summary><pre>{JSON.stringify(proposal.output || {}, null, 2).slice(0, 8000)}</pre></details>
+}
+
 export function ArticleAiPanel({ slug }: { slug: string }) {
-  const [tab, setTab] = useState<'summary' | 'quality' | 'duplicates' | 'claims' | 'assistant' | 'citations'>('summary')
+  const [tab, setTab] = useState<'summary' | 'quality' | 'duplicates' | 'claims' | 'assistant' | 'citations' | 'proposals'>('summary')
   const [question, setQuestion] = useState('')
   const [asked, setAsked] = useState('')
+  const wallet = useWalletSession()
+  const currentUser = useSWR(wallet.authenticated ? ['api-mode-current-user', wallet.address] : null, getCurrentUser)
+  const proposals = useSWR(currentUser.data && tab === 'proposals' ? `/api/content/me/ai-proposals?article=${encodeURIComponent(slug)}` : null, fetchJson<{ items: ApiAiProposal[] }>)
+  const [proposalInput, setProposalInput] = useState('')
+  const [proposalBusy, setProposalBusy] = useState('')
+  const [proposalNotice, setProposalNotice] = useState('')
+  const [proposalError, setProposalError] = useState('')
+  const [openProposalId, setOpenProposalId] = useState<string | null>(null)
   const summary = useSWR(tab === 'summary' ? `/api/content/articles/${encodeURIComponent(slug)}/ai/summary` : null, fetchJson<import('@/lib/expansion-data').ApiAiSummary>)
   const quality = useSWR(tab === 'quality' ? `/api/content/articles/${encodeURIComponent(slug)}/ai/quality` : null, fetchJson<import('@/lib/expansion-data').ApiAiQuality>)
   const duplicates = useSWR(tab === 'duplicates' ? `/api/content/articles/${encodeURIComponent(slug)}/ai/duplicates` : null, fetchJson<import('@/lib/expansion-data').ApiAiDuplicates>)
@@ -1155,13 +1235,59 @@ export function ArticleAiPanel({ slug }: { slug: string }) {
   const tabs: Array<{ key: typeof tab; label: string }> = [
     { key: 'summary', label: 'Summary' }, { key: 'quality', label: 'Quality' }, { key: 'duplicates', label: 'Duplicates' },
     { key: 'claims', label: 'Claim detection' }, { key: 'assistant', label: 'Assistant' }, { key: 'citations', label: 'Citations' },
+    { key: 'proposals', label: 'AI proposals' },
   ]
+
+  const runProposal = async (kind: string, needsInput?: 'language' | 'question') => {
+    const extra: Record<string, string> = {}
+    if (needsInput === 'language') {
+      const lang = proposalInput.trim().toLowerCase()
+      if (!/^[a-z]{2,3}(-[a-z0-9]{2,8})?$/.test(lang)) { setProposalError('Enter a language tag such as "es" or "pt-BR".'); return }
+      extra.targetLanguage = lang
+    }
+    if (needsInput === 'question') {
+      const q = proposalInput.trim()
+      if (q.length < 3) { setProposalError('Enter a question of at least 3 characters.'); return }
+      extra.question = q
+    }
+    setProposalBusy(kind); setProposalNotice(''); setProposalError('')
+    try {
+      const body = await aiProposalApi.createArticleProposal(slug, { kind, ...extra })
+      const mode = typeof body.proposal.output?.mode === 'string' ? ` · ${body.proposal.output.mode}` : ''
+      setProposalNotice(`Proposal created (${body.proposal.status}${mode}). Review it below — it is never applied automatically.`)
+      setProposalInput('')
+      await proposals.mutate()
+    } catch (err) {
+      setProposalError(err instanceof Error ? err.message : 'The AI proposal could not be created.')
+    } finally {
+      setProposalBusy('')
+    }
+  }
+
+  const decideProposal = async (proposal: ApiAiProposal, decision: 'accept' | 'reject' | 'withdraw') => {
+    let reason: string | undefined
+    if (decision === 'reject') {
+      const value = window.prompt('Reason for rejecting this proposal (required):')
+      if (!value) return
+      reason = value
+    }
+    setProposalBusy(proposal.id); setProposalNotice(''); setProposalError('')
+    try {
+      await aiProposalApi.decide(proposal.id, { decision, reason })
+      setProposalNotice(`Proposal ${decision === 'accept' ? 'accepted' : decision === 'reject' ? 'rejected' : 'withdrawn'}.`)
+      await proposals.mutate()
+    } catch (err) {
+      setProposalError(err instanceof Error ? err.message : 'The decision could not be recorded.')
+    } finally {
+      setProposalBusy('')
+    }
+  }
   const loading = (tab === 'summary' && summary.isLoading) || (tab === 'quality' && quality.isLoading) || (tab === 'duplicates' && duplicates.isLoading) || (tab === 'claims' && claimsDetect.isLoading) || (tab === 'citations' && citations.isLoading) || (tab === 'assistant' && assistant.isLoading)
   const error = (tab === 'summary' ? summary.error : tab === 'quality' ? quality.error : tab === 'duplicates' ? duplicates.error : tab === 'claims' ? claimsDetect.error : tab === 'citations' ? citations.error : assistant.error) as Error | undefined
 
   return <section className="sources-panel" aria-label="AI assistance">
     <h2>AI assistance</h2>
-    <p className="article-deck">Deterministic, inspectable assists — extractive summaries, rule-based checks and lexical matching. Nothing here is generated prose; always verify against the sources.</p>
+    <p className="article-deck">Deterministic, inspectable assists — extractive summaries, rule-based checks and lexical matching. The AI proposals tab stores reviewable model output for signed-in contributors. Always verify against the sources.</p>
     <nav className="history-header" aria-label="AI tools">{tabs.map((item) => <button key={item.key} className={tab === item.key ? 'button button-dark' : 'button button-outline'} onClick={() => setTab(item.key)}>{item.label}</button>)}</nav>
     {loading && <p className="page-loading" role="status">Analyzing…</p>}
     {error && <p className="api-mode-notice" role="alert">{error.message}</p>}
@@ -1223,6 +1349,68 @@ export function ArticleAiPanel({ slug }: { slug: string }) {
       </>}
       {citations.data.uncitedSentences.length === 0 && citations.data.suggestedSources.length === 0 && <p className="article-deck">No citation gaps detected.</p>}
       <p className="article-deck">{citations.data.disclaimer}</p>
+    </div>}
+    {tab === 'proposals' && <div>
+      {!currentUser.data && !currentUser.isLoading && <SignInPrompt onSignIn={signIn} />}
+      {currentUser.data && <>
+        <p className="article-deck">Generate a reviewable AI proposal against the current published revision. When a model provider is configured the output is model-generated; otherwise a deterministic baseline is stored. Proposals are pinned to the exact revision and never modify the article — suggested claims are never auto-verified.</p>
+        <div className="ai-assist-actions" role="group" aria-label="AI proposal actions">
+          {ARTICLE_PROPOSAL_KINDS.map(({ kind, label, needsInput }) => (
+            <span key={kind} className="ai-assist-action">
+              {needsInput && (
+                <input
+                  type="text"
+                  value={proposalInput}
+                  onChange={(event) => setProposalInput(event.target.value)}
+                  placeholder={needsInput === 'language' ? 'Language (e.g. es)' : 'Question about this article'}
+                  aria-label={needsInput === 'language' ? 'Target language' : 'Question'}
+                  className="ai-assist-language"
+                  maxLength={needsInput === 'language' ? 20 : 500}
+                />
+              )}
+              <button
+                type="button"
+                className="button button-outline"
+                disabled={proposalBusy !== '' || (!!needsInput && !proposalInput.trim())}
+                onClick={() => void runProposal(kind, needsInput)}
+              >
+                {proposalBusy === kind ? 'Working…' : label}
+              </button>
+            </span>
+          ))}
+        </div>
+        <Notice error={proposalError} notice={proposalNotice} />
+        {proposals.isLoading && <p className="page-loading" role="status">Loading proposals…</p>}
+        {proposals.data && proposals.data.items.length === 0 && <p className="article-deck">No AI proposals yet — generate one above.</p>}
+        {proposals.data && proposals.data.items.length > 0 && <ul className="ai-assist-proposals">
+          {proposals.data.items.slice(0, 20).map((proposal) => (
+            <li key={proposal.id} className="ai-assist-proposal">
+              <button
+                type="button"
+                className="ai-assist-proposal-toggle"
+                aria-expanded={openProposalId === proposal.id}
+                onClick={() => setOpenProposalId(openProposalId === proposal.id ? null : proposal.id)}
+              >
+                <strong>{proposal.proposalType}</strong>
+                <span className={`ai-assist-status ai-assist-status-${proposal.status}`}>{proposal.status}</span>
+                <span className="ai-assist-summary">
+                  {proposal.model ? `model ${proposal.model}` : 'heuristic'} · {dateLabel(proposal.createdAt)}
+                </span>
+              </button>
+              {openProposalId === proposal.id && <div className="ai-assist-proposal-detail">
+                {proposalOutputView(proposal)}
+                {proposal.decisionReason && <p>Reason: {proposal.decisionReason}</p>}
+                {proposal.status === 'proposed' && <div className="ai-assist-decisions">
+                  <button type="button" className="button button-dark" disabled={proposalBusy !== ''} onClick={() => void decideProposal(proposal, 'accept')}>{proposalBusy === proposal.id ? 'Working…' : 'Accept'}</button>
+                  <button type="button" className="button button-outline" disabled={proposalBusy !== ''} onClick={() => void decideProposal(proposal, 'reject')}>Reject</button>
+                  <button type="button" className="button button-outline" disabled={proposalBusy !== ''} onClick={() => void decideProposal(proposal, 'withdraw')}>Withdraw</button>
+                </div>}
+              </div>}
+            </li>
+          ))}
+        </ul>}
+        {proposals.error && <p className="api-mode-notice" role="alert">{proposals.error.message}</p>}
+      </>}
     </div>}
   </section>
 }

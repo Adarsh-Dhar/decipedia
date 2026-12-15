@@ -6,7 +6,6 @@ import { Bookmark } from 'lucide-react'
 import { useWalletSession } from '@/lib/wallet-session'
 import { getCurrentUser } from '@/lib/account'
 import { getSavedArticleSlugs, toggleSavedArticle } from '@/lib/account-data'
-import { recordArticleEngagement } from '@/lib/expansion-data'
 
 // Bookmark toggle for API-mode article lists. Shares the same SWR keys as the
 // article reader so saved state stays in sync across the app.
@@ -26,7 +25,6 @@ export function SaveArticleButton({ slug, className = '' }: { slug: string; clas
     setPending(true)
     try {
       await toggleSavedArticle(slug, saved)
-      if (!saved) void recordArticleEngagement(slug, 'save')
       await savedSlugs.mutate((items = []) => saved ? items.filter((item) => item !== slug) : [...items, slug], { revalidate: false })
     } catch {
       notify('Your reading list could not be updated. Please try again.')

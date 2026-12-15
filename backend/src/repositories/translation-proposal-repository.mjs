@@ -107,21 +107,83 @@ export async function updateTranslationProposal(db, id, { status, reviewedById =
   return result.rows[0] || null
 }
 
-// Flag proposals whose recorded source revision no longer matches the
-// source article's current revision.
-export async function markOutdatedTranslationProposals(db, sourceArticleId) {
+// Append-only lifecycle events. Inserted in the same transaction as the
+// proposal update they describe; the table trigger rejects mutation.
+export async function insertTranslationProposalEvent(db, event) {
   const result = await db.query(
-    `update content.translation_proposals p
-        set status = 'outdated', updated_at = now()
-       from content.articles a
-      where p.source_article_id = a.id
-        and p.source_article_id = $1::uuid
-        and p.status in ('approved', 'pending_review')
-        and p.source_revision_id is not null
-        and a.current_revision_id is not null
-        and p.source_revision_id <> a.current_revision_id
-      returning p.id`,
-    [sourceArticleId],
+    `insert into content.translation_proposal_events
+       (proposal_id, from_status, to_status, actor_id, action, reason,
+        source_revision_id, target_article_id, translated_content_hash)
+     values ($1::uuid, $2, $3, $4::uuid, $5, $6, $7::uuid, $8::uuid, $9)
+     returning id`,
+    [event.proposalId, event.fromStatus || null, event.toStatus, event.actorId || null,
+     event.action, event.reason || null, event.sourceRevisionId || null,
+     event.targetArticleId || null, event.translatedContentHash || null],
   )
-  return result.rows.length
+  return result.rows[0]?.id || null
+}
+
+const EVENT_SELECT = `
+  select e.id, e.proposal_id as "proposalId",
+         e.from_status as "fromStatus", e.to_status as "toStatus",
+         e.action, e.reason,
+         e.source_revision_id as "sourceRevisionId",
+         e.target_article_id as "targetArticleId",
+         e.translated_content_hash as "translatedContentHash",
+         e.created_at as "createdAt",
+         c.username as "actorUsername", c.name as "actorName"
+    from content.translation_proposal_events e
+    left join content.contributors c on c.id = e.actor_id
+`
+
+export async function listTranslationProposalEvents(db, proposalIds) {
+  if (!proposalIds.length) return []
+  const result = await db.query(
+    `${EVENT_SELECT} where e.proposal_id = any($1::uuid[])
+     order by e.created_at asc, e.id asc`,
+    [proposalIds],
+  )
+  return result.rows
+}
+
+// Flag proposals whose recorded source revision no longer matches the
+// source article's current revision. Each transition is recorded as an
+// 'outdated' audit event inside the same transaction as the status update.
+export async function markOutdatedTranslationProposals(db, sourceArticleId) {
+  const run = async (q) => {
+    const candidates = await q.query(
+      `select p.id, p.status as "fromStatus", p.source_revision_id as "sourceRevisionId",
+              p.target_article_id as "targetArticleId",
+              p.translated_content_hash as "translatedContentHash"
+         from content.translation_proposals p
+         join content.articles a on a.id = p.source_article_id
+        where p.source_article_id = $1::uuid
+          and p.status in ('approved', 'pending_review')
+          and p.source_revision_id is not null
+          and a.current_revision_id is not null
+          and p.source_revision_id <> a.current_revision_id
+        for update of p`,
+      [sourceArticleId],
+    )
+    for (const row of candidates.rows) {
+      await q.query(
+        `update content.translation_proposals
+            set status = 'outdated', updated_at = now()
+          where id = $1::uuid and status = $2`,
+        [row.id, row.fromStatus],
+      )
+      await insertTranslationProposalEvent(q, {
+        proposalId: row.id,
+        fromStatus: row.fromStatus,
+        toStatus: 'outdated',
+        action: 'outdated',
+        sourceRevisionId: row.sourceRevisionId,
+        targetArticleId: row.targetArticleId,
+        translatedContentHash: row.translatedContentHash,
+      })
+    }
+    return candidates.rows.length
+  }
+  if (typeof db.withTransaction === 'function') return db.withTransaction(run)
+  return run(db)
 }

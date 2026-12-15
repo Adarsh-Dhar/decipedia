@@ -13,10 +13,13 @@ import { getContributorByOwnerAddress } from '../repositories/contributor-reposi
 import {
   getAiProposal,
   insertAiProposal,
+  listAiProposalsForArticle,
   listAiProposalsForOwner,
   updateAiProposalStatus,
 } from '../repositories/ai-proposal-repository.mjs'
 import { generateJson, llmConfig, providerInfo } from './llm-provider.mjs'
+import { checkUrl, extractReferenceIdentifier } from './reference-checker.mjs'
+import { fetchReferenceMetadata } from './reference-metadata.mjs'
 
 // Experimental, fully local AI assists. No external model is called: every
 // feature is deterministic and inspectable — summaries are extractive,
@@ -83,6 +86,12 @@ const DRAFT_ASSIST_KINDS = new Set([
   'structure', 'improve', 'citations', 'claims', 'translate', 'summary', 'quality',
 ])
 
+// Article-scoped proposal kinds. These operate on the published revision —
+// output is always a reviewable proposal, never a direct edit.
+const ARTICLE_ASSIST_KINDS = new Set([
+  'summary', 'quality', 'claims', 'citations', 'translate', 'qa',
+])
+
 const LLM_SYSTEM_PROMPTS = {
   structure: 'You are a writing assistant for Decipedia, a verifiable encyclopedia. Propose an improved Markdown outline for the draft. Respond only with JSON of the form {"outline":[{"heading":"...","purpose":"..."}],"suggestions":["..."]}.',
   improve: 'You are a writing assistant for Decipedia, a verifiable encyclopedia. Improve the clarity and readability of the draft while preserving every factual claim and citation marker. Respond only with JSON of the form {"revisedContent":"...full markdown...","changes":["..."]}.',
@@ -91,6 +100,7 @@ const LLM_SYSTEM_PROMPTS = {
   translate: 'You are a professional translator for Decipedia. Translate the Markdown draft into the requested language, preserving headings, lists, citation markers and formatting exactly. Respond only with JSON of the form {"translation":"...full translated markdown...","notes":["..."]}.',
   summary: 'You are a writing assistant for Decipedia. Write a concise summary and key takeaways for the draft as {"summary":"...","takeaways":["..."]}.',
   quality: 'You are an editorial assistant for Decipedia. Review the draft for structure, readability, completeness and source coverage. Respond only with JSON of the form {"score":0,"issues":[{"code":"...","severity":"low|medium|high","message":"..."}],"suggestions":["..."]}.',
+  qa: 'You are a grounded question-answering assistant for Decipedia. Answer the question using ONLY the numbered passages provided — never outside knowledge. Respond only with JSON of the form {"answer":"...","passageIndexes":[0],"followUp":"optional"}. If the passages do not answer the question, set "answer" to an honest statement that the article does not cover it and leave passageIndexes empty.',
 }
 
 function draftInputHash(kind, text, options) {
@@ -152,6 +162,19 @@ function sanitizeProposalOutput(kind, data) {
       const score = typeof data.score === 'number' && Number.isFinite(data.score) ? data.score : null
       if (!issues?.length && !suggestions?.length && score === null) return null
       return { score, issues: issues || [], suggestions: suggestions || [] }
+    }
+    case 'qa': {
+      const answer = stringField(data.answer, 20000)
+      if (!answer) return null
+      const passageIndexes = Array.isArray(data.passageIndexes)
+        ? data.passageIndexes.filter((index) => Number.isInteger(index) && index >= 0).slice(0, 10)
+        : []
+      return {
+        answer,
+        passageIndexes,
+        followUp: stringField(data.followUp, 500),
+        citations: stringListField(data.citations, 20, 500) || [],
+      }
     }
     default:
       return null
@@ -316,12 +339,15 @@ export function createAiService(db) {
       const rows = await db.query(
         `select a.slug, r.title, r.summary, r.content, r.reference_urls as "referenceUrls",
                 r.revision_number as "revisionNumber", a.updated_at as "updatedAt",
+                t.name as "topicName",
                 (select count(*)::int from content.article_claims cl where cl.article_id = a.id) as claims,
+                (select count(*)::int from content.article_entities ae where ae.article_id = a.id) as entities,
                 (select count(*)::int from content.article_reviews rv
                    join content.article_review_requests rr on rr.id = rv.request_id
                   where rr.article_id = a.id) as reviews
            from content.articles a
            join content.article_revisions r on r.id = a.current_revision_id
+           left join content.topics t on t.id = r.topic_id
           where a.status = 'published'
           order by a.updated_at desc
           limit 500`,
@@ -334,6 +360,11 @@ export function createAiService(db) {
         if (row.claims === 0) missing.push('claim-mapping')
         if (row.reviews === 0) missing.push('review')
         if (words < 800) missing.push('depth')
+        // Knowledge-graph coverage: articles with no linked concepts
+        // (entities) or no topic assignment are thinly connected in the
+        // unified graph even when their prose is adequate.
+        if ((row.entities || 0) === 0) missing.push('concepts')
+        if (!row.topicName) missing.push('topic')
         if (missing.length >= 2) {
           gaps.push({
             articleSlug: row.slug,
@@ -343,6 +374,8 @@ export function createAiService(db) {
             references: (row.referenceUrls || []).length,
             claims: row.claims,
             reviews: row.reviews,
+            entities: row.entities || 0,
+            topicName: row.topicName || null,
             missing,
             score: missing.length * 10 + (words < 400 ? 20 : 0),
             updatedAt: row.updatedAt,
@@ -524,8 +557,138 @@ export function createAiService(db) {
       return { proposal, provider: providerInfo() }
     },
 
-    async listMyAiProposals(ownerAddress, { limit = 50 } = {}) {
-      const rows = await listAiProposalsForOwner(db, ownerAddress, { limit: Math.min(Math.max(Number(limit) || 50, 1), 200) })
+    // Authenticated: create a reviewable AI proposal against a published
+    // article's current revision. The proposal pins article_id and the
+    // exact revision_id it was generated from; generated claims are
+    // suggestions for human review and are never marked verified.
+    async proposeArticleAssist(ownerAddress, slug, input = {}) {
+      const kind = String(input.kind || input.type || '').toLowerCase()
+      if (!ARTICLE_ASSIST_KINDS.has(kind)) {
+        throw badRequest(`kind must be one of: ${[...ARTICLE_ASSIST_KINDS].join(', ')}.`)
+      }
+      const { article, revision } = await articleContext(slug)
+      if (!revision) throw badRequest('This article has no published revision to assist with.')
+      const content = revision.content || article.content || ''
+      if (!content.trim()) throw badRequest('The article has no content to assist with.')
+
+      const options = {}
+      if (kind === 'translate') {
+        const lang = String(input.targetLanguage || '').trim().toLowerCase()
+        if (!/^[a-z]{2,3}(-[a-z0-9]{2,8})?$/.test(lang)) throw badRequest('targetLanguage must be a BCP-47 language tag such as "es" or "pt-BR".')
+        options.targetLanguage = lang
+      }
+      if (kind === 'qa') {
+        const question = String(input.question || input.q || '').trim()
+        if (question.length < 3 || question.length > 500) throw badRequest('question must be 3-500 characters.')
+        options.question = question
+      }
+
+      // Deterministic baseline — a proposal always exists even without a
+      // configured model provider.
+      const heuristic = await heuristicArticleAssist(api, kind, { article, revision, options })
+      let output = { ...heuristic, mode: 'heuristic' }
+      let model = null
+      const config = llmConfig()
+      if (config) {
+        try {
+          const userPayload = {
+            task: kind,
+            options,
+            article: {
+              slug: article.slug,
+              title: revision.title || article.title || null,
+              topic: revision.topic || null,
+              revisionNumber: revision.revisionNumber ?? null,
+              referenceUrls: revision.referenceUrls || article.referenceUrls || [],
+            },
+            content: content.slice(0, 30000),
+          }
+          if (kind === 'qa') {
+            // Grounded QA: select the most relevant passages first, number
+            // them, and let the model answer only from those passages. The
+            // stored passages are the article's own text — the model can
+            // never inject outside content.
+            const passages = groundedPassages(content, options.question, 8)
+            userPayload.passages = passages.map((passage, index) => ({ index, heading: passage.heading, text: passage.text }))
+            const { data, model: usedModel } = await generateJson({
+              system: LLM_SYSTEM_PROMPTS.qa,
+              user: JSON.stringify(userPayload),
+              maxTokens: 2048,
+            })
+            const sanitized = sanitizeProposalOutput('qa', data)
+            if (sanitized) {
+              const used = sanitized.passageIndexes
+                .map((index) => passages[index])
+                .filter(Boolean)
+                .map((passage) => ({ heading: passage.heading, text: passage.text }))
+              output = {
+                answer: sanitized.answer,
+                passages: used.length ? used : passages.slice(0, 3).map((p) => ({ heading: p.heading, text: p.text })),
+                citations: sanitized.citations || [],
+                mode: 'llm',
+              }
+              model = usedModel
+            }
+          } else {
+            const { data, model: usedModel } = await generateJson({
+              system: LLM_SYSTEM_PROMPTS[kind],
+              user: JSON.stringify(userPayload),
+              maxTokens: kind === 'translate' ? 4096 : 2048,
+            })
+            const sanitized = sanitizeProposalOutput(kind, data)
+            if (sanitized) {
+              output = { ...sanitized, mode: 'llm' }
+              model = usedModel
+            }
+          }
+        } catch {
+          // Provider failures degrade to the deterministic proposal.
+        }
+      }
+
+      // Citation suggestions get academic metadata enrichment (DOI/ISBN
+      // lookups) and URL reachability verification before storage.
+      if (kind === 'citations' && Array.isArray(output.suggestedSources) && output.suggestedSources.length) {
+        output.suggestedSources = await enrichSuggestedSources(output.suggestedSources)
+      }
+
+      const inputHash = createHash('sha256')
+        .update(JSON.stringify({
+          kind,
+          articleId: article.id,
+          revisionId: revision.id,
+          contentHash: revision.contentHash || null,
+          options,
+        }))
+        .digest('hex')
+      const contributor = await getContributorByOwnerAddress(db, ownerAddress).catch(() => null)
+      const id = await insertAiProposal(db, {
+        proposalType: kind,
+        ownerAddress,
+        articleId: article.id,
+        revisionId: revision.id,
+        requestedById: contributor?.id || null,
+        provider: config ? 'openai-compatible' : 'local',
+        model,
+        inputHash,
+        output,
+        suggestedSources: Array.isArray(output.suggestedSources) ? output.suggestedSources : [],
+        status: 'proposed',
+      })
+      if (!id) throw serviceUnavailable('The AI proposal could not be stored.')
+      const proposal = await getAiProposal(db, id)
+      return { proposal, provider: providerInfo() }
+    },
+
+    async listMyAiProposals(ownerAddress, { limit = 50, articleSlug = null } = {}) {
+      const bounded = Math.min(Math.max(Number(limit) || 50, 1), 200)
+      if (articleSlug) {
+        const article = await getArticleBySlug(db, String(articleSlug)).catch(() => null)
+        if (!article) return { items: [] }
+        const rows = await listAiProposalsForArticle(db, article.id, { ownerAddress, limit: bounded })
+        return { items: rows }
+      }
+      const rows = await listAiProposalsForOwner(db, ownerAddress, { limit: bounded })
       return { items: rows }
     },
 
@@ -644,4 +807,106 @@ async function heuristicDraftAssist(api, kind, { draft, text, options }) {
     default:
       return { mode: 'error', error: 'unsupported-kind' }
   }
+}
+
+// --- Article-scoped assists -------------------------------------------------
+
+// Topical passages for grounded QA: reuse the extractive relevance scoring
+// so the model only ever sees the article's own sentences.
+function groundedPassages(content, question, limit = 8) {
+  const queryTerms = new Set(terms(question))
+  return sections(content)
+    .flatMap((section) =>
+      sentences(section.body).map((sentence) => ({ heading: section.heading, text: sentence })),
+    )
+    .map((passage) => {
+      const passageTerms = new Set(terms(`${passage.heading || ''} ${passage.text}`))
+      let overlap = 0
+      for (const term of queryTerms) if (passageTerms.has(term)) overlap += 1
+      return { ...passage, score: overlap / Math.max(1, queryTerms.size) }
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map(({ heading, text }) => ({ heading, text }))
+}
+
+// Deterministic baselines for article proposals — the same inspectable
+// heuristics the public read endpoints use, shaped as proposal output.
+async function heuristicArticleAssist(api, kind, { article, revision, options }) {
+  const slug = article.slug
+  switch (kind) {
+    case 'summary': {
+      const content = revision?.content || article.content || ''
+      return {
+        summary: extractiveSummary(content) || article.summary || '',
+        takeaways: sentences(content).slice(0, 5),
+      }
+    }
+    case 'quality': {
+      const report = await api.qualityCheck(slug)
+      return { score: report.score, issues: report.issues, suggestions: report.suggestions }
+    }
+    case 'claims': {
+      const report = await api.detectClaims(slug)
+      return {
+        claims: (report.items || []).map((item) => ({
+          text: item.text,
+          needsSource: true,
+          sentenceIndex: item.sentenceIndex,
+        })),
+      }
+    }
+    case 'citations': {
+      const report = await api.citationSuggestions(slug, { limit: 20 })
+      return {
+        uncitedSentences: report.uncitedSentences,
+        suggestedSources: report.suggestedSources,
+        knownSources: report.knownSources,
+        existingReferences: report.existingReferences,
+      }
+    }
+    case 'translate':
+      return {
+        translation: null,
+        notes: ['No model provider is configured; translate the article manually and record the result, or configure LLM_BASE_URL for assisted translation.'],
+        requiresManualTranslation: true,
+      }
+    case 'qa': {
+      const report = await api.assistant(slug, { question: options.question })
+      return { answer: report.answer, passages: report.passages, citations: [] }
+    }
+    default:
+      return { mode: 'error', error: 'unsupported-kind' }
+  }
+}
+
+// Enrich citation suggestions: resolve DOI/ISBN identifiers to academic
+// metadata (Crossref/Open Library) and verify each suggested URL actually
+// resolves before it is stored on the proposal.
+async function enrichSuggestedSources(sources) {
+  const capped = (Array.isArray(sources) ? sources : []).slice(0, 12)
+  return Promise.all(capped.map(async (source) => {
+    const out = { ...(source && typeof source === 'object' ? source : { url: String(source) }) }
+    const reference = String(out.url || out.reference || '')
+    const identifier = extractReferenceIdentifier(reference)
+    if (identifier) {
+      const metadata = await fetchReferenceMetadata(identifier)
+      if (metadata) {
+        if (metadata.title && !out.title) out.title = metadata.title
+        if (metadata.publisher && !out.publisher) out.publisher = metadata.publisher
+        if (metadata.publishedDate) out.publishedDate = metadata.publishedDate
+      }
+    }
+    if (/^https?:\/\//i.test(reference)) {
+      try {
+        const check = await checkUrl(reference)
+        out.verified = ['reachable', 'redirected'].includes(check.status)
+        out.httpStatus = check.httpStatus ?? null
+        if (check.finalUrl) out.finalUrl = check.finalUrl
+      } catch {
+        out.verified = false
+      }
+    }
+    return out
+  }))
 }
