@@ -66,7 +66,11 @@ function toRecord(row) {
     nextRetryAt: row.nextRetryAt ? iso(row.nextRetryAt) : null,
     replicas: (row.replicas || []).map((replica) => ({
       name: replica.name || replica.uri || null,
-      uri: replica.uri || null,
+      // Local filesystem URIs (file://…) are internal storage details and
+      // are never exposed in public archive responses.
+      uri: replica.uri && !String(replica.uri).startsWith('file://') ? replica.uri : null,
+      kind: replica.kind || null,
+      independent: replica.independent ?? null,
       ok: replica.ok ?? null,
       verified: replica.verified ?? null,
       status: replica.status ?? null,
@@ -101,11 +105,14 @@ export function createArchiveService(db, { fetchImpl = fetch } = {}) {
 
   function replicaPolicySatisfied(results) {
     // ARCHIVE_REQUIRE_REPLICA=1 demands the primary plus at least one
-    // independently verified replica before a snapshot counts as permanent.
+    // genuinely independent remote replica before a snapshot counts as
+    // permanent. The local filesystem baseline is a failover copy, never an
+    // independent replica — it shares the host's failure domain.
     if (process.env.ARCHIVE_REQUIRE_REPLICA !== '1') {
       return results[0]?.verified === true
     }
-    return results[0]?.verified === true && results.slice(1).some((r) => r.verified === true)
+    return results[0]?.verified === true
+      && results.slice(1).some((r) => r.verified === true && r.independent === true)
   }
 
   // Write the immutable snapshot to every configured store and verify the
@@ -117,10 +124,19 @@ export function createArchiveService(db, { fetchImpl = fetch } = {}) {
     const hash = sha256Hex(body)
     const results = []
     for (const store of writeTargets) {
-      const entry = { name: store.name, uri: null, ok: false, verified: false }
+      const entry = {
+        name: store.name,
+        kind: store.kind || 'remote',
+        // Only remote stores count as independent replicas; the local
+        // filesystem baseline is a same-host failover copy.
+        independent: store.kind !== 'local',
+        uri: null,
+        ok: false,
+        verified: false,
+      }
       try {
         const stored = await store.put(hash, body)
-        entry.uri = stored.uri || null
+        entry.uri = store.kind === 'local' ? null : (stored.uri || null)
         const check = await store.verify(hash, hash)
         entry.ok = true
         entry.verified = check.ok === true
@@ -340,7 +356,10 @@ export function createArchiveService(db, { fetchImpl = fetch } = {}) {
         lastArchivedAt: stats.lastArchivedAt ? iso(stats.lastArchivedAt) : null,
         storage: primary instanceof LocalArchiveStore ? 'local' : 'object-store',
         mirrorConfigured: replicas.length > 0,
-        replicas: writeTargets.length,
+        // Independent remote replicas only — the local baseline copy is a
+        // failover convenience, not a durability replica.
+        replicas: replicas.length,
+        localBaseline: localStore !== primary,
         replicaPolicy: process.env.ARCHIVE_REQUIRE_REPLICA === '1' ? 'primary+independent-replica' : 'primary-verified',
         policy: {
           retention: 'permanent',

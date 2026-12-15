@@ -17,10 +17,13 @@ const PROPOSAL_SELECT = `
          p.decision_reason as "decisionReason",
          p.created_at as "createdAt", p.updated_at as "updatedAt",
          p.reviewed_at as "reviewedAt",
-         sa.current_revision_id as "sourceCurrentRevisionId"
+         sa.current_revision_id as "sourceCurrentRevisionId",
+         sr.topic_id as "sourceTopicId",
+         cur.author_id as "sourceAuthorId"
     from content.translation_proposals p
     join content.articles sa on sa.id = p.source_article_id
     left join content.article_revisions sr on sr.id = p.source_revision_id
+    left join content.article_revisions cur on cur.id = sa.current_revision_id
     left join content.articles ta on ta.id = p.target_article_id
     left join content.contributors pb on pb.id = p.proposed_by_id
     left join content.contributors rb on rb.id = p.reviewed_by_id

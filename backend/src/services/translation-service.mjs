@@ -1,5 +1,6 @@
 import { getArticleBySlug } from '../repositories/article-repository.mjs'
 import { getRevisionById } from '../repositories/revision-repository.mjs'
+import { hashArticleContent } from '../content-hash.mjs'
 import { getArticlePublisherWallet } from '../repositories/ownership-repository.mjs'
 import {
   deleteTranslation,
@@ -22,7 +23,8 @@ import {
   markOutdatedTranslationProposals,
   updateTranslationProposal,
 } from '../repositories/translation-proposal-repository.mjs'
-import { isQualifiedReviewer } from '../repositories/qualification-repository.mjs'
+import { isQualifiedReviewer, listApprovedTopicIdsForContributor } from '../repositories/qualification-repository.mjs'
+import { topicQualificationEnforced } from './reviewer-policy.mjs'
 import { badRequest, conflict, forbidden, notFound } from '../http.mjs'
 import { iso } from '../http.mjs'
 
@@ -248,11 +250,30 @@ export function createTranslationService(db) {
       if (!['draft', 'outdated', 'rejected'].includes(proposal.status)) {
         throw conflict(`This proposal cannot be submitted from status '${proposal.status}'.`)
       }
+      // A proposal can only enter review with a concrete target: the
+      // translated article it will become and the hash of its translated
+      // content. `targetArticleSlug` attaches (or corrects) the target at
+      // submit time; the proposer must be able to manage that article.
+      let targetArticleId = proposal.targetArticleId
+      const targetSlugInput = String(input.targetArticleSlug || input.targetSlug || '').trim()
+      if (targetSlugInput) {
+        const target = await resolveTarget(targetSlugInput)
+        const source = await getArticleBySlug(db, proposal.sourceSlug)
+        if (source && target.id === source.id) throw badRequest('An article cannot translate itself.')
+        await assertCanManageArticle(ownerAddress, target)
+        targetArticleId = target.id
+      }
+      if (!targetArticleId) {
+        throw badRequest('Attach a target translated article before submitting this proposal for review.')
+      }
       const translatedContentHash = input.translatedContentHash !== undefined
         ? String(input.translatedContentHash || '').trim() || null
         : proposal.translatedContentHash
       if (translatedContentHash && !/^[0-9a-f]{64}$/i.test(translatedContentHash)) {
         throw badRequest('translatedContentHash must be a sha256 hex digest.')
+      }
+      if (!translatedContentHash) {
+        throw badRequest('A translatedContentHash of the target article\'s content is required before review.')
       }
       // Resubmission re-binds to the source article's current revision and
       // records the new content hash in one update.
@@ -260,10 +281,11 @@ export function createTranslationService(db) {
       await db.query(
         `update content.translation_proposals
             set status = 'pending_review', decision_reason = null,
-                translated_content_hash = coalesce($2, translated_content_hash),
-                source_revision_id = $3::uuid, updated_at = now()
+                target_article_id = $2::uuid,
+                translated_content_hash = coalesce($3, translated_content_hash),
+                source_revision_id = $4::uuid, updated_at = now()
           where id = $1::uuid`,
-        [proposal.id, translatedContentHash, source?.revisionId || null],
+        [proposal.id, targetArticleId, translatedContentHash, source?.revisionId || null],
       )
       const fresh = await getTranslationProposal(db, proposal.id)
       return { proposal: toProposal(fresh) }
@@ -320,14 +342,68 @@ export function createTranslationService(db) {
         authorized = false
       }
       if (!authorized) {
-        const revision = proposal.sourceRevisionId
-          ? await getRevisionById(db, source.id, proposal.sourceRevisionId)
-          : null
-        const topicId = revision?.topicId || null
-        authorized = await isQualifiedReviewer(db, contributor.id, topicId).catch(() => false)
+        if (!topicQualificationEnforced()) {
+          authorized = true
+        } else {
+          const revision = proposal.sourceRevisionId
+            ? await getRevisionById(db, source.id, proposal.sourceRevisionId)
+            : null
+          const topicId = revision?.topicId || null
+          authorized = await isQualifiedReviewer(db, contributor.id, topicId).catch(() => false)
+        }
       }
       if (!authorized) {
         throw forbidden('Only the source author, an editorial reviewer or a moderator can review translations.')
+      }
+
+      // Approval requires a concrete, verifiable target: a target article
+      // whose current revision content matches the recorded translation
+      // hash, in the proposal's target language. Anything less cannot create
+      // a trustworthy translation link.
+      let targetArticle = null
+      let targetRevision = null
+      let targetLanguageSet = null
+      if (decision === 'approved') {
+        if (!proposal.targetArticleId || !proposal.targetSlug) {
+          throw conflict('This proposal has no target article and cannot be approved.')
+        }
+        if (!proposal.translatedContentHash) {
+          throw conflict('This proposal has no translated content hash and cannot be approved.')
+        }
+        targetArticle = await getArticleBySlug(db, proposal.targetSlug)
+        if (!targetArticle) throw notFound('The target article does not exist.')
+        if (targetArticle.id !== proposal.targetArticleId) {
+          throw conflict('The target article no longer matches this proposal.')
+        }
+        targetLanguageSet = await getArticleLanguage(db, targetArticle.id)
+        if (targetLanguageSet && targetLanguageSet !== proposal.targetLanguage) {
+          throw conflict(`The target article's language is '${targetLanguageSet}', not '${proposal.targetLanguage}'.`)
+        }
+        if (!targetArticle.revisionId) {
+          throw conflict('The target article has no published revision to verify against.')
+        }
+        const revision = await db.query(
+          `select r.content_hash as "contentHash", r.title, r.summary, r.content,
+                  r.tags, r.reference_urls as "referenceUrls", t.name as "topicName"
+             from content.article_revisions r
+             left join content.topics t on t.id = r.topic_id
+            where r.id = $1::uuid limit 1`,
+          [targetArticle.revisionId],
+        )
+        targetRevision = revision.rows[0] || null
+        if (!targetRevision) throw conflict('The target article has no published revision to verify against.')
+        const expectedHash = targetRevision.contentHash
+          || hashArticleContent({
+            title: targetRevision.title,
+            summary: targetRevision.summary,
+            topic: targetRevision.topicName,
+            tags: targetRevision.tags,
+            content: targetRevision.content,
+            references: targetRevision.referenceUrls,
+          })
+        if (String(expectedHash).toLowerCase() !== String(proposal.translatedContentHash).toLowerCase()) {
+          throw conflict('The target article content does not match the recorded translation hash. Update the translation and resubmit the proposal.')
+        }
       }
 
       const fresh = await db.withTransaction(async (tx) => {
@@ -335,14 +411,31 @@ export function createTranslationService(db) {
         if (!locked || locked.status !== 'pending_review') {
           throw conflict('This proposal is no longer pending review.')
         }
+        if (decision === 'approved') {
+          // Re-check inside the lock: the source may have moved while the
+          // reviewer was deciding, which makes the recorded source revision
+          // stale.
+          if (locked.sourceRevisionId && locked.sourceCurrentRevisionId
+              && locked.sourceRevisionId !== locked.sourceCurrentRevisionId) {
+            throw conflict('The source article has changed since this proposal was submitted. The proposal must be resubmitted for review.')
+          }
+          if (locked.targetArticleId !== proposal.targetArticleId
+              || locked.translatedContentHash !== proposal.translatedContentHash) {
+            throw conflict('This proposal changed while it was under review. Reload and review it again.')
+          }
+        }
         await updateTranslationProposal(tx, proposal.id, {
           status: decision,
           reviewedById: contributor.id,
           decisionReason: reason,
         })
         // Approval records the relationship: link the target article as a
-        // translation of the source, bound to the translated source revision.
+        // translation of the source, bound to the translated source revision,
+        // and stamp the target's language when it was never set.
         if (decision === 'approved' && locked.targetArticleId) {
+          if (!targetLanguageSet) {
+            await setArticleLanguage(tx, locked.targetArticleId, locked.targetLanguage)
+          }
           await insertTranslation(tx, {
             articleId: locked.sourceArticleId,
             translationArticleId: locked.targetArticleId,
@@ -374,13 +467,37 @@ export function createTranslationService(db) {
       return { items: rows.map(toProposal) }
     },
 
-    // Authenticated: pending proposals the contributor may review (not
-    // their own).
+    // Authenticated: pending proposals the contributor may actually review.
+    // The inbox is filtered by reviewer permissions: moderators see every
+    // pending proposal; everyone else sees proposals whose source topic
+    // they hold an approved qualification for, or whose source article they
+    // can manage (publisher wallet or current-revision author).
     async listProposalInbox(ownerAddress) {
       const contributor = await getContributorByOwnerAddress(db, ownerAddress)
       if (!contributor) return { items: [] }
       const rows = await listPendingTranslationProposalsForReviewer(db, contributor.id)
-      return { items: rows.map(toProposal) }
+      if (!rows.length) return { items: [] }
+      if (isModerator(ownerAddress) || !topicQualificationEnforced()) {
+        return { items: rows.map(toProposal) }
+      }
+      const topicIds = new Set(await listApprovedTopicIdsForContributor(db, contributor.id))
+      const callerWallet = normalizeWalletAddress(ownerAddress)
+      const manageCache = new Map()
+      const canManageSource = async (row) => {
+        if (row.sourceAuthorId && String(row.sourceAuthorId) === String(contributor.id)) return true
+        if (!manageCache.has(row.sourceArticleId)) {
+          const wallet = await getArticlePublisherWallet(db, row.sourceSlug, row.sourceArticleId)
+          manageCache.set(row.sourceArticleId, Boolean(callerWallet && callerWallet === normalizeWalletAddress(wallet)))
+        }
+        return manageCache.get(row.sourceArticleId)
+      }
+      const visible = []
+      for (const row of rows) {
+        if ((row.sourceTopicId && topicIds.has(row.sourceTopicId)) || await canManageSource(row)) {
+          visible.push(row)
+        }
+      }
+      return { items: visible.map(toProposal) }
     },
 
     // Public: full proposal history for an article (as source or target),

@@ -15,6 +15,8 @@ import {
 import { insertDispute } from '../repositories/dispute-repository.mjs'
 import {
   getClaimSource,
+  getLiveAssessmentByAssessor,
+  insertClaimSourceAssessment,
   insertClaimSources,
   listAssessmentsForClaims,
   listChecksForRevisionUrls,
@@ -446,25 +448,39 @@ export function createClaimService(db) {
         throw badRequest(`verdict must be one of: ${[...ASSESSMENT_VERDICTS].join(', ')}.`)
       }
       const rationale = String(input.rationale || '').trim().normalize('NFC')
-      if (rationale.length > 2000) throw badRequest('rationale must be 2000 characters or fewer.')
+      if (rationale.length < 10 || rationale.length > 2000) {
+        throw badRequest('rationale is required and must be 10-2000 characters.')
+      }
 
       const revision = await getRevisionById(db, article.id, claim.revisionId)
       const topicId = revision?.topicId || null
       await requireModeratorOrQualifiedReviewer(db, ownerAddress, contributor.id, topicId)
 
-      const assessmentId = await insertClaimSourceAssessment(db, {
-        claimSourceId: source.id,
-        claimId: claim.id,
-        assessorId: contributor.id,
-        verdict,
-        rationale,
-      })
-      await recordReputationEvent(db, {
-        contributorId: contributor.id,
-        eventType: 'source_assessment',
-        topicId,
-        articleId: article.id,
-        detail: { claimId: claim.id, claimSourceId: source.id, verdict },
+      // The assessment insert (which supersedes any previous live verdict)
+      // and the reputation credit commit together. Reputation is only
+      // awarded for the assessor's FIRST live assessment of a source —
+      // repeat assessments update the verdict but cannot farm points, and
+      // the idempotency key makes retries safe as well.
+      const assessmentId = await db.withTransaction(async (tx) => {
+        const prior = await getLiveAssessmentByAssessor(tx, source.id, contributor.id)
+        const id = await insertClaimSourceAssessment(tx, {
+          claimSourceId: source.id,
+          claimId: claim.id,
+          assessorId: contributor.id,
+          verdict,
+          rationale,
+        })
+        if (!prior) {
+          await recordReputationEvent(tx, {
+            contributorId: contributor.id,
+            eventType: 'source_assessment',
+            topicId,
+            articleId: article.id,
+            idempotencyKey: `source_assessment:${source.id}:${contributor.id}`,
+            detail: { claimId: claim.id, claimSourceId: source.id, verdict },
+          })
+        }
+        return id
       })
       return {
         assessment: {
@@ -472,7 +488,7 @@ export function createClaimService(db) {
           claimSourceId: source.id,
           claimId: claim.id,
           verdict,
-          rationale: rationale || null,
+          rationale,
           assessor: { username: contributor.username, name: contributor.name },
           createdAt: iso(new Date()),
           supersededAt: null,

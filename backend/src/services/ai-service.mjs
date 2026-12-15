@@ -8,7 +8,7 @@ import { listDisputesForArticle } from '../repositories/dispute-repository.mjs'
 import { listEmbeddingModels, nearestArticlesToRevision } from '../repositories/embedding-repository.mjs'
 import { badRequest, notFound, serviceUnavailable } from '../http.mjs'
 import { readingTimeMinutes } from '../http.mjs'
-import { getAccountDraft } from '../repositories/account-repository.mjs'
+import { getAccountDraft, upsertAccountDraft } from '../repositories/account-repository.mjs'
 import { getContributorByOwnerAddress } from '../repositories/contributor-repository.mjs'
 import {
   getAiProposal,
@@ -97,6 +97,76 @@ function draftInputHash(kind, text, options) {
   return createHash('sha256')
     .update(JSON.stringify({ kind, text: String(text || '').slice(0, 50000), options: options || {} }))
     .digest('hex')
+}
+
+function stringField(value, max = 200000) {
+  return typeof value === 'string' && value.trim() ? value.slice(0, max) : null
+}
+
+function stringListField(value, max = 100, itemMax = 2000) {
+  if (!Array.isArray(value)) return null
+  return value.slice(0, max).map((item) => String(item ?? '').slice(0, itemMax))
+}
+
+// Structured validation of model output: a proposal is only stored from the
+// model when its payload matches the expected shape for the assist kind.
+// Malformed responses are discarded and the deterministic heuristic output
+// is kept instead — nothing unsafe or shapeless reaches the review UI.
+function sanitizeProposalOutput(kind, data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null
+  switch (kind) {
+    case 'improve': {
+      const revisedContent = stringField(data.revisedContent)
+      if (!revisedContent) return null
+      return { revisedContent, changes: stringListField(data.changes, 50, 500) || [] }
+    }
+    case 'translate': {
+      const translation = stringField(data.translation)
+      if (!translation) return null
+      return { translation, notes: stringListField(data.notes, 50, 500) || [] }
+    }
+    case 'summary': {
+      const summary = stringField(data.summary, 20000)
+      if (!summary) return null
+      return { summary, takeaways: stringListField(data.takeaways, 20, 500) || [] }
+    }
+    case 'structure': {
+      const outline = Array.isArray(data.outline) ? data.outline.slice(0, 60) : null
+      if (!outline?.length) return null
+      return { outline, suggestions: stringListField(data.suggestions, 30, 500) || [] }
+    }
+    case 'citations': {
+      const uncitedSentences = Array.isArray(data.uncitedSentences) ? data.uncitedSentences.slice(0, 50) : null
+      const suggestedSources = Array.isArray(data.suggestedSources) ? data.suggestedSources.slice(0, 30) : null
+      if (!uncitedSentences?.length && !suggestedSources?.length) return null
+      return { uncitedSentences: uncitedSentences || [], suggestedSources: suggestedSources || [] }
+    }
+    case 'claims': {
+      const claims = Array.isArray(data.claims) ? data.claims.slice(0, 60) : null
+      if (!claims?.length) return null
+      return { claims }
+    }
+    case 'quality': {
+      const issues = Array.isArray(data.issues) ? data.issues.slice(0, 50) : null
+      const suggestions = stringListField(data.suggestions, 30, 500)
+      const score = typeof data.score === 'number' && Number.isFinite(data.score) ? data.score : null
+      if (!issues?.length && !suggestions?.length && score === null) return null
+      return { score, issues: issues || [], suggestions: suggestions || [] }
+    }
+    default:
+      return null
+  }
+}
+
+// Proposal kinds whose output can replace the draft's content when the
+// contributor explicitly applies it.
+const APPLICABLE_OUTPUT_FIELDS = { improve: 'revisedContent', translate: 'translation' }
+
+function applicableDraftContent(proposal) {
+  const field = APPLICABLE_OUTPUT_FIELDS[proposal.proposalType]
+  if (!field) return null
+  const value = proposal.output?.[field]
+  return typeof value === 'string' && value.trim() ? value : null
 }
 
 export function createAiService(db) {
@@ -423,8 +493,9 @@ export function createAiService(db) {
             user: JSON.stringify(userPayload),
             maxTokens: kind === 'translate' || kind === 'improve' ? 4096 : 2048,
           })
-          if (data && typeof data === 'object' && !Array.isArray(data)) {
-            output = { ...data, mode: 'llm', heuristicFallback: heuristic.mode === 'error' ? undefined : heuristic }
+          const sanitized = sanitizeProposalOutput(kind, data)
+          if (sanitized) {
+            output = { ...sanitized, mode: 'llm', heuristicFallback: heuristic.mode === 'error' ? undefined : heuristic }
             model = usedModel
           }
         } catch {
@@ -460,8 +531,8 @@ export function createAiService(db) {
 
     async decideAiProposal(ownerAddress, proposalId, input = {}) {
       const decision = String(input.decision || '').toLowerCase()
-      if (!['accept', 'reject', 'withdraw'].includes(decision)) {
-        throw badRequest('decision must be one of: accept, reject, withdraw.')
+      if (!['accept', 'reject', 'withdraw', 'apply'].includes(decision)) {
+        throw badRequest('decision must be one of: accept, reject, withdraw, apply.')
       }
       const reason = typeof input.reason === 'string' ? input.reason.trim().slice(0, 2000) : ''
       if (decision === 'reject' && !reason) throw badRequest('A reason is required when rejecting an AI proposal.')
@@ -472,8 +543,49 @@ export function createAiService(db) {
       if (!proposal) throw notFound('The requested AI proposal does not exist.')
       if (proposal.ownerAddress !== ownerAddress) throw badRequest('Only the requester can decide this proposal.')
       if (proposal.status !== 'proposed') throw badRequest(`This proposal is already ${proposal.status}.`)
-      const status = decision === 'accept' ? 'accepted' : decision === 'reject' ? 'rejected' : 'withdrawn'
       const contributor = await getContributorByOwnerAddress(db, ownerAddress).catch(() => null)
+
+      // Explicit apply: the proposal's generated content replaces the
+      // draft's content server-side, and the proposal is marked accepted in
+      // the same transaction. Only kinds with draft-replacing output can be
+      // applied; everything else stays review-only.
+      if (decision === 'apply') {
+        const applied = applicableDraftContent(proposal)
+        if (!applied) throw badRequest('This proposal has no content that can be applied to the draft.')
+        if (!proposal.draftId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(proposal.draftId))) {
+          throw badRequest('This proposal is not attached to a draft.')
+        }
+        const draft = await getAccountDraft(db, ownerAddress, proposal.draftId)
+        if (!draft) throw notFound('The draft for this proposal does not exist.')
+        const updatedDraft = await db.withTransaction(async (tx) => {
+          const row = await upsertAccountDraft(tx, ownerAddress, {
+            id: draft.id,
+            title: draft.title || '',
+            summary: draft.summary || '',
+            topic: draft.topic || '',
+            tags: draft.tags || [],
+            referenceUrls: draft.referenceUrls || [],
+            content: applied,
+            articleSlug: draft.articleSlug || null,
+          })
+          const proposalRow = await updateAiProposalStatus(tx, proposal.id, {
+            status: 'accepted',
+            reviewedById: contributor?.id || null,
+            decisionReason: reason || 'Applied to the draft.',
+          })
+          if (!proposalRow) throw notFound('The requested AI proposal does not exist.')
+          return row
+        })
+        return {
+          proposal: await getAiProposal(db, proposal.id),
+          applied: true,
+          draftId: draft.id,
+          content: applied,
+          draft: updatedDraft,
+        }
+      }
+
+      const status = decision === 'accept' ? 'accepted' : decision === 'reject' ? 'rejected' : 'withdrawn'
       const updated = await updateAiProposalStatus(db, proposal.id, {
         status,
         reviewedById: contributor?.id || null,

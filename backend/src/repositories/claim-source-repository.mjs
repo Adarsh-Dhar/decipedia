@@ -122,17 +122,26 @@ export async function getLiveAssessmentByAssessor(db, claimSourceId, assessorId)
 
 // Aggregate live-assessment stats for an article's claims: how many claim
 // sources have been formally assessed and how the latest verdicts split.
+// Each claim source contributes exactly once — the most recent live
+// assessment wins — so repeated assessments of the same source cannot
+// inflate the support ratio.
 export async function assessmentStatsForArticle(db, articleId) {
   const result = await db.query(
-    `select count(distinct a.claim_source_id)::int as "assessedSources",
-            count(distinct a.claim_id)::int as "assessedClaims",
-            count(*) filter (where a.verdict in ('supports', 'partially_supports'))::int as supporting,
-            count(*) filter (where a.verdict = 'contradicts')::int as contradicting,
-            count(*) filter (where a.verdict = 'not_relevant')::int as "notRelevant",
-            count(*) filter (where a.verdict = 'quality_concern')::int as "qualityConcerns"
-       from content.claim_source_assessments a
-       join content.article_claims cl on cl.id = a.claim_id
-      where cl.article_id = $1::uuid and cl.deleted_at is null and a.superseded_at is null`,
+    `with latest as (
+       select distinct on (a.claim_source_id)
+              a.claim_source_id, a.claim_id, a.verdict
+         from content.claim_source_assessments a
+         join content.article_claims cl on cl.id = a.claim_id
+        where cl.article_id = $1::uuid and cl.deleted_at is null and a.superseded_at is null
+        order by a.claim_source_id, a.created_at desc, a.id desc
+     )
+     select count(*)::int as "assessedSources",
+            count(distinct claim_id)::int as "assessedClaims",
+            count(*) filter (where verdict in ('supports', 'partially_supports'))::int as supporting,
+            count(*) filter (where verdict = 'contradicts')::int as contradicting,
+            count(*) filter (where verdict = 'not_relevant')::int as "notRelevant",
+            count(*) filter (where verdict = 'quality_concern')::int as "qualityConcerns"
+       from latest`,
     [articleId],
   )
   return result.rows[0] || {}

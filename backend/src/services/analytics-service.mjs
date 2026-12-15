@@ -22,6 +22,21 @@ const ENGAGEMENT_EVENTS = new Set([
   'save', 'completion', 'follow', 'discussion', 'proposal', 'accepted-correction', 'revision',
 ])
 
+// Server-side engagement recording for trusted backend operations
+// (discussion posts, proposals, accepted corrections, published revisions).
+// The actor key is the contributor's owner address or contributor id; the
+// same per-day deduplication rules apply as for client-submitted events, so
+// repeated actions cannot inflate counters.
+export async function recordEngagementForActor(db, { articleId, event, actorKey }) {
+  if (!articleId || !ENGAGEMENT_EVENTS.has(event)) return false
+  const secret = process.env.ANALYTICS_HASH_SECRET || PROCESS_SALT
+  const viewerHash = createHash('sha256')
+    .update(`${secret}|${actorKey || ''}|server|`)
+    .digest('hex')
+    .slice(0, 32)
+  return recordEngagementEvent(db, { articleId, event, viewerHash })
+}
+
 function viewerHash(request, ownerAddress) {
   // x-forwarded-for is only trusted when the deployment explicitly says the
   // proxy chain is trusted; otherwise the socket address is used.

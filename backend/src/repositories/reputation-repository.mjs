@@ -26,22 +26,31 @@ export const REPUTATION_POINTS = {
 const DAILY_EVENT_CAP = 40
 
 export async function insertReputationEvent(db, event) {
-  const result = await db.query(
-    `insert into content.contributor_reputation_events
-       (contributor_id, topic_id, article_id, event_type, points, actor_contributor_id, detail)
-     select $1::uuid, $2::uuid, $3::uuid, $4, $5, $6::uuid, $7::jsonb
-      where (
-        select count(*) from content.contributor_reputation_events
-         where contributor_id = $1::uuid
-           and invalidated_at is null
-           and created_at >= current_date
-      ) < $8
-     returning id`,
-    [event.contributorId, event.topicId || null, event.articleId || null,
-     event.eventType, event.points, event.actorContributorId || null,
-     JSON.stringify(event.detail || {}), DAILY_EVENT_CAP],
-  )
-  return result.rows[0]?.id || null
+  const run = async (q) => {
+    // Serialize per-contributor so the daily cap cannot be exceeded by
+    // concurrent requests: the advisory lock is held until the surrounding
+    // transaction commits.
+    await q.query(`select pg_advisory_xact_lock(hashtext($1))`, [`reputation:${event.contributorId}`])
+    const result = await q.query(
+      `insert into content.contributor_reputation_events
+         (contributor_id, topic_id, article_id, event_type, points, actor_contributor_id, detail, idempotency_key)
+       select $1::uuid, $2::uuid, $3::uuid, $4, $5, $6::uuid, $7::jsonb, $8
+        where (
+          select count(*) from content.contributor_reputation_events
+           where contributor_id = $1::uuid
+             and invalidated_at is null
+             and created_at >= current_date
+        ) < $9
+       on conflict (idempotency_key) where idempotency_key is not null do nothing
+       returning id`,
+      [event.contributorId, event.topicId || null, event.articleId || null,
+       event.eventType, event.points, event.actorContributorId || null,
+       JSON.stringify(event.detail || {}), event.idempotencyKey || null, DAILY_EVENT_CAP],
+    )
+    return result.rows[0]?.id || null
+  }
+  if (typeof db.withTransaction === 'function') return db.withTransaction(run)
+  return run(db)
 }
 
 export async function invalidateReputationEvent(db, id, { reason = null } = {}) {

@@ -6,7 +6,8 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import rehypeSanitize from 'rehype-sanitize'
 import { ArrowLeft, BookOpen, RefreshCw, Trash2 } from 'lucide-react'
-import { getOfflineArticle, listOfflineArticles, offlineStorageAvailable, removeOfflineArticle, saveOfflineArticle, type OfflineArticle } from '@/lib/offline-db'
+import { clearReadingProgress, getOfflineArticle, listOfflineArticles, listReadingProgress, offlineStorageAvailable, removeOfflineArticle, saveOfflineArticle, saveReadingProgress, type OfflineArticle, type ReadingProgress } from '@/lib/offline-db'
+import { updateSavedBookmark } from '@/lib/account-data'
 
 function dateLabel(value: string | null | undefined) {
   if (!value) return 'unknown date'
@@ -38,6 +39,63 @@ export function OfflineLibraryPage() {
     const timer = window.setTimeout(() => void refresh(), 0)
     return () => window.clearTimeout(timer)
   }, [refresh])
+
+  // Flush queued reading progress to the account bookmarks whenever the
+  // network is reachable. Entries that fail to sync stay queued for the
+  // next attempt — progress recorded offline is never lost.
+  const syncProgress = useCallback(async () => {
+    if (!available || !navigator.onLine) return
+    let queued: ReadingProgress[] = []
+    try {
+      queued = await listReadingProgress()
+    } catch {
+      return
+    }
+    for (const entry of queued) {
+      try {
+        await updateSavedBookmark(entry.slug, { progress: entry.progress })
+        await clearReadingProgress(entry.slug)
+      } catch {
+        // Not signed in, article not bookmarked, or still offline — keep queued.
+      }
+    }
+  }, [available])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void syncProgress(), 0)
+    window.addEventListener('online', syncProgress)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('online', syncProgress)
+    }
+  }, [syncProgress])
+
+  // Track scroll progress while reading an offline copy and queue it for
+  // sync. Throttled so IndexedDB writes stay cheap.
+  useEffect(() => {
+    if (!openArticle) return
+    const slug = openArticle.slug
+    let lastSaved = -1
+    let timer: number | undefined
+    const measure = () => {
+      const doc = document.documentElement
+      const scrollable = doc.scrollHeight - window.innerHeight
+      if (scrollable <= 0) return
+      const progress = Math.round((window.scrollY / scrollable) * 100)
+      if (progress === lastSaved) return
+      lastSaved = progress
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        void saveReadingProgress(slug, progress).catch(() => {})
+      }, 800)
+    }
+    window.addEventListener('scroll', measure, { passive: true })
+    measure()
+    return () => {
+      window.removeEventListener('scroll', measure)
+      window.clearTimeout(timer)
+    }
+  }, [openArticle])
 
   const open = async (slug: string) => {
     if (openSlug === slug) { setOpenSlug(null); setOpenArticle(null); return }

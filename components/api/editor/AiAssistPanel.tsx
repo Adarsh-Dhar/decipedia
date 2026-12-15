@@ -55,7 +55,23 @@ function outputSummary(output: Record<string, unknown> | undefined): string {
   return 'Proposal recorded — open it for full output.'
 }
 
-export function AiAssistPanel({ draftId, getContent }: { draftId: string; getContent: () => string }) {
+// Proposal kinds whose output can replace the draft's content when the
+// contributor explicitly applies it — mirrors the backend allowlist.
+const APPLICABLE_FIELDS = ['revisedContent', 'translation'] as const
+
+function applicableContent(output: Record<string, unknown> | undefined): string | null {
+  for (const field of APPLICABLE_FIELDS) {
+    const value = output?.[field]
+    if (typeof value === 'string' && value.trim()) return value
+  }
+  return null
+}
+
+export function AiAssistPanel({ draftId, getContent, onApplied }: {
+  draftId: string
+  getContent: () => string
+  onApplied?: (content: string) => void
+}) {
   const [proposals, setProposals] = useState<AiProposal[]>([])
   const [busy, setBusy] = useState('')
   const [notice, setNotice] = useState('')
@@ -96,14 +112,18 @@ export function AiAssistPanel({ draftId, getContent }: { draftId: string; getCon
     }
   }
 
-  const decide = async (proposal: AiProposal, decision: 'accept' | 'reject' | 'withdraw', reason?: string) => {
+  const decide = async (proposal: AiProposal, decision: 'accept' | 'reject' | 'withdraw' | 'apply', reason?: string) => {
     setBusy(proposal.id)
     setNotice('')
     try {
-      await aiFetch(`/me/ai-proposals/${encodeURIComponent(proposal.id)}/decision`, {
+      const body = await aiFetch(`/me/ai-proposals/${encodeURIComponent(proposal.id)}/decision`, {
         method: 'POST',
         body: JSON.stringify({ decision, reason }),
-      })
+      }) as { content?: string }
+      if (decision === 'apply' && typeof body.content === 'string' && onApplied) {
+        onApplied(body.content)
+        setNotice('Applied to the draft. Review the changes and save the draft when ready.')
+      }
       await refresh()
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'The decision could not be recorded.')
@@ -160,11 +180,38 @@ export function AiAssistPanel({ draftId, getContent }: { draftId: string; getCon
               </button>
               {openId === proposal.id && (
                 <div className="ai-assist-proposal-detail">
-                  <pre>{JSON.stringify(proposal.output || {}, null, 2).slice(0, 8000)}</pre>
+                  {(() => {
+                    const applied = applicableContent(proposal.output)
+                    return applied ? (
+                      <div className="ai-assist-preview" aria-label="Generated content preview">
+                        <h3>Generated content preview</h3>
+                        <pre className="ai-assist-preview-text">{applied.slice(0, 8000)}</pre>
+                        {applied.length > 8000 && <p>Preview truncated — the full content is applied to the draft.</p>}
+                      </div>
+                    ) : null
+                  })()}
+                  <details>
+                    <summary>Full structured output</summary>
+                    <pre>{JSON.stringify(proposal.output || {}, null, 2).slice(0, 8000)}</pre>
+                  </details>
                   {proposal.decisionReason && <p>Reason: {proposal.decisionReason}</p>}
                   {proposal.status === 'proposed' && (
                     <div className="ai-assist-decisions">
-                      <button type="button" className="button button-dark" disabled={busy !== ''} onClick={() => void decide(proposal, 'accept')}>Accept</button>
+                      {applicableContent(proposal.output) && (
+                        <button
+                          type="button"
+                          className="button button-dark"
+                          disabled={busy !== ''}
+                          onClick={() => {
+                            if (window.confirm('Replace the current draft content with this generated content?')) {
+                              void decide(proposal, 'apply')
+                            }
+                          }}
+                        >
+                          {busy === proposal.id ? 'Applying…' : 'Apply to draft'}
+                        </button>
+                      )}
+                      <button type="button" className="button button-outline" disabled={busy !== ''} onClick={() => void decide(proposal, 'accept')}>Accept</button>
                       <button type="button" className="button button-outline" disabled={busy !== ''} onClick={() => {
                         const reason = window.prompt('Reason for rejecting this proposal (required):')
                         if (reason) void decide(proposal, 'reject', reason)

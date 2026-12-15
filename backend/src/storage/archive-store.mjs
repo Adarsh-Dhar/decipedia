@@ -23,6 +23,7 @@ export class LocalArchiveStore {
   constructor(rootDir, { name = 'local' } = {}) {
     this.rootDir = rootDir
     this.name = name
+    this.kind = 'local'
   }
 
   pathFor(hash) {
@@ -76,6 +77,7 @@ export class HttpArchiveStore {
     this.keyPrefix = keyPrefix ? `${String(keyPrefix).replace(/^\/+|\/+$/g, '')}/` : ''
     this.fetchImpl = fetchImpl
     this.timeoutMs = timeoutMs
+    this.kind = 'http'
   }
 
   urlFor(hash) {

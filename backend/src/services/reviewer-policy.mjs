@@ -34,11 +34,12 @@ export function topicQualificationEnforced() {
 }
 
 // True when the contributor may cast subject-matter decisions for topicId.
-// A missing topic id means the subject cannot be determined; callers that
-// require a topic should reject before reaching this helper.
+// Fails closed: when topic enforcement is on, a missing topic id means the
+// subject cannot be determined, so only moderators (checked by the caller)
+// may decide — peers without a verified topic are never let through.
 export async function canReviewTopic(db, contributorId, topicId) {
-  if (!topicId) return true
   if (!topicQualificationEnforced()) return true
+  if (!topicId) return false
   return isQualifiedReviewer(db, contributorId, topicId)
 }
 

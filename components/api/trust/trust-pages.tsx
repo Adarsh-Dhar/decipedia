@@ -477,15 +477,57 @@ export function ArticleTranslationsPage({ slug }: { slug: string }) {
   const currentUser = useSWR(wallet.authenticated ? ['api-mode-current-user', wallet.address] : null, getCurrentUser)
   const profile = useSWR(currentUser.data ? '/api/content/me/profile' : null, fetchJson<{ contributor?: { username?: string } | null }>)
   const myUsername = profile.data?.contributor?.username || null
+  const inbox = useSWR(currentUser.data ? '/api/content/me/translation-proposals/inbox' : null, fetchJson<{ items: import('@/lib/expansion-data').ApiTranslationProposal[] }>)
   const [language, setLanguage] = useState('')
   const [targetSlug, setTargetSlug] = useState('')
   const [targetLanguage, setTargetLanguage] = useState('')
   const [proposalReason, setProposalReason] = useState('')
   const [reviewing, setReviewing] = useState('')
+  const [targetDrafts, setTargetDrafts] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
   const router = useRouter()
+
+  // Resolve a translated article's recorded content hash — required before a
+  // proposal can enter review or be approved.
+  const contentHashFor = async (articleSlug: string): Promise<string> => {
+    const detail = await fetchJson<{ article?: { contentHash?: string | null } }>(`/api/content/articles/${encodeURIComponent(articleSlug)}`)
+    const hash = detail.article?.contentHash
+    if (!hash) throw new Error(`Article "${articleSlug}" has no recorded content hash yet.`)
+    return hash
+  }
+
+  const proposeTranslation = async () => {
+    if (!targetLanguage) { setActionError('Choose the translation language first.'); return }
+    const target = targetSlug.trim()
+    if (!target) { setActionError('Enter the slug of the translated article first.'); return }
+    setBusy(true); setActionError(''); setNotice('')
+    try {
+      const hash = await contentHashFor(target)
+      const result = await translationApi.createProposal(slug, { targetLanguage, targetArticleSlug: target, translatedContentHash: hash }) as { proposal?: { id?: string } }
+      if (result?.proposal?.id) await translationApi.submitProposal(result.proposal.id)
+      setNotice('Translation proposal submitted for review.')
+      setTargetSlug(''); setTargetLanguage('')
+      await Promise.all([mutate(), proposals.mutate(), inbox.mutate()])
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'The translation proposal could not be created.')
+    } finally { setBusy(false) }
+  }
+
+  const submitProposalFor = async (item: import('@/lib/expansion-data').ApiTranslationProposal) => {
+    const target = (targetDrafts[item.id] ?? item.targetSlug ?? '').trim()
+    if (!target) { setActionError('Enter the translated article slug for this proposal first.'); return }
+    setBusy(true); setActionError(''); setNotice('')
+    try {
+      const hash = await contentHashFor(target)
+      await translationApi.submitProposal(item.id, { targetArticleSlug: target, translatedContentHash: hash })
+      setNotice('Proposal submitted for review.')
+      await Promise.all([proposals.mutate(), inbox.mutate()])
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'The proposal could not be submitted.')
+    } finally { setBusy(false) }
+  }
   const startTranslation = async () => {
     if (!targetLanguage) { setActionError('Choose the translation language first.'); return }
     setBusy(true); setActionError(''); setNotice('')
@@ -548,10 +590,8 @@ export function ArticleTranslationsPage({ slug }: { slug: string }) {
           <label className="select-wrap"><span className="sr-only">Translation language</span><select value={targetLanguage} onChange={(event) => setTargetLanguage(event.target.value)}><option value="">Translation language…</option>{Object.entries(LANGUAGE_NAMES).map(([code, name]) => <option key={code} value={code}>{name} ({code})</option>)}</select></label>
           <button className="button button-dark" disabled={busy || !targetSlug.trim()} onClick={() => void run(() => translationApi.link(slug, { translationSlug: targetSlug.trim(), language: targetLanguage || undefined }), 'Translation linked.').then(() => { setTargetSlug(''); setTargetLanguage('') })}>Link translation</button>
           <button className="button button-outline" disabled={busy || !targetLanguage} onClick={() => void startTranslation()}>Start a new translation in {targetLanguage ? languageName(targetLanguage) : '…'}</button>
-          <button className="button button-dark" disabled={busy || !targetLanguage} onClick={() => void run(() => translationApi.createProposal(slug, { targetLanguage: targetLanguage }).then(async (result: unknown) => {
-            const res = result as { proposal?: { id?: string; status?: string } }
-            if (res?.proposal?.id) await translationApi.submitProposal(res.proposal.id)
-          }), 'Translation proposal submitted for review.')}>Propose a {targetLanguage ? languageName(targetLanguage) : ''} translation</button>
+          <button className="button button-dark" disabled={busy || !targetLanguage || !targetSlug.trim()} onClick={() => void proposeTranslation()}>Propose a {targetLanguage ? languageName(targetLanguage) : ''} translation</button>
+          <p className="article-deck">A proposal needs the slug of the translated article you published (or can edit) and its recorded content hash — both are attached automatically.</p>
         </div>
       </section>
       : <SignInPrompt onSignIn={signIn} />}
@@ -572,12 +612,14 @@ export function ArticleTranslationsPage({ slug }: { slug: string }) {
               {item.proposedBy ? ` · by ${item.proposedBy.name}` : ''}
               {item.reviewedBy ? ` · reviewed by ${item.reviewedBy.name}` : ''}
             </span></span>
-            <span className="row-topic">{item.status}{item.outdated ? ' · outdated' : ''}{item.sourceRevisionNumber ? ` · source rev ${item.sourceRevisionNumber}` : ''}</span>
+            <span className="row-topic">{item.status}{item.outdated ? ' · outdated' : ''}{item.sourceRevisionNumber ? ` · source rev ${item.sourceRevisionNumber}` : ''}{item.translatedContentHash ? ` · hash ${item.translatedContentHash.slice(0, 12)}…` : ''}</span>
           </span>
           {item.decisionReason && <p className="article-deck">Decision: {item.decisionReason}</p>}
+          {currentUser.data && isProposer && ['draft', 'outdated', 'rejected'].includes(item.status) &&
+            <label className="select-wrap filter-field"><span className="sr-only">Translated article slug</span><input value={targetDrafts[item.id] ?? item.targetSlug ?? ''} onChange={(event) => setTargetDrafts((current) => ({ ...current, [item.id]: event.target.value }))} placeholder="Translated article slug" maxLength={160}/></label>}
           <span style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             {currentUser.data && isProposer && ['draft', 'outdated', 'rejected'].includes(item.status) &&
-              <button className="button button-dark" disabled={busy} onClick={() => void run(() => translationApi.submitProposal(item.id), 'Proposal resubmitted for review.', )}>Submit for review</button>}
+              <button className="button button-dark" disabled={busy} onClick={() => void submitProposalFor(item)}>Submit for review</button>}
             {currentUser.data && isProposer && !['approved', 'rejected', 'withdrawn'].includes(item.status) &&
               <button className="button button-quiet" disabled={busy} onClick={() => void run(() => translationApi.withdrawProposal(item.id), 'Proposal withdrawn.')}>Withdraw</button>}
             {canReview && <>
@@ -588,6 +630,31 @@ export function ArticleTranslationsPage({ slug }: { slug: string }) {
         </li>
       })}</ul>
     </section>
+    {currentUser.data && (inbox.data?.items.length ?? 0) > 0 &&
+      <section className="dashboard-card" aria-label="Translation review inbox">
+        <h3>Translation reviews awaiting you</h3>
+        <p className="article-deck">Pending translation proposals you are qualified to review. Approval verifies the target article&rsquo;s language and content hash, then links it as a translation of the source.</p>
+        <div className="explore-controls">
+          <input value={proposalReason} onChange={(event) => setProposalReason(event.target.value)} placeholder="Review reason (required, 3+ characters)" maxLength={2000}/>
+        </div>
+        <ul className="relation-list">{inbox.data?.items.map((item) => {
+          const canReview = proposalReason.trim().length >= 3 && !reviewing
+          return <li key={item.id} className="relation-item" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+            <span style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap' }}>
+              <span className="row-main"><b>{languageName(item.targetLanguage)}</b><span>
+                <Link href={`/articles/${item.sourceSlug}`}>{item.sourceTitle || item.sourceSlug}</Link>
+                {' → '}{item.targetSlug ? <Link href={`/articles/${item.targetSlug}`}>{item.targetTitle || item.targetSlug}</Link> : 'no target article'}
+                {item.proposedBy ? ` · by ${item.proposedBy.name}` : ''}
+              </span></span>
+              <span className="row-topic">{item.status}{item.outdated ? ' · outdated' : ''}{item.sourceRevisionNumber ? ` · source rev ${item.sourceRevisionNumber}` : ''}</span>
+            </span>
+            <span style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <button className="button button-dark" disabled={busy || !canReview} onClick={() => { setReviewing(item.id); void run(() => translationApi.reviewProposal(item.id, { decision: 'approved', reason: proposalReason.trim() }).then(async () => { setProposalReason(''); setReviewing(''); await Promise.all([proposals.mutate(), inbox.mutate()]) }), 'Translation approved.') }}>{busy && reviewing === item.id ? 'Saving…' : 'Approve'}</button>
+              <button className="button button-outline" disabled={busy || !canReview} onClick={() => { setReviewing(item.id); void run(() => translationApi.reviewProposal(item.id, { decision: 'rejected', reason: proposalReason.trim() }).then(async () => { setProposalReason(''); setReviewing(''); await Promise.all([proposals.mutate(), inbox.mutate()]) }), 'Translation rejected.') }}>Reject</button>
+            </span>
+          </li>
+        })}</ul>
+      </section>}
     <Notice error={actionError} notice={notice} />
   </article>
 }

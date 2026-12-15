@@ -6,6 +6,7 @@ import { getArticleBySlug } from '../repositories/article-repository.mjs'
 import { getArticlePublisherWallet } from '../repositories/ownership-repository.mjs'
 import { isSupportedReference } from './reference-checker.mjs'
 import { recordReputationEvent } from './reputation-service.mjs'
+import { recordEngagementForActor } from './analytics-service.mjs'
 import { getProposal } from '../repositories/proposal-repository.mjs'
 import { getClaim } from '../repositories/claim-repository.mjs'
 import {
@@ -246,11 +247,13 @@ export function createDisputeService(db, { notify, claims } = {}) {
       // Credit the reporter when their dispute is accepted — the resolver is
       // recorded as the actor so self-awarded credit is impossible.
       if (status === 'accepted' && dispute.reporterId) {
+        await recordEngagementForActor(db, { articleId: article.id, event: 'accepted-correction', actorKey: ownerAddress })
         await recordReputationEvent(db, {
           contributorId: dispute.reporterId,
           eventType: 'accepted_correction',
           articleId: article.id,
           actorContributorId: resolver?.id || null,
+          idempotencyKey: `accepted_correction:${dispute.id}`,
           detail: { disputeId: dispute.id },
         })
       }

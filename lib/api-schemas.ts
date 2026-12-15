@@ -277,6 +277,13 @@ export const articleRecheckResponseSchema = z.object({
 }).strict()
 export const contributorExpertiseSchema = z.object({
   contributor: z.object({ username: z.string(), name: z.string() }).strict(),
+  reputation: z.looseObject({
+    eventScore: z.number(),
+    eventCount: z.number().int().nonnegative(),
+    byType: z.array(z.looseObject({})),
+    byTopic: z.array(z.looseObject({})),
+  }),
+  events: z.array(z.looseObject({})),
   items: z.array(z.object({
     topic: z.string(),
     topicSlug: z.string(),
@@ -1076,8 +1083,12 @@ export const platformTransparencySchema = z.object({
 export type ApiPlatformTransparency = z.infer<typeof platformTransparencySchema>
 
 export const archiveReplicaSchema = z.object({
+  name: z.string().nullable().optional(),
   uri: z.string().nullable().optional(),
+  kind: z.string().nullable().optional(),
+  independent: z.boolean().nullable().optional(),
   ok: z.boolean().nullable().optional(),
+  verified: z.boolean().nullable().optional(),
   status: z.number().int().nullable().optional(),
   error: z.string().nullable().optional(),
 }).strict()
@@ -1109,6 +1120,8 @@ export const archiveStatusSchema = z.object({
   bytes: z.number(), lastArchivedAt: z.string().nullable(),
   storage: z.string(), mirrorConfigured: z.boolean(),
   replicas: z.number().int().optional(),
+  localBaseline: z.boolean().optional(),
+  replicaPolicy: z.string().optional(),
   policy: z.object({ retention: z.string(), granularity: z.string(), integrity: z.string() }).strict(),
 }).strict()
 export type ApiArchiveStatus = z.infer<typeof archiveStatusSchema>

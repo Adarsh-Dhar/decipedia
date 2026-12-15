@@ -14,6 +14,7 @@ export async function recordReputationEvent(db, {
   topicId = null,
   articleId = null,
   actorContributorId = null,
+  idempotencyKey = null,
   detail = {},
 } = {}) {
   try {
@@ -24,8 +25,12 @@ export async function recordReputationEvent(db, {
     if (actorContributorId && String(actorContributorId) === String(contributorId)) return null
     const points = REPUTATION_POINTS[eventType]
     if (!points) return null
+    const key = typeof idempotencyKey === 'string' && idempotencyKey.trim()
+      ? idempotencyKey.trim().slice(0, 300)
+      : null
     return await insertReputationEvent(db, {
-      contributorId, topicId, articleId, eventType, points, actorContributorId, detail,
+      contributorId, topicId, articleId, eventType, points, actorContributorId,
+      idempotencyKey: key, detail,
     })
   } catch {
     return null

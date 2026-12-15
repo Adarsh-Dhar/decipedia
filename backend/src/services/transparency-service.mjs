@@ -50,7 +50,6 @@ export function createTransparencyService(db) {
     const referenceCount = (revision?.referenceUrls || article.referenceUrls || []).length
     const contentChars = String(revision?.content || article.content || '').length
     const checksOk = checks.filter((check) => SOURCE_OK.has(check.status)).length
-    const checksBad = checks.filter((check) => !SOURCE_OK.has(check.status)).length
 
     const approved = reviews.filter((review) => review.verdict === 'approved').length
     const openRequests = requests.filter((request) => request.status === 'open').length
@@ -80,21 +79,39 @@ export function createTransparencyService(db) {
 
     // Claim support: share of assessed claim sources whose latest verdict
     // supports the claim. A reachable URL alone never counts as support.
+    // With only a handful of assessed sources the estimate is treated as
+    // pending — insufficient evidence is reported, not scored as fact.
+    const assessedSources = assessments.assessedSources || 0
+    const insufficientEvidence = assessedSources > 0 && assessedSources < 3
     let claimSupportScore = null
     let claimSupportExplanation = 'No formal source-support assessments recorded yet.'
-    if ((assessments.assessedSources || 0) > 0) {
-      const supportRatio = (assessments.supporting || 0) / assessments.assessedSources
-      claimSupportScore = clampScore(supportRatio * 100)
-      claimSupportExplanation = `${assessments.supporting || 0} of ${assessments.assessedSources} assessed source${assessments.assessedSources === 1 ? '' : 's'} support their claims${assessments.contradicting ? `; ${assessments.contradicting} contradict` : ''}${assessments.qualityConcerns ? `; ${assessments.qualityConcerns} flagged for quality` : ''} across ${assessments.assessedClaims} claim${assessments.assessedClaims === 1 ? '' : 's'}.`
+    if (assessedSources > 0) {
+      const supportRatio = (assessments.supporting || 0) / assessedSources
+      claimSupportScore = insufficientEvidence ? null : clampScore(supportRatio * 100)
+      claimSupportExplanation = `${assessments.supporting || 0} of ${assessedSources} assessed source${assessedSources === 1 ? '' : 's'} support their claims${assessments.contradicting ? `; ${assessments.contradicting} contradict` : ''}${assessments.qualityConcerns ? `; ${assessments.qualityConcerns} flagged for quality` : ''} across ${assessments.assessedClaims} claim${assessments.assessedClaims === 1 ? '' : 's'}.`
+      if (insufficientEvidence) {
+        claimSupportExplanation += ' Limited evidence — too few sources assessed for a reliable score.'
+      }
     }
     dimensions.push({ key: 'claimSupport', label: 'Claim support', score: claimSupportScore ?? 40, explanation: claimSupportExplanation, pending: claimSupportScore === null })
 
-    // Reference health: share of checked sources that resolve.
+    // Reference health: share of checked sources that resolve. Reliability
+    // is reported by failure kind — unreachable links, access-restricted
+    // sources (paywall/forbidden/rate-limit) and other errors are distinct
+    // signals, not one undifferentiated "broken" bucket.
     let healthScore = null
     let healthExplanation = 'Source URLs have not been checked yet.'
     if (checks.length > 0) {
+      const failing = checks.filter((check) => !SOURCE_OK.has(check.status))
+      const unreachable = failing.filter((check) => ['broken', 'unreachable', 'soft_404'].includes(check.status)).length
+      const restricted = failing.filter((check) => ['blocked', 'forbidden', 'unauthorized', 'paywall', 'rate_limited'].includes(check.status)).length
+      const other = failing.length - unreachable - restricted
       healthScore = clampScore((checksOk / checks.length) * 100)
-      healthExplanation = `${checksOk} of ${checks.length} checked sources resolve${checksBad ? `; ${checksBad} failing` : ''}.`
+      healthExplanation = `${checksOk} of ${checks.length} checked sources resolve`
+        + (unreachable ? `; ${unreachable} unreachable` : '')
+        + (restricted ? `; ${restricted} access-restricted` : '')
+        + (other ? `; ${other} other failure${other === 1 ? '' : 's'}` : '')
+        + (!failing.length ? '.' : '.')
     }
     dimensions.push({ key: 'sourceHealth', label: 'Source health', score: healthScore ?? 50, explanation: healthExplanation, pending: healthScore === null })
 

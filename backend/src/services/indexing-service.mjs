@@ -6,6 +6,7 @@ import { findTopicBySlugOrName, createTopic } from '../repositories/topic-reposi
 import { markPublicationIntentConfirmed } from '../repositories/publication-repository.mjs'
 import { notificationEnabled, listTopicFollowerAddresses } from '../repositories/account-repository.mjs'
 import { recordReputationEvent } from './reputation-service.mjs'
+import { recordEngagementForActor } from './analytics-service.mjs'
 
 // Centralized publication/indexing pipeline.
 //
@@ -114,6 +115,13 @@ export async function publishArticleRevision(client, {
     authorId,
     created,
     sourceEventId: eventId,
+  })
+
+  // Server-side engagement counter: a published revision is a revision event.
+  await recordEngagementForActor(client, {
+    articleId,
+    event: 'revision',
+    actorKey: authorId || 'system',
   })
 
   return { articleId, revisionId, revisionNumber, contentHash, eventId, created }
@@ -381,6 +389,7 @@ export async function recordChainConfirmation(client, { revisionId, transactionH
       eventType: 'verified_contribution',
       topicId: row.topic_id || null,
       articleId: row.article_id,
+      idempotencyKey: `verified_contribution:${revisionId}`,
       detail: { revisionId, transactionHash: txHash },
     })
   }

@@ -63,12 +63,15 @@ export function createQualificationService(db) {
       if (note.length > 500) throw badRequest('note must be 500 characters or fewer.')
       const existing = await getQualification(db, contributor.id, topic.id)
       if (existing?.status === 'approved') throw conflict('You are already a qualified reviewer for this topic.')
-      const row = await upsertQualificationRequest(db, { contributorId: contributor.id, topicId: topic.id, note })
-      if (!row) throw conflict('A qualification request already exists for this topic.')
-      await insertQualificationEvent(db, {
-        contributorId: contributor.id, topicId: topic.id,
-        fromStatus: existing?.status || null, toStatus: 'pending',
-        actorContributorId: contributor.id,
+      const row = await db.withTransaction(async (tx) => {
+        const inserted = await upsertQualificationRequest(tx, { contributorId: contributor.id, topicId: topic.id, note })
+        if (!inserted) throw conflict('A qualification request already exists for this topic.')
+        await insertQualificationEvent(tx, {
+          contributorId: contributor.id, topicId: topic.id,
+          fromStatus: existing?.status || null, toStatus: 'pending',
+          actorContributorId: contributor.id,
+        })
+        return inserted
       })
       return { qualification: { topic: { name: topic.name, slug: topic.slug }, status: row.status } }
     },
@@ -86,6 +89,9 @@ export function createQualificationService(db) {
     async decide(ownerAddress, contributorRef, input = {}) {
       const contributor = await requireContributor(ownerAddress)
       const target = await resolveContributorRef(contributorRef)
+      if (contributor.id === target.id) {
+        throw forbidden('You cannot decide your own reviewer qualification.')
+      }
       const status = input.status
       if (status !== 'approved' && status !== 'rejected' && status !== 'revoked') {
         throw badRequest('status must be approved, rejected or revoked.')
@@ -101,8 +107,8 @@ export function createQualificationService(db) {
       if (reason.length < 3 || reason.length > 500) {
         throw badRequest('reason is required (3-500 characters) for every qualification decision.')
       }
-      // Decider must be an editorial moderator, an approved reviewer for the
-      // same topic, or (when configured) meet the reputation floor.
+      // Decider must be an editorial moderator or an approved reviewer for
+      // the same topic. Reputation is never a substitute for qualification.
       // Revoking an already-approved qualification is moderator-only so peer
       // reviewers cannot strip each other's credentials.
       const revokingApproved = status === 'revoked' && qualification.status === 'approved'
@@ -112,25 +118,23 @@ export function createQualificationService(db) {
       }
       const allowed = moderator || await isQualifiedReviewer(db, contributor.id, topic.id)
       if (!allowed) {
-        const minScore = Number(process.env.QUALIFICATION_DECIDER_MIN_REPUTATION) || 0
-        if (minScore > 0) {
-          const stats = await getContributorById(db, contributor.id)
-          if ((Number(stats?.reputationScore) || 0) < minScore) {
-            throw forbidden(`A reputation score of ${minScore} is required to decide qualifications.`)
-          }
-        } else {
-          throw forbidden('Only an editorial moderator or an approved reviewer for this topic can decide qualifications.')
-        }
+        throw forbidden('Only an editorial moderator or an approved reviewer for this topic can decide qualifications.')
       }
-      const decided = await decideQualification(db, {
-        contributorId: target.id, topicId: topic.id, status, decidedById: contributor.id,
+      // The status update and its audit event commit atomically: a failed
+      // event insert rolls back the decision too.
+      const decided = await db.withTransaction(async (tx) => {
+        const row = await decideQualification(tx, {
+          contributorId: target.id, topicId: topic.id, status, decidedById: contributor.id,
+        })
+        if (!row) return null
+        await insertQualificationEvent(tx, {
+          contributorId: target.id, topicId: topic.id,
+          fromStatus: qualification.status, toStatus: status,
+          actorContributorId: contributor.id, reason,
+        })
+        return row
       })
       if (!decided) throw conflict('This qualification has already been decided.')
-      await insertQualificationEvent(db, {
-        contributorId: target.id, topicId: topic.id,
-        fromStatus: qualification.status, toStatus: status,
-        actorContributorId: contributor.id, reason,
-      })
       return { qualification: { contributorId: target.id, topic: { name: topic.name, slug: topic.slug }, status } }
     },
 
@@ -215,14 +219,18 @@ export function createQualificationService(db) {
       }
       const prior = await listQualificationsForContributor(db, target.id)
       const priorStatus = new Map(prior.map((row) => [row.topicId, row.status]))
-      const rows = await revokeAllQualificationsForContributor(db, target.id, moderator.id)
-      for (const row of rows) {
-        await insertQualificationEvent(db, {
-          contributorId: target.id, topicId: row.topicId,
-          fromStatus: priorStatus.get(row.topicId) || null, toStatus: 'revoked',
-          actorContributorId: moderator.id, reason,
-        })
-      }
+      // Bulk revocation and every audit event commit in one transaction.
+      const rows = await db.withTransaction(async (tx) => {
+        const revoked = await revokeAllQualificationsForContributor(tx, target.id, moderator.id)
+        for (const row of revoked) {
+          await insertQualificationEvent(tx, {
+            contributorId: target.id, topicId: row.topicId,
+            fromStatus: priorStatus.get(row.topicId) || null, toStatus: 'revoked',
+            actorContributorId: moderator.id, reason,
+          })
+        }
+        return revoked
+      })
       return { revoked: rows.length, qualifications: rows.map((row) => ({ contributorId: row.contributorId, topicId: row.topicId, status: row.status })) }
     },
   }

@@ -212,6 +212,7 @@ export function createReviewService(db, { notify } = {}) {
         eventType: 'article_review',
         topicId: topicId || null,
         articleId: request.articleId || null,
+        idempotencyKey: `article_review:${request.id}:${contributor.id}`,
         detail: { requestId: request.id, verdict },
       })
 

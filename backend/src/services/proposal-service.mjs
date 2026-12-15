@@ -11,6 +11,7 @@ import { findTopicBySlugOrName } from '../repositories/topic-repository.mjs'
 import { isSupportedReference } from './reference-checker.mjs'
 import { isEditorialModerator, requireModeratorOrQualifiedReviewer, topicQualificationEnforced } from './reviewer-policy.mjs'
 import { recordReputationEvent } from './reputation-service.mjs'
+import { recordEngagementForActor } from './analytics-service.mjs'
 import {
   getProposal,
   insertProposal,
@@ -295,6 +296,8 @@ export function createProposalService(db, { notify } = {}) {
         throw error
       }
       const proposal = await getProposal(db, id)
+      // Server-side engagement counter for the proposal.
+      await recordEngagementForActor(db, { articleId: article.id, event: 'proposal', actorKey: ownerAddress })
       return { proposal: toProposal(proposal) }
     },
 
@@ -370,6 +373,7 @@ export function createProposalService(db, { notify } = {}) {
           eventType: 'accepted_proposal',
           articleId: proposal.articleId || null,
           actorContributorId: contributor.id,
+          idempotencyKey: `accepted_proposal:${proposal.id}`,
           detail: { proposalId: proposal.id },
         })
       }

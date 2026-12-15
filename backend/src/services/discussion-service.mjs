@@ -18,6 +18,7 @@ import { getContributorByOwnerAddress } from '../repositories/contributor-reposi
 import { revisionExistsForArticle } from '../repositories/revision-repository.mjs'
 import { notificationEnabled } from '../repositories/account-repository.mjs'
 import { recordReputationEvent } from './reputation-service.mjs'
+import { recordEngagementForActor } from './analytics-service.mjs'
 import { badRequest, conflict, forbidden, notFound } from '../http.mjs'
 import { iso } from '../http.mjs'
 
@@ -160,11 +161,15 @@ export function createDiscussionService(db, { notify } = {}) {
           contributorId: contributor.id,
           eventType: 'discussion_participation',
           articleId: article.id,
+          idempotencyKey: `discussion_participation:${id}`,
           detail: { discussionId: id, reply: Boolean(parentId) },
         })
       }
 
       const row = await getDiscussion(db, id)
+      // Server-side engagement counter — client-submitted events are not
+      // trusted for this metric.
+      await recordEngagementForActor(db, { articleId: article.id, event: 'discussion', actorKey: ownerAddress })
       return { discussion: toDiscussion({ ...row, authorUsername: contributor?.username ?? null, authorName: contributor?.name ?? null }) }
     },
 

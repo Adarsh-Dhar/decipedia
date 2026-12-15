@@ -225,7 +225,7 @@ export const translationApi = {
     expansionFetch(`/me/articles/${enc(slug)}/translation-proposals`, { method: 'POST', body: json(input) }),
   myProposals: () => expansionFetch('/me/translation-proposals') as Promise<{ items: ApiTranslationProposal[] }>,
   proposalInbox: () => expansionFetch('/me/translation-proposals/inbox') as Promise<{ items: ApiTranslationProposal[] }>,
-  submitProposal: (proposalId: string, input: { translatedContentHash?: string } = {}) =>
+  submitProposal: (proposalId: string, input: { translatedContentHash?: string; targetArticleSlug?: string } = {}) =>
     expansionFetch(`/me/translation-proposals/${enc(proposalId)}/submit`, { method: 'POST', body: json(input) }),
   reviewProposal: (proposalId: string, input: { decision: 'approved' | 'rejected'; reason: string }) =>
     expansionFetch(`/me/translation-proposals/${enc(proposalId)}/review`, { method: 'POST', body: json(input) }),
