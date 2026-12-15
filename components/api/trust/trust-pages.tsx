@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import useSWR from 'swr'
 import { ArrowRight, BookOpen, ShieldCheck } from 'lucide-react'
 import { SaveOfflineButton } from '@/components/offline/SaveOfflineButton'
@@ -820,19 +820,164 @@ function EntityRelationForm({ sourceSlug }: { sourceSlug: string }) {
 
 // --- Knowledge gaps -----------------------------------------------------------
 
+// Renders a 'knowledge-gaps' AI proposal: missing concepts, weak connections,
+// suggested articles and prerequisites, each with its explanation and
+// supporting evidence.
+function gapProposalView(proposal: ApiAiProposal) {
+  const output = (proposal.output || {}) as Record<string, unknown>
+  const list = (value: unknown) => (Array.isArray(value) ? value : [])
+  const str = (value: unknown) => (typeof value === 'string' ? value : '')
+  const rec = (value: unknown) => (value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {})
+  const scope = rec(output.scope)
+  const scopeTopic = rec(scope.topic)
+  const scopeLabel = str(scopeTopic.name) || str(scope.articleSlug) || 'the corpus'
+  const evidence = (value: unknown) => {
+    const items = list(value).map(str).filter(Boolean)
+    return items.length ? <span className="article-deck">Evidence: {items.join(' · ')}</span> : null
+  }
+  const gapSection = (title: string, items: unknown[], render: (item: Record<string, unknown>, index: number) => ReactNode) => items.length ? <>
+    <h3>{title} ({items.length})</h3>
+    <ul className="relation-list">{items.map((item, index) => <li key={index} className="relation-item"><span className="row-main">{render(rec(item), index)}</span></li>)}</ul>
+  </> : null
+  return <div>
+    <p className="article-deck">
+      Scope: {scopeLabel} · {typeof scope.articleCount === 'number' ? scope.articleCount : '—'} articles assessed · mode {str(output.mode) || 'heuristic'}
+    </p>
+    {gapSection('Missing concepts', list(output.missingConcepts), (item) => <>
+      <b>{str(item.concept) || 'Concept'}</b>
+      <span>{str(item.explanation)}</span>
+      {evidence(item.evidence)}
+    </>)}
+    {gapSection('Weak connections', list(output.weakConnections), (item) => <>
+      <b><Link href={`/articles/${str(item.sourceSlug)}`}>{str(item.sourceSlug)}</Link> ↔ <Link href={`/articles/${str(item.targetSlug)}`}>{str(item.targetSlug)}</Link></b>
+      <span>{str(item.explanation)}</span>
+      {evidence(item.evidence)}
+    </>)}
+    {gapSection('Suggested articles', list(output.suggestedArticles), (item) => <>
+      <b>{str(item.title)}</b>
+      <span>{str(item.explanation)}</span>
+      {list(item.prerequisiteSlugs).length > 0 && <span className="article-deck">Prerequisites: {list(item.prerequisiteSlugs).map(str).filter(Boolean).map((slug) => <Link key={slug} href={`/articles/${slug}`} style={{ marginRight: '0.5rem' }}>{slug}</Link>)}</span>}
+      {evidence(item.evidence)}
+    </>)}
+    {gapSection('Prerequisite topics', list(output.prerequisites), (item) => <>
+      <b>{str(item.articleSlug) ? <Link href={`/articles/${str(item.articleSlug)}`}>{str(item.title)}</Link> : str(item.title)}</b>
+      <span>{[str(item.topicName), str(item.explanation)].filter(Boolean).join(' — ')}</span>
+      {evidence(item.evidence)}
+    </>)}
+    {!list(output.missingConcepts).length && !list(output.weakConnections).length && !list(output.suggestedArticles).length && !list(output.prerequisites).length &&
+      <p className="article-deck">No gap candidates were produced for this subject.</p>}
+    {str(output.disclaimer) && <p className="article-deck">{str(output.disclaimer)}</p>}
+  </div>
+}
+
 export function KnowledgeGapsPage() {
   const { data, error, isLoading } = useSWR<ApiKnowledgeGaps>('/api/content/knowledge-gaps?limit=100', fetchJson<ApiKnowledgeGaps>)
+  const wallet = useWalletSession()
+  const currentUser = useSWR(wallet.authenticated ? ['api-mode-current-user', wallet.address] : null, getCurrentUser)
+  const proposals = useSWR(currentUser.data ? '/api/content/me/ai-proposals?limit=50' : null, fetchJson<{ items: ApiAiProposal[] }>)
+  const [subject, setSubject] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [openProposalId, setOpenProposalId] = useState<string | null>(null)
+
+  const gapProposals = useMemo(
+    () => (proposals.data?.items || []).filter((proposal) => proposal.proposalType === 'knowledge-gaps'),
+    [proposals.data],
+  )
+
+  const runAnalysis = async () => {
+    const value = subject.trim()
+    if (!value) { setActionError('Enter a topic name or article slug to analyze.'); return }
+    setBusy(true); setActionError(''); setNotice('')
+    try {
+      const input = /^[a-z0-9]+(-[a-z0-9]+)*$/.test(value) && !value.includes(' ') ? { articleSlug: value } : { topic: value }
+      const body = await aiProposalApi.knowledgeGapAnalysis(input)
+      const mode = typeof body.proposal.output?.mode === 'string' ? ` · ${body.proposal.output.mode}` : ''
+      setNotice(`Analysis stored as a reviewable proposal (${body.proposal.status}${mode}).`)
+      setSubject('')
+      await proposals.mutate()
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'The knowledge-gap analysis could not be started.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const decideProposal = async (proposal: ApiAiProposal, decision: 'accept' | 'reject' | 'withdraw') => {
+    let reason: string | undefined
+    if (decision === 'reject') {
+      const value = window.prompt('Reason for rejecting this proposal (required):')
+      if (!value) return
+      reason = value
+    }
+    setBusy(true); setActionError(''); setNotice('')
+    try {
+      await aiProposalApi.decide(proposal.id, { decision, reason })
+      setNotice(`Proposal ${decision === 'accept' ? 'accepted' : decision === 'reject' ? 'rejected' : 'withdrawn'}.`)
+      await proposals.mutate()
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'The decision could not be recorded.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   if (isLoading) return <p className="page-loading" role="status">Scanning for knowledge gaps…</p>
   if (error) return <p className="api-mode-notice" role="alert">{error.message}</p>
   if (!data) return null
   return <>
-    <PageHead eyebrow="AI-ASSISTED EDITORIAL" title="Knowledge gaps" description="Published articles missing references, claim mappings, reviews or depth — ranked by how much they need attention."/>
+    <PageHead eyebrow="AI-ASSISTED EDITORIAL" title="Knowledge gaps" description="Published articles missing references, claim mappings, reviews or depth — plus model-assisted topic-gap analysis stored as reviewable proposals."/>
     <p className="article-deck">Assessed {data.assessed} published articles · heuristic detection, mode {data.mode}.</p>
     <div className="recent-list">{data.items.map((item) => <Link className="article-row" href={`/articles/${item.articleSlug}`} key={item.articleSlug}>
       <span className="row-main"><b>{item.title}</b><span>{item.summary}</span></span>
       <span className="row-topic">{item.missing.join(', ')} · {item.words} words · {item.references} refs · {item.claims} claims · score {item.score}</span>
     </Link>)}</div>
     {!data.items.length && <div className="empty-state"><h3>No gaps detected</h3><p>All assessed articles meet the baseline coverage thresholds.</p></div>}
+
+    <section className="sources-panel" aria-label="AI knowledge-gap analysis">
+      <h2>Topic-gap analysis</h2>
+      <p className="article-deck">Analyze a subject for missing concepts, weak connections, suggested articles and prerequisite topics. Results are stored as reviewable proposals — nothing is published automatically.</p>
+      {!currentUser.data && !currentUser.isLoading && <SignInPrompt onSignIn={signIn} />}
+      {currentUser.data && <>
+        <form className="explore-controls" onSubmit={(event) => { event.preventDefault(); void runAnalysis() }}>
+          <label className="select-wrap field-grow"><span className="sr-only">Topic or article slug to analyze</span><input value={subject} onChange={(event) => setSubject(event.target.value)} placeholder="Topic name or article slug (e.g. astronomy, solar-system)" maxLength={160}/></label>
+          <button className="button button-dark" type="submit" disabled={busy || !subject.trim()}>{busy ? 'Working…' : 'Analyze subject'}</button>
+        </form>
+        <Notice error={actionError} notice={notice} />
+        {proposals.isLoading && <p className="page-loading" role="status">Loading proposals…</p>}
+        {proposals.data && gapProposals.length === 0 && <p className="article-deck">No knowledge-gap analyses yet — run one above.</p>}
+        {gapProposals.length > 0 && <ul className="ai-assist-proposals">
+          {gapProposals.slice(0, 20).map((proposal) => (
+            <li key={proposal.id} className="ai-assist-proposal">
+              <button
+                type="button"
+                className="ai-assist-proposal-toggle"
+                aria-expanded={openProposalId === proposal.id}
+                onClick={() => setOpenProposalId(openProposalId === proposal.id ? null : proposal.id)}
+              >
+                <strong>knowledge-gaps</strong>
+                <span className={`ai-assist-status ai-assist-status-${proposal.status}`}>{proposal.status}</span>
+                <span className="ai-assist-summary">
+                  {proposal.model ? `model ${proposal.model}` : 'heuristic'} · {dateLabel(proposal.createdAt)}
+                  {proposal.articleSlug ? ` · ${proposal.articleSlug}` : ''}
+                </span>
+              </button>
+              {openProposalId === proposal.id && <div className="ai-assist-proposal-detail">
+                {gapProposalView(proposal)}
+                {proposal.decisionReason && <p>Reason: {proposal.decisionReason}</p>}
+                {proposal.status === 'proposed' && <div className="ai-assist-decisions">
+                  <button type="button" className="button button-dark" disabled={busy} onClick={() => void decideProposal(proposal, 'accept')}>{busy ? 'Working…' : 'Accept'}</button>
+                  <button type="button" className="button button-outline" disabled={busy} onClick={() => void decideProposal(proposal, 'reject')}>Reject</button>
+                  <button type="button" className="button button-outline" disabled={busy} onClick={() => void decideProposal(proposal, 'withdraw')}>Withdraw</button>
+                </div>}
+              </div>}
+            </li>
+          ))}
+        </ul>}
+        {proposals.error && <p className="api-mode-notice" role="alert">{proposals.error.message}</p>}
+      </>}
+    </section>
   </>
 }
 

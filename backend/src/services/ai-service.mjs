@@ -22,10 +22,13 @@ import { generateJson, llmConfig, providerInfo } from './llm-provider.mjs'
 import { checkUrl, extractReferenceIdentifier } from './reference-checker.mjs'
 import { fetchReferenceMetadata } from './reference-metadata.mjs'
 
-// Experimental, fully local AI assists. No external model is called: every
-// feature is deterministic and inspectable — summaries are extractive,
-// quality checks are rule-based, duplicates use stored embeddings, and the
-// assistant returns the most relevant passages rather than generated text.
+// AI assists. Read endpoints stay deterministic and inspectable —
+// summaries are extractive, quality checks are rule-based, duplicates use
+// stored embeddings, and the assistant returns the most relevant passages
+// rather than generated text. Proposal workflows optionally call the
+// configured model provider and always fall back to the deterministic
+// baseline when no provider is configured or the call fails; every result
+// is stored as a reviewable proposal, never applied automatically.
 
 const STOP_WORDS = new Set(('a an the and or but of to in on for with by at from as is are was were be been it its this that these those ' +
   'not no nor so if then than too very can could would should may might will shall do does did have has had i you he she we they them his her their our your my me him us ' +

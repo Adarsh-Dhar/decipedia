@@ -576,6 +576,10 @@ const aiProposalDecisionSchema = z.object({
   decision: z.enum(['accept', 'reject', 'withdraw', 'apply']),
   reason: z.string().trim().max(2000).optional(),
 }).strict()
+const knowledgeGapRequestSchema = z.object({
+  topic: z.string().trim().min(1).max(120).optional(),
+  articleSlug: z.string().trim().min(1).max(160).optional(),
+}).strict()
 
 export async function PATCH(request: NextRequest, context: { params: Promise<{ segments: string[] }> }) {
   try {
@@ -984,6 +988,12 @@ export async function POST(request: NextRequest, context: { params: Promise<{ se
       const parsed = aiProposalRequestSchema.safeParse(await requestJson(request).catch(() => ({})))
       if (!parsed.success) return apiError(new ApiClientError('The AI proposal request is invalid.', 400))
       const result = await auth.me.articleAiProposal(segments[2], { kind: segments[4], ...parsed.data }, request.signal)
+      return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (segments[0] === 'me' && segments[1] === 'knowledge-gaps' && segments.length === 2) {
+      const parsed = knowledgeGapRequestSchema.safeParse(await requestJson(request).catch(() => ({})))
+      if (!parsed.success) return apiError(new ApiClientError('The knowledge-gap analysis request is invalid.', 400))
+      const result = await auth.me.knowledgeGapAnalysis(parsed.data, request.signal)
       return NextResponse.json(result, { status: 201, headers: { 'Cache-Control': 'private, no-store' } })
     }
     if (segments[0] === 'me' && segments[1] === 'ai-proposals' && segments[3] === 'decision' && segments.length === 4) {

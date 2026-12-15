@@ -160,6 +160,16 @@ export function recordArticleView(slug: string) {
 export const aiProposalApi = {
   articleProposals: (slug: string) =>
     expansionFetch(`/me/ai-proposals?article=${enc(slug)}`) as Promise<{ items: ApiAiProposal[] }>,
+  myProposals: (options: { articleSlug?: string; limit?: number } = {}) => {
+    const params = new URLSearchParams()
+    if (options.articleSlug) params.set('article', options.articleSlug)
+    if (options.limit) params.set('limit', String(options.limit))
+    const query = params.toString()
+    return expansionFetch(`/me/ai-proposals${query ? `?${query}` : ''}`) as Promise<{ items: ApiAiProposal[] }>
+  },
+  // Model-assisted topic-gap analysis; the result is a reviewable proposal.
+  knowledgeGapAnalysis: (input: { topic?: string; articleSlug?: string }) =>
+    expansionFetch('/me/knowledge-gaps', { method: 'POST', body: json(input) }) as Promise<{ proposal: ApiAiProposal; provider?: { enabled?: boolean; provider?: string | null; model?: string | null } }>,
   createArticleProposal: (slug: string, input: { kind: string; question?: string; targetLanguage?: string }) =>
     expansionFetch(`/me/articles/${enc(slug)}/ai/${enc(input.kind)}`, { method: 'POST', body: json(input) }) as Promise<{ proposal: ApiAiProposal; provider?: { enabled?: boolean; provider?: string | null; model?: string | null } }>,
   decide: (proposalId: string, input: { decision: 'accept' | 'reject' | 'withdraw' | 'apply'; reason?: string }) =>
