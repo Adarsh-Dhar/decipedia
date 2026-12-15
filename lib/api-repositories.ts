@@ -638,6 +638,9 @@ export function createApiRepositories(auth?: AuthSessionProvider) {
         get(`me/ai-proposals${queryString({ article: options.articleSlug, limit: options.limit })}`, aiProposalListResponseSchema, options.signal),
       articleAiProposal: (slug: string, input: { kind: string; question?: string; targetLanguage?: string }, signal?: AbortSignal): Promise<{ proposal: ApiAiProposal; provider?: unknown }> =>
         post(`me/articles/${pathSegment(slug)}/ai/${pathSegment(input.kind)}`, aiProposalResponseSchema, input, signal),
+      // Model-assisted topic-gap analysis stored as a reviewable proposal.
+      knowledgeGapAnalysis: (input: { topic?: string; articleSlug?: string }, signal?: AbortSignal): Promise<{ proposal: ApiAiProposal; provider?: unknown }> =>
+        post('me/knowledge-gaps', aiProposalResponseSchema, input, signal),
       decideAiProposal: (proposalId: string, input: { decision: 'accept' | 'reject' | 'withdraw' | 'apply'; reason?: string }, signal?: AbortSignal) =>
         post(`me/ai-proposals/${pathSegment(proposalId)}/decision`, aiProposalResponseSchema, input, signal),
     },

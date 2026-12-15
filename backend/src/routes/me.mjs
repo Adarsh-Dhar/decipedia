@@ -346,6 +346,9 @@ export function match(method, segments) {
   if (segments[1] === 'drafts' && segments[3] === 'ai' && segments.length === 5 && method === 'POST') {
     return { name: 'draftAiProposal', draftId: segments[2], kind: segments[4] }
   }
+  if (segments[1] === 'knowledge-gaps' && segments.length === 2 && method === 'POST') {
+    return { name: 'knowledgeGapAnalysis' }
+  }
   if (segments[1] === 'ai-proposals' && segments.length === 2 && method === 'GET') {
     return { name: 'listAiProposals' }
   }
@@ -1036,6 +1039,10 @@ export async function handle(ctx, matched) {
   if (matched.name === 'articleAiProposal') {
     const body = await readJsonBody(ctx.request, 512 * 1024).catch(() => ({}))
     return { status: 200, body: await services.ai.proposeArticleAssist(ownerAddress, matched.slug, { kind: matched.kind, ...body }) }
+  }
+  if (matched.name === 'knowledgeGapAnalysis') {
+    const body = await readJsonBody(ctx.request, 64 * 1024).catch(() => ({}))
+    return { status: 200, body: await services.ai.analyzeKnowledgeGaps(ownerAddress, body) }
   }
   if (matched.name === 'listAiProposals') {
     const articleSlug = typeof searchParams.get('article') === 'string' ? searchParams.get('article').slice(0, 160) : null

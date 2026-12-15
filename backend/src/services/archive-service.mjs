@@ -119,11 +119,38 @@ export function createArchiveService(db, { fetchImpl = fetch } = {}) {
     return Boolean(store) && store.kind !== 'local'
   }
 
-  // A replica counts toward durability only when it is remote, declares a
-  // failure domain different from the primary's, and — in production — is
-  // authenticated.
+  // Endpoint-level independence: two stores pointing at the same normalized
+  // URL are the same storage destination. A replica that shares the
+  // primary's — or another replica's — endpoint is not an independent
+  // backup no matter what failure domain it declares.
+  function normalizedEndpoint(store) {
+    const raw = store?.baseUrl || store?.rootDir || ''
+    try {
+      const url = new URL(raw)
+      url.hash = ''
+      url.search = ''
+      return `${url.protocol}//${url.host}${url.pathname}`.replace(/\/+$/, '')
+    } catch {
+      return String(raw).trim().replace(/\/+$/, '')
+    }
+  }
+  const endpointStore = new Map()
+  for (const store of [primary, ...replicas]) {
+    const key = normalizedEndpoint(store)
+    if (key && !endpointStore.has(key)) endpointStore.set(key, store)
+  }
+  function sharesEndpoint(store) {
+    const key = normalizedEndpoint(store)
+    return Boolean(key) && endpointStore.has(key) && endpointStore.get(key) !== store
+  }
+
+  // A replica counts toward durability only when it is remote, ends at a
+  // different storage endpoint than the primary and every other replica,
+  // declares a failure domain different from the primary's, and — in
+  // production — is authenticated.
   function storeIndependent(store) {
     return isRemoteStore(store)
+      && !sharesEndpoint(store)
       && Boolean(store.failureDomain)
       && store.failureDomain !== primary.failureDomain
   }
@@ -165,6 +192,9 @@ export function createArchiveService(db, { fetchImpl = fetch } = {}) {
           }
           if (!storeIndependent(replica)) {
             problems.push(`replica '${replica.name}' must declare a failureDomain distinct from the primary's`)
+          }
+          if (sharesEndpoint(replica)) {
+            problems.push(`replica '${replica.name}' shares a storage endpoint with the primary or another replica and is not an independent backup`)
           }
         }
       }

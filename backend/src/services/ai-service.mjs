@@ -6,6 +6,7 @@ import { listChecksForArticle } from '../repositories/reference-repository.mjs'
 import { listReviewRequestsForArticle, listReviewsForRequests } from '../repositories/review-repository.mjs'
 import { listDisputesForArticle } from '../repositories/dispute-repository.mjs'
 import { listEmbeddingModels, nearestArticlesToRevision } from '../repositories/embedding-repository.mjs'
+import { findTopicBySlugOrName, listRelatedTopics } from '../repositories/topic-repository.mjs'
 import { badRequest, notFound, serviceUnavailable } from '../http.mjs'
 import { readingTimeMinutes } from '../http.mjs'
 import { getAccountDraft, upsertAccountDraft } from '../repositories/account-repository.mjs'
@@ -101,6 +102,7 @@ const LLM_SYSTEM_PROMPTS = {
   summary: 'You are a writing assistant for Decipedia. Write a concise summary and key takeaways for the draft as {"summary":"...","takeaways":["..."]}.',
   quality: 'You are an editorial assistant for Decipedia. Review the draft for structure, readability, completeness and source coverage. Respond only with JSON of the form {"score":0,"issues":[{"code":"...","severity":"low|medium|high","message":"..."}],"suggestions":["..."]}.',
   qa: 'You are a grounded question-answering assistant for Decipedia. Answer the question using ONLY the numbered passages provided — never outside knowledge. Respond only with JSON of the form {"answer":"...","passageIndexes":[0],"followUp":"optional"}. If the passages do not answer the question, set "answer" to an honest statement that the article does not cover it and leave passageIndexes empty.',
+  'knowledge-gaps': 'You are a knowledge-coverage analyst for Decipedia, a verifiable encyclopedia. Analyze the provided subject corpus and identify knowledge gaps. Respond only with JSON of the form {"missingConcepts":[{"concept":"...","explanation":"...","evidence":["..."]}],"weakConnections":[{"sourceSlug":"...","targetSlug":"...","explanation":"...","evidence":["..."]}],"suggestedArticles":[{"title":"...","slug":"...","prerequisiteSlugs":["..."],"explanation":"...","evidence":["..."]}],"prerequisites":[{"title":"...","slug":"...","articleSlug":"...","explanation":"...","evidence":["..."]}]}. Identify missing concepts within the subject, weak connections between related topics, and suggest missing articles and prerequisite topics. Only cite article slugs, entity names and topics present in the provided corpus as evidence; never invent sources or slugs.',
 }
 
 function draftInputHash(kind, text, options) {
@@ -179,6 +181,55 @@ function sanitizeProposalOutput(kind, data) {
     default:
       return null
   }
+}
+
+// Structured validation for knowledge-gap analysis output. Every item must
+// carry an explanation and evidence strings; items missing their key fields
+// are dropped rather than stored shapeless.
+function sanitizeGapAnalysis(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null
+  const text = (value, max = 500) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null)
+  const texts = (value, max = 10, itemMax = 500) =>
+    (Array.isArray(value) ? value : []).map((item) => text(item, itemMax)).filter(Boolean).slice(0, max)
+  const slugList = (value) => texts(value, 10, 160)
+  const collect = (value, map, max = 20) =>
+    (Array.isArray(value) ? value : []).slice(0, max).map(map).filter(Boolean)
+
+  const missingConcepts = collect(data.missingConcepts, (item) => {
+    const concept = text(item?.concept, 200)
+    if (!concept) return null
+    return { concept, explanation: text(item?.explanation, 1500) || '', evidence: texts(item?.evidence) }
+  })
+  const weakConnections = collect(data.weakConnections, (item) => {
+    const sourceSlug = text(item?.sourceSlug, 160)
+    const targetSlug = text(item?.targetSlug, 160)
+    if (!sourceSlug || !targetSlug) return null
+    return { sourceSlug, targetSlug, explanation: text(item?.explanation, 1500) || '', evidence: texts(item?.evidence) }
+  })
+  const suggestedArticles = collect(data.suggestedArticles, (item) => {
+    const title = text(item?.title, 200)
+    if (!title) return null
+    return {
+      title,
+      slug: text(item?.slug, 160),
+      prerequisiteSlugs: slugList(item?.prerequisiteSlugs),
+      explanation: text(item?.explanation, 1500) || '',
+      evidence: texts(item?.evidence),
+    }
+  })
+  const prerequisites = collect(data.prerequisites, (item) => {
+    const title = text(item?.title, 200)
+    if (!title) return null
+    return {
+      title,
+      slug: text(item?.slug, 160),
+      articleSlug: text(item?.articleSlug, 160),
+      explanation: text(item?.explanation, 1500) || '',
+      evidence: texts(item?.evidence),
+    }
+  })
+  if (!missingConcepts.length && !weakConnections.length && !suggestedArticles.length && !prerequisites.length) return null
+  return { missingConcepts, weakConnections, suggestedArticles, prerequisites }
 }
 
 // Proposal kinds whose output can replace the draft's content when the
@@ -680,6 +731,91 @@ export function createAiService(db) {
       return { proposal, provider: providerInfo() }
     },
 
+    // Model-assisted topic-gap analysis. Gathers the published corpus for a
+    // subject (a topic, or the topic of a given article), derives
+    // deterministic gap candidates — missing concepts, weak connections,
+    // missing articles and prerequisites — optionally refines them with the
+    // configured model, and stores the result as a reviewable
+    // 'knowledge-gaps' proposal. Nothing is published automatically; a human
+    // accepts or rejects the proposal through the usual workflow.
+    async analyzeKnowledgeGaps(ownerAddress, input = {}) {
+      const topicQuery = String(input.topic || '').trim().slice(0, 120)
+      const articleSlug = String(input.articleSlug || input.slug || '').trim().slice(0, 160)
+      if (!topicQuery && !articleSlug) {
+        throw badRequest('Provide a topic or articleSlug to analyze.')
+      }
+      let topic = null
+      let seed = null
+      if (topicQuery) {
+        topic = await findTopicBySlugOrName(db, topicQuery)
+        if (!topic) throw notFound('The requested topic does not exist.')
+      }
+      if (articleSlug) seed = await articleContext(articleSlug)
+      const topicId = topic?.id || seed?.revision?.topicId || null
+
+      const scope = await knowledgeGapCorpus(db, { topicId, topic, seed })
+      if (!scope.articles.length) {
+        throw badRequest('No published articles exist in this subject to analyze.')
+      }
+
+      // Deterministic baseline — a proposal always exists even without a
+      // configured model provider.
+      const heuristic = heuristicGapAnalysis(scope)
+      let analysis = {
+        ...heuristic,
+        mode: 'heuristic',
+        scope: scope.summary,
+        corpus: scope.corpus,
+        disclaimer: 'Deterministic coverage analysis of the published corpus; suggestions are proposals for human review, not published content.',
+      }
+      let model = null
+      const config = llmConfig()
+      if (config) {
+        try {
+          const { data, model: usedModel } = await generateJson({
+            system: LLM_SYSTEM_PROMPTS['knowledge-gaps'],
+            user: JSON.stringify({ task: 'knowledge-gaps', scope: scope.summary, corpus: scope.corpus }),
+            maxTokens: 3072,
+          })
+          const sanitized = sanitizeGapAnalysis(data)
+          const grounded = sanitized ? groundGapAnalysis(sanitized, scope) : null
+          if (grounded) {
+            analysis = {
+              ...grounded,
+              mode: 'llm',
+              scope: scope.summary,
+              corpus: scope.corpus,
+              disclaimer: 'Model-assisted coverage analysis grounded in the published corpus; every suggestion is a proposal for human review, not published content.',
+            }
+            model = usedModel
+          }
+        } catch {
+          // Provider failures degrade to the deterministic analysis.
+        }
+      }
+
+      const inputHash = createHash('sha256')
+        .update(JSON.stringify({ kind: 'knowledge-gaps', topicId, articleIds: scope.articleIds }))
+        .digest('hex')
+      const contributor = await getContributorByOwnerAddress(db, ownerAddress).catch(() => null)
+      const id = await insertAiProposal(db, {
+        proposalType: 'knowledge-gaps',
+        ownerAddress,
+        articleId: seed?.article?.id || null,
+        revisionId: seed?.revision?.id || null,
+        requestedById: contributor?.id || null,
+        provider: config ? 'openai-compatible' : 'local',
+        model,
+        inputHash,
+        output: analysis,
+        suggestedSources: [],
+        status: 'proposed',
+      })
+      if (!id) throw serviceUnavailable('The AI proposal could not be stored.')
+      const proposal = await getAiProposal(db, id)
+      return { proposal, provider: providerInfo() }
+    },
+
     async listMyAiProposals(ownerAddress, { limit = 50, articleSlug = null } = {}) {
       const bounded = Math.min(Math.max(Number(limit) || 50, 1), 200)
       if (articleSlug) {
@@ -909,4 +1045,296 @@ async function enrichSuggestedSources(sources) {
     }
     return out
   }))
+}
+
+// --- Knowledge-gap analysis --------------------------------------------------
+
+const GAP_MAX_ARTICLES = 200
+// Tags or subject entities shared by more articles than this are treated as
+// ubiquitous noise rather than evidence of a weak connection.
+const GAP_MAX_SHARED_FANOUT = 40
+
+// Gather the published corpus for a subject scope: the articles themselves,
+// their linked entities, accepted relations, tag-sharing articles outside
+// the scope (prerequisite/related candidates) and neighbouring topics.
+async function knowledgeGapCorpus(db, { topicId, topic, seed }) {
+  let articleIds = []
+  if (topicId) {
+    const rows = await db.query(
+      `select a.id
+         from content.articles a
+         join content.article_revisions r on r.id = a.current_revision_id
+        where a.status = 'published' and r.topic_id = $1::uuid
+        order by a.slug
+        limit ${GAP_MAX_ARTICLES}`,
+      [topicId],
+    )
+    articleIds = rows.rows.map((row) => row.id)
+  } else if (seed) {
+    // Article without a topic assignment: scope is the article itself plus
+    // every published article sharing at least one of its tags.
+    const tags = Array.isArray(seed.revision?.tags) ? seed.revision.tags : []
+    const rows = await db.query(
+      `select a.id
+         from content.articles a
+         join content.article_revisions r on r.id = a.current_revision_id
+        where a.status = 'published'
+          and (a.id = $1::uuid or r.tags && $2::text[])
+        order by a.slug
+        limit ${GAP_MAX_ARTICLES}`,
+      [seed.article.id, tags],
+    )
+    articleIds = rows.rows.map((row) => row.id)
+  }
+  if (!articleIds.length) {
+    return { articleIds, articles: [], entities: [], subjectLinks: [], relations: [], externals: [], relatedTopics: [], summary: null, corpus: null }
+  }
+
+  const articles = (await db.query(
+    `select a.id, a.slug, r.title, r.summary, r.tags,
+            t.slug as "topicSlug", t.name as "topicName",
+            (select count(*)::int from content.article_entities ae where ae.article_id = a.id) as "entityCount",
+            (select count(*)::int from content.article_relations ar
+              where ar.status = 'accepted'
+                and (ar.source_article_id = a.id or ar.target_article_id = a.id)) as "relationCount"
+       from content.articles a
+       join content.article_revisions r on r.id = a.current_revision_id
+       left join content.topics t on t.id = r.topic_id
+      where a.id = any($1::uuid[])
+      order by a.slug`,
+    [articleIds],
+  )).rows
+
+  const entities = (await db.query(
+    `select e.id, e.name, e.slug, e.type,
+            count(distinct ae.article_id)::int as "articleCount",
+            (select count(*)::int
+               from content.article_entities sx
+               join content.articles sa on sa.id = sx.article_id and sa.status = 'published'
+              where sx.entity_id = e.id and sx.role = 'subject') as "subjectCoverage",
+            (select count(*)::int from content.articles ca
+              where ca.status = 'published' and ca.slug = e.slug) as "slugCoverage",
+            (select coalesce(array_agg(slug), '{}'::text[])
+               from (select distinct a2.slug
+                       from content.article_entities ae2
+                       join content.articles a2 on a2.id = ae2.article_id and a2.status = 'published'
+                      where ae2.entity_id = e.id
+                      order by a2.slug
+                      limit 5) s) as "articleSlugs"
+       from content.article_entities ae
+       join content.entities e on e.id = ae.entity_id
+       join content.articles a on a.id = ae.article_id and a.status = 'published'
+      where ae.article_id = any($1::uuid[])
+      group by e.id, e.name, e.slug, e.type
+      order by "articleCount" desc, e.name
+      limit 100`,
+    [articleIds],
+  )).rows
+
+  const subjectLinks = (await db.query(
+    `select ae.article_id as "articleId", e.slug as "entitySlug", e.name as "entityName"
+       from content.article_entities ae
+       join content.entities e on e.id = ae.entity_id
+      where ae.article_id = any($1::uuid[]) and ae.role = 'subject'`,
+    [articleIds],
+  )).rows
+
+  const relations = (await db.query(
+    `select ar.source_article_id as "sourceId", ar.target_article_id as "targetId", ar.relation_type as "type"
+       from content.article_relations ar
+      where ar.status = 'accepted'
+        and ar.source_article_id = any($1::uuid[])
+        and ar.target_article_id = any($1::uuid[])`,
+    [articleIds],
+  )).rows
+
+  const scopeTags = [...new Set(articles.flatMap((article) => article.tags || []))]
+  const externals = scopeTags.length
+    ? (await db.query(
+      `select a.slug, r.title,
+              t.slug as "topicSlug", t.name as "topicName",
+              (select count(distinct tg) from unnest(r.tags) tg where tg = any($2::text[]))::int as "sharedTags"
+         from content.articles a
+         join content.article_revisions r on r.id = a.current_revision_id
+         left join content.topics t on t.id = r.topic_id
+        where a.status = 'published'
+          and a.id <> all($1::uuid[])
+          and r.tags && $2::text[]
+          and not exists (
+            select 1 from content.article_relations ar
+             where ar.status = 'accepted'
+               and ((ar.source_article_id = a.id and ar.target_article_id = any($1::uuid[]))
+                 or (ar.target_article_id = a.id and ar.source_article_id = any($1::uuid[]))))
+        order by "sharedTags" desc, a.slug
+        limit 25`,
+      [articleIds, scopeTags],
+    )).rows
+    : []
+
+  const relatedTopics = topicId
+    ? await listRelatedTopics(db, topicId, 6)
+    : deriveExternalTopics(externals)
+
+  const summary = {
+    topic: topic
+      ? { slug: topic.slug, name: topic.name }
+      : (seed?.revision?.topic ? { name: seed.revision.topic } : null),
+    articleSlug: seed?.article?.slug || null,
+    articleCount: articles.length,
+    relatedTopics,
+  }
+  const corpus = {
+    articles: articles.slice(0, 60).map((article) => ({
+      slug: article.slug,
+      title: article.title,
+      tags: (article.tags || []).slice(0, 12),
+      topic: article.topicName || null,
+      entityCount: article.entityCount,
+      relationCount: article.relationCount,
+    })),
+    entities: entities.slice(0, 40).map((entity) => ({
+      name: entity.name, type: entity.type, articleCount: entity.articleCount,
+    })),
+    subjectEntities: [...new Set(subjectLinks.map((link) => link.entityName))].slice(0, 40),
+    unlinkedRelatedArticles: externals.slice(0, 20).map((external) => ({
+      slug: external.slug, title: external.title,
+      topic: external.topicName || null, sharedTags: external.sharedTags,
+    })),
+    relatedTopics: relatedTopics.map((related) => ({
+      slug: related.slug, name: related.name, articleCount: related.articleCount,
+    })),
+  }
+  return { articleIds, articles, entities, subjectLinks, relations, externals, relatedTopics, summary, corpus }
+}
+
+// Neighbouring topics inferred from tag-sharing articles outside the scope
+// when no topic id anchors the analysis.
+function deriveExternalTopics(externals) {
+  const bySlug = new Map()
+  for (const external of externals) {
+    if (!external.topicSlug) continue
+    const entry = bySlug.get(external.topicSlug) || { slug: external.topicSlug, name: external.topicName || external.topicSlug, articleCount: 0 }
+    entry.articleCount += 1
+    bySlug.set(external.topicSlug, entry)
+  }
+  return [...bySlug.values()].sort((a, b) => b.articleCount - a.articleCount).slice(0, 6)
+}
+
+// Deterministic gap candidates computed from the corpus: concepts mentioned
+// across articles without dedicated coverage, article pairs sharing signals
+// but lacking graph edges, and unlinked related articles as prerequisites.
+function heuristicGapAnalysis({ articles, entities, subjectLinks, relations, externals }) {
+  const slugById = new Map(articles.map((article) => [article.id, article.slug]))
+  const pairKey = (a, b) => [a, b].sort().join('|')
+  const connected = new Set()
+  for (const relation of relations) connected.add(pairKey(relation.sourceId, relation.targetId))
+
+  // Candidate pairs share tags or a subject-level entity. Fan-out caps keep
+  // ubiquitous tags from degenerating into noise.
+  const pairScore = new Map()
+  const bump = (a, b, field) => {
+    const key = pairKey(a, b)
+    const entry = pairScore.get(key) || { sharedTags: 0, sharedEntities: 0 }
+    entry[field] += 1
+    pairScore.set(key, entry)
+  }
+  const tagIndex = new Map()
+  for (const article of articles) {
+    for (const tag of new Set(article.tags || [])) {
+      if (!tagIndex.has(tag)) tagIndex.set(tag, [])
+      tagIndex.get(tag).push(article.id)
+    }
+  }
+  for (const ids of tagIndex.values()) {
+    if (ids.length < 2 || ids.length > GAP_MAX_SHARED_FANOUT) continue
+    for (let i = 0; i < ids.length; i += 1) {
+      for (let j = i + 1; j < ids.length; j += 1) bump(ids[i], ids[j], 'sharedTags')
+    }
+  }
+  const entityIndex = new Map()
+  for (const link of subjectLinks) {
+    if (!entityIndex.has(link.entitySlug)) entityIndex.set(link.entitySlug, [])
+    entityIndex.get(link.entitySlug).push(link.articleId)
+  }
+  for (const ids of entityIndex.values()) {
+    const unique = [...new Set(ids)]
+    if (unique.length < 2 || unique.length > GAP_MAX_SHARED_FANOUT) continue
+    for (let i = 0; i < unique.length; i += 1) {
+      for (let j = i + 1; j < unique.length; j += 1) bump(unique[i], unique[j], 'sharedEntities')
+    }
+  }
+
+  const weakConnections = [...pairScore.entries()]
+    .filter(([key, score]) => !connected.has(key) && (score.sharedTags >= 2 || score.sharedEntities >= 1))
+    .map(([key, score]) => {
+      const [a, b] = key.split('|')
+      const signals = []
+      if (score.sharedTags) signals.push(`${score.sharedTags} shared tag(s)`)
+      if (score.sharedEntities) signals.push(`${score.sharedEntities} shared subject entity link(s)`)
+      return {
+        sourceSlug: slugById.get(a),
+        targetSlug: slugById.get(b),
+        sharedTags: score.sharedTags,
+        sharedEntities: score.sharedEntities,
+        explanation: `The articles share ${signals.join(' and ')} but have no accepted relationship in the knowledge graph.`,
+        evidence: [slugById.get(a), slugById.get(b)].filter(Boolean),
+      }
+    })
+    .filter((item) => item.sourceSlug && item.targetSlug)
+    .sort((a, b) => (b.sharedTags + b.sharedEntities) - (a.sharedTags + a.sharedEntities))
+    .slice(0, 15)
+
+  const missingConcepts = entities
+    .filter((entity) => entity.articleCount >= 2 && entity.subjectCoverage === 0 && entity.slugCoverage === 0)
+    .slice(0, 15)
+    .map((entity) => ({
+      concept: entity.name,
+      entitySlug: entity.slug,
+      type: entity.type,
+      articleCount: entity.articleCount,
+      explanation: `"${entity.name}" is mentioned across ${entity.articleCount} articles but has no dedicated article.`,
+      evidence: entity.articleSlugs || [],
+    }))
+
+  const prerequisiteSlugs = externals.slice(0, 3).map((external) => external.slug)
+  const suggestedArticles = missingConcepts.slice(0, 8).map((concept) => ({
+    title: concept.concept,
+    slug: concept.entitySlug,
+    prerequisiteSlugs,
+    explanation: `A dedicated article on "${concept.concept}" would consolidate coverage currently spread across ${concept.articleCount} articles.`,
+    evidence: concept.evidence,
+  }))
+
+  const prerequisites = externals.slice(0, 10).map((external) => ({
+    title: external.title,
+    slug: external.slug,
+    articleSlug: external.slug,
+    topicSlug: external.topicSlug || null,
+    topicName: external.topicName || null,
+    sharedTags: external.sharedTags,
+    explanation: `"${external.title}" shares ${external.sharedTags} tag(s) with the subject but has no accepted relationship to its articles; a candidate prerequisite or 'related' link target.`,
+    evidence: [external.slug, external.topicName].filter(Boolean),
+  }))
+
+  return { missingConcepts, weakConnections, suggestedArticles, prerequisites }
+}
+
+// Ground model output in the corpus: drop connections and article slugs the
+// analysis never saw so a hallucinated reference cannot reach the proposal.
+function groundGapAnalysis(analysis, { articles }) {
+  const validSlugs = new Set(articles.map((article) => article.slug))
+  const weakConnections = analysis.weakConnections
+    .filter((item) => validSlugs.has(item.sourceSlug) && validSlugs.has(item.targetSlug))
+  const suggestedArticles = analysis.suggestedArticles.map((item) => ({
+    ...item,
+    prerequisiteSlugs: item.prerequisiteSlugs.filter((slug) => validSlugs.has(slug)),
+  }))
+  const prerequisites = analysis.prerequisites.map((item) => ({
+    ...item,
+    articleSlug: item.articleSlug && validSlugs.has(item.articleSlug) ? item.articleSlug : null,
+  }))
+  if (!analysis.missingConcepts.length && !weakConnections.length && !suggestedArticles.length && !prerequisites.length) {
+    return null
+  }
+  return { missingConcepts: analysis.missingConcepts, weakConnections, suggestedArticles, prerequisites }
 }
